@@ -10,6 +10,10 @@ approval date alongside the setting. Boolean compiler options such as
 
 # Speed benchmarks
 
+Ship a performance optimization only when GPU benchmarks demonstrate a speedup
+on representative real meshes, such as the Stanford Bunny and Armadillo.
+Keep optimizations supported only by synthetic-mesh speedups experimental.
+
 The benchmark suite compares GPU acceleration structures. Every timed query and
 every reference query must execute on a GPU. CPU reference implementations,
 brute-force CPU oracles, CPU timing modes, and CPU fallbacks are forbidden,
