@@ -424,6 +424,11 @@ boundary cases, including ties and values exactly at the cap.
   importable fixture package. It covers `NativeHeaders` with a foreign include directory, and
   cache invalidation when that header changes. It tests packaging, not
   genericity. Keep it passing when you change native header handling.
+- **Generated code.** When a change touches device code, inspect the
+  generated Warp CUDA source and PTX of the affected bound queries against
+  the previous commit. Look for higher register counts, spills, extra loads,
+  new branches in leaf loops, calls that are no longer inlined, extra item
+  evaluations, and changed precision. Explain or fix each one.
 - **Typing.** When a public signature, capability, or query option changes,
   update the matching `.pyi` stub. Add any new typed module to
   `pyrightconfig.json`. Update the valid and invalid fixtures in

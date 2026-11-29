@@ -88,10 +88,29 @@ accepts large changes whenever they improve the design.
   - `benchmarks/adapters/sengi.py` and `benchmarks/adapters/sah_cache.py`,
     including its builder-version inputs
   - the README
-- Every phase that changes generated device code or the builders repeats
-  the affected benchmark rows and meets the speed rule.
+- **Kernel inspection.** After each phase, a review agent compares the
+  generated Warp CUDA source and PTX of representative bound queries against
+  the previous phase's commit. The set covers nearest, kNN, radius, rays,
+  region, and the boundary queries, for every built-in primitive in each
+  dimension. The agent reports red flags:
+  - higher register counts, local-memory spills, or stack frame growth
+  - extra global loads or stores per item
+  - new branches or loops in leaf loops
+  - indirect or non-inlined calls across interface boundaries
+  - extra item evaluations, or lost fusion
+  - changed float precision or changed compiler options
+
+  Each red flag needs an explanation or a fix before the phase is
+  committed. Phases that should not change generated code must show
+  identical code up to names. No per-phase speed benchmark runs.
 
 ## Benchmarks
+
+Speed is measured end to end once, after all phases, and again for the
+release (see "Release 0.5.1"). The final run is interleaved with the phase 1
+baseline commit fd061d1 on the same GPU, so machine load affects both
+equally. During the migration, the kernel inspection gate replaces
+per-phase benchmarks.
 
 `benchmarks.adapters.native.support` is the authoritative list of cases
 that cuBQL or FCPW support. The parity gate covers every affected case it
@@ -179,8 +198,8 @@ Run the baseline defined above with 3 independent runs.
   tests and load and bounds operations live with its constructor. The
   SAH builder version hashes the shared packing, the corresponding primitive
   and its types, and the triangle frame packing code for triangle builds.
-- Re-measure the affected benchmark rows against the phase 1 baseline after
-  review. This phase relocates the item loads with the same device operations.
+- Interleaved GPU timings of the cases flagged by an uncontrolled run (Bunny
+  1.3M rays, sphere boundary sampling) matched fd061d1.
 
 ### 3. Remove package import cycles
 
@@ -239,7 +258,8 @@ Start with a proposal for owner approval.
   - the 2D path, `robin_bounds`, and `len(Vec())` in `boundary/indexed.py`
 - Reading `space.dimension` for host array-shape validation is allowed.
 - Include `geometry/space.py` in the SAH cache's builder version.
-- Re-measure, including uncached build time.
+- Kernel inspection, plus a host build-time check, because SAH and bounds
+  code moves into the space records.
 
 ### 6. Fused metric interface and traversal hints
 
@@ -318,9 +338,10 @@ Implementation, on today's primitive structure:
   - an accumulator that consumes the point and stops
   - analytic and oracle checks per primitive
   - a result policy on a primitive without built-in fast routines
-- Benchmark gate: nearest must hold, and kNN and radius must hold or
-  improve. Benchmark callback metrics on triangles with grouped leaves
-  separately, as unchecked.
+- Kernel inspection must show the fused triangle routine inlined in the
+  nearest, kNN, and radius leaf loops, with no extra item evaluation, and
+  register counts no higher than phase 5 for nearest. Speed is measured in
+  the final end-to-end run.
 
 ### 7. Capabilities and per-dimension primitive classes
 
@@ -402,7 +423,7 @@ Implementation:
   paired with.
 - Tests for `Discs2`: an interior point, an interior-origin ray, tangency,
   and zero radius.
-- Re-measure.
+- Kernel inspection.
 
 ### 8. Probe cleanup and remaining pre-existing violations
 
@@ -440,9 +461,13 @@ Benchmark boundary sampling against FCPW.
 
 - Bump the version in `pyproject.toml`, `recipe/recipe.yaml`, and the
   README install line.
-- Run `python -m benchmarks run --suite full` on a lab RTX 3090 with
-  prepared assets and reference binaries. Every mesh tier must be present,
-  and the run must finish within 20 minutes.
+- Final end-to-end speed test: 3 full-suite runs of the release candidate,
+  interleaved with 3 runs of the phase 1 baseline commit fd061d1 on the same
+  GPU of a lab RTX 3090, with prepared assets and reference binaries. Every
+  mesh tier must be present, each run must finish within 20 minutes, and the
+  speed rule in AGENTS.md applies, including uncached build time. Expect
+  exactly the 26 known reference-defect mismatches recorded in
+  `sengi-assets/baseline-phase1-fd061d1/mismatch-classification.csv`.
 - The release notes list:
   - **API breaks:**
     - per-dimension primitive classes
