@@ -11,7 +11,7 @@ from benchmarks.assets import ASSET_ROOT
 from benchmarks.results import array_digest, atomic_file, digest, file_hash
 from sengi import bvh
 from sengi.bvh import bounds, device_tree, sah, tree
-from sengi.geometry import packing
+from sengi.geometry import packing, space, surface
 from sengi.primitives import points, triangles
 from sengi.primitives.points import types as point_types
 from sengi.primitives.triangles import triangle_frames
@@ -25,12 +25,12 @@ _TREE_FIELDS = ("node_lower", "node_upper", "node_left", "node_right",
 @lru_cache(maxsize=1)
 def _builder_version(primitive_name):
     geometry_modules = (triangles, triangle_types, triangle_frames) if primitive_name == "triangles" else (points, point_types)
-    modules = (sah, bounds, tree, device_tree, packing, *geometry_modules)
+    modules = (sah, bounds, tree, device_tree, packing, space, surface, *geometry_modules)
     return digest([file_hash(Path(module.__file__)) for module in modules])
 
 
 def cached_index(primitive, source, arrays, config):
-    kind = "mesh" if primitive.name == "triangles" else f"points{primitive.dimension}"
+    kind = "mesh" if primitive.name == "triangles" else f"points{primitive.space.point_shape[0]}"
     key = digest((
         f"sah-{kind}-v1", _builder_version(primitive.name), config.leaf_size_threshold,
         array_digest(arrays),

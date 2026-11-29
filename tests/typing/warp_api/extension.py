@@ -2,6 +2,7 @@
 from sengi import bvh
 from typing import assert_type
 import warp as wp
+from sengi.geometry.space import Space3
 from sengi.metrics.nearest import Euclidean, NearestOps
 from sengi.primitives.spec import Primitive
 from sengi.warp.contracts import PrimitiveSpec, warp_func
@@ -21,7 +22,7 @@ structural: PrimitiveSpec[Host, Device, Item, wp.vec3] = external
 bounds = external.bounds
 pack = external.pack
 descriptor: Primitive[Host, Device, Item, wp.vec3] = Primitive(
-    dimension=3, point_type=wp.vec3, data_type=Device, load=load,
+    space=Space3(), data_type=Device, load=load,
     bounds_of_item=bounds_of_item, host_bounds=bounds, host_pack=pack,
     closest_euclidean=closest,
 )

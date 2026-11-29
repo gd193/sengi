@@ -14,6 +14,7 @@ from jax.typing import ArrayLike
 from sengi.bvh.config import Config
 from sengi.bvh.tree import BVHPayload, _check_depth
 from sengi.bvh.bounds import _validated_bounds
+from sengi.geometry.surface import SahMeasure, sah_measure3
 
 
 _NDIM = 3
@@ -29,14 +30,6 @@ _ISECT_COST = np.float32(1.0)
 # =====================================================================
 
 
-def _surface_area_np(lo: np.ndarray, hi: np.ndarray, dimension: int = 3) -> float:
-    """Box area in 3D, perimeter in 2D (zero-padded bounds)."""
-    e = np.maximum(hi - lo, 0.0)
-    if dimension == 2:
-        return float(2.0 * e.sum())
-    return float(2.0 * (e[0] * e[1] + e[1] * e[2] + e[2] * e[0]))
-
-
 class _BuildState:
     """Growing storage for nodes + flat prim-id permutation. The FCPW
     builder is in-place on a `primitives[]` vector; we mirror that with a
@@ -44,8 +37,8 @@ class _BuildState:
     sequence (no duplication — FCPW BVH does object-only splits).
     """
 
-    def __init__(self, n_prims: int, dimension: int = 3):
-        self.dimension = dimension
+    def __init__(self, n_prims: int, sah_measure_for: SahMeasure):
+        self.sah_measure_for = sah_measure_for
         cap = max(8, 2 * n_prims + 1)
         self.node_lower = np.zeros((cap, 3), dtype=np.float32)
         self.node_upper = np.zeros((cap, 3), dtype=np.float32)
@@ -79,10 +72,9 @@ class _BuildState:
 
 
 def _compute_object_split(node_lo: np.ndarray, node_hi: np.ndarray,
-                          centroid_lo: np.ndarray, centroid_hi: np.ndarray,
                           ref_lo: np.ndarray, ref_hi: np.ndarray,
                           ref_cent: np.ndarray,
-                          prim_idx: np.ndarray, dimension: int = 3) -> Tuple[int, float, float]:
+                          prim_idx: np.ndarray, sah_measure_for: SahMeasure) -> Tuple[int, float, float]:
     """Bucket-SAH split selection over all 3 axes (Note step build:7-8;
     Source: bvh.inl:computeObjectSplit, lines 47-119).
 
@@ -91,10 +83,7 @@ def _compute_object_split(node_lo: np.ndarray, node_hi: np.ndarray,
     axis-centre on the centroid bbox).
     """
     extent = node_hi - node_lo
-    total_sa = _surface_area_np(node_lo, node_hi, dimension)
-    if total_sa <= 0.0 and dimension == 3:
-        dimension = 2  # Length-based costs for collinear 3D geometry.
-        total_sa = _surface_area_np(node_lo, node_hi, dimension)
+    total_sa, child_measure = sah_measure_for(node_lo, node_hi)
     if total_sa <= 0.0:
         return -1, 0.0, float(np.inf)
     inv_total_sa = 1.0 / total_sa
@@ -147,8 +136,8 @@ def _compute_object_split(node_lo: np.ndarray, node_hi: np.ndarray,
             n_left += int(bucket_n[b - 1])
             n_right = int(right_n[b])
             if n_left > 0 and n_right > 0:
-                sa_l = _surface_area_np(left_lo, left_hi, dimension)
-                sa_r = _surface_area_np(right_lo[b], right_hi[b], dimension)
+                sa_l = child_measure(left_lo, left_hi)
+                sa_r = child_measure(right_lo[b], right_hi[b])
                 # SAH unit-cost form (Note: trav=1, isect=1).
                 cost = (float(_TRAV_COST)
                         + float(_ISECT_COST) * inv_total_sa
@@ -214,8 +203,7 @@ def _build_recursive(state: _BuildState, node_id: int,
 
     # Note step build:7-8 — bucket-SAH search.
     axis, coord, best_cost = _compute_object_split(
-        node_lo, node_hi, cent_lo, cent_hi,
-        ref_lo, ref_hi, ref_cent, prim_idx, state.dimension)
+        node_lo, node_hi, ref_lo, ref_hi, ref_cent, prim_idx, state.sah_measure_for)
 
     # Longest-axis-centre fallback when no bucketed split was valid
     # (Source: bvh.inl:113-116).
@@ -260,7 +248,7 @@ def _build_recursive(state: _BuildState, node_id: int,
 
 
 def _build_payload(prim_lo_np: np.ndarray, prim_hi_np: np.ndarray,
-                   leaf_size: int, *, dimension: int = 3) -> BVHPayload:
+                   leaf_size: int, *, sah_measure_for: SahMeasure = sah_measure3) -> BVHPayload:
     """Host-side bucket-SAH BVH build (Note section "BVH build", FCPW
     bvh.inl 1-242). Returns a fully-populated shared `BVHPayload`.
     """
@@ -273,7 +261,7 @@ def _build_payload(prim_lo_np: np.ndarray, prim_hi_np: np.ndarray,
     ref_hi = prim_hi_np.astype(np.float32)
     ref_cent = (0.5 * (ref_lo + ref_hi)).astype(np.float32)
 
-    state = _BuildState(n, dimension)
+    state = _BuildState(n, sah_measure_for)
     root = state.alloc()
     assert root == 0
     prim_perm_out: list = []

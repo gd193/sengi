@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, NamedTuple, Protocol
 import jax
 import numpy as np
 import warp as wp
+from sengi.geometry.space import Space3
 from sengi.primitives.points.types import PointItem3
 from sengi.warp.contracts import WarpFunction, WarpType, warp_func, warp_struct
 from tests.typing.warp_api.native_math import squared_distance
@@ -57,8 +58,7 @@ class ExternalArrays(NamedTuple):
 @dataclass(frozen=True)
 class ExternalPoints:
     """No inheritance, built-in item layout, or private imports required."""
-    dimension: int = 3
-    point_type: WarpType[wp.vec3] = wp.vec3
+    space: Space3 = Space3()
     data_type: WarpType[ExternalData] = ExternalData
     load: WarpFunction[[ExternalData, int], ExternalItem] = external_load
     bounds_of_item: WarpFunction[[ExternalItem], tuple[wp.vec3, wp.vec3]] = external_bounds

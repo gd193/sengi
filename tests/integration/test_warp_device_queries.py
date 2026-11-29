@@ -183,13 +183,14 @@ def test_nearest_and_static_knn_inside_custom_kernel(k, coordinates, tmp_path):
 
 
 @pytest.mark.parametrize("mode", ["first", "any", "count", "all"])
-def test_ray_device_modes_match_host(mode):
-    index, _ = prepare(builtin_geometry("triangles", 64))
+@pytest.mark.parametrize("kind", ["segments2", "triangles"])
+def test_ray_device_modes_match_host(mode, kind):
+    index, _ = prepare(builtin_geometry(kind, 64))
     primitive = index.spec.primitive
     tree, geometry = index.data
     query = bind_rays(index.spec, mode, exclude=True)
     ray = query.device
-    Geometry = primitive.data_type
+    Vec, Geometry = primitive.space.point_type, primitive.data_type
     if mode in ("first", "all"):
         Times = wp.array2d(dtype=float) if mode == "all" else wp.array(dtype=float)
         Faces = wp.array2d(dtype=int) if mode == "all" else wp.array(dtype=int)
@@ -198,8 +199,8 @@ def test_ray_device_modes_match_host(mode):
         def kernel(
             tree: DeviceTree,
             geometry: Geometry,
-            origins: wp.array(dtype=wp.vec3),
-            directions: wp.array(dtype=wp.vec3),
+            origins: wp.array(dtype=Vec),
+            directions: wp.array(dtype=Vec),
             times: Times,
             faces: Faces,
             counts: wp.array(dtype=int),
@@ -226,8 +227,8 @@ def test_ray_device_modes_match_host(mode):
         def kernel(
             tree: DeviceTree,
             geometry: Geometry,
-            origins: wp.array(dtype=wp.vec3),
-            directions: wp.array(dtype=wp.vec3),
+            origins: wp.array(dtype=Vec),
+            directions: wp.array(dtype=Vec),
             counts: wp.array(dtype=int),
             statuses: wp.array(dtype=int),
         ):
@@ -249,13 +250,15 @@ def test_ray_device_modes_match_host(mode):
     origins = np.array(
         [[0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [np.nan, 0.0, 0.0]], np.float32
     )
-    directions = np.tile([1.0, 0.0, 0.0], (3, 1)).astype(np.float32)
+    origins = np.ascontiguousarray(origins[:, :primitive.space.point_shape[0]])
+    directions = np.zeros_like(origins)
+    directions[:, 0] = 1.0
     device = _device()
     inputs = [
         device_payload(DeviceTree, tree, device),
         device_payload(Geometry, geometry, device),
-        wp.array(origins, dtype=wp.vec3, device=device),
-        wp.array(directions, dtype=wp.vec3, device=device),
+        wp.array(origins, dtype=Vec, device=device),
+        wp.array(directions, dtype=Vec, device=device),
     ]
     outputs = [
         wp.empty(3, dtype=int, device=device),
@@ -292,7 +295,7 @@ def test_boundary_device_functions_compose(kind):
     cf, ov, sf, st, rb, sp = [
         q.device for q in [classification, overlap, silhouette, star, robin, sample]
     ]
-    Vec, Geometry = primitive.point_type, primitive.data_type
+    Vec, Geometry = primitive.space.point_type, primitive.data_type
     Core, Feature, Coeff = robin.group_types
     Sampling = sample.group_types[0]
 
@@ -342,7 +345,7 @@ def test_boundary_device_functions_compose(kind):
     )
     points = np.array(
         [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [np.nan, 0.0, 0.0]], np.float32
-    )[:, : primitive.dimension]
+    )[:, :primitive.space.point_shape[0]]
     device = _device()
     inputs = [
         device_payload(schema, host, device)

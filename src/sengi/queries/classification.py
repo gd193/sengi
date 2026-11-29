@@ -31,7 +31,7 @@ class ClassifyQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, H
         if self.metadata_host_type is not None and not isinstance(boundary.core, self.metadata_host_type):
             raise TypeError(f"boundary core must be an instance of {self.metadata_host_type.__name__}")
         tree, geometry = boundary.data
-        queries, shape = _flatten_vec_queries(points, self.primitive.dimension)
+        queries, shape = _flatten_vec_queries(points, self.primitive.space.dimension)
         return self.launch(tree, geometry, shape, queries, metadata=(boundary.core,))
 
 
@@ -54,18 +54,15 @@ def _make_classify(primitive, policy=None, *, adapter=None, metadata_host_type=N
         if adapter.classification is None:
             raise TypeError("boundary adapter has no classification operation")
         policy = adapter.classification(primitive)
-    Vec, Geometry, Meta = primitive.point_type, primitive.data_type, policy.metadata_type
+    Vec, Geometry, Meta = primitive.space.point_type, primitive.data_type, policy.metadata_type
     Context = make_struct("ClassifyContext", {"point": Vec, "geometry": Geometry, "meta": Meta})
     State = make_struct("ClassifyState", {"limit": float, "failed": bool, "stop": bool,
                                      "parity": int, "contact": bool})
-    dimension = primitive.dimension
+    positive_x_ray_overlaps_box = primitive.space.positive_x_ray_overlaps_box
 
     @wp.func
     def bounds(ctx: Context, lo: wp.vec3, hi: wp.vec3, state: wp.ref[State]):
-        eligible = ctx.point[0] <= hi[0]
-        for axis in range(1, wp.static(dimension)):
-            eligible = eligible and ctx.point[axis] >= lo[axis] and ctx.point[axis] <= hi[axis]
-        return 0.0, eligible, False
+        return 0.0, wp.static(positive_x_ray_overlaps_box)(ctx.point, lo, hi), False
 
     @wp.func
     def visit(ctx: Context, tree: DeviceTree, begin: int, end: int, state: wp.ref[State]):

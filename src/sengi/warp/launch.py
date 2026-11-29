@@ -114,7 +114,7 @@ def bind_query(query_type, name, primitive, inputs, outputs, body, bindings, blo
     arguments = [*inputs, *(arg for prefix, schema in schemas for arg in struct_arguments(prefix, schema)), *outputs]
     body = [*(line for prefix, schema in schemas for line in struct_body(prefix, schema, prefix+"_type")), *body]
     bindings = {**{prefix+"_type": schema for prefix, schema in schemas}, **bindings}
-    build = query_build_options(primitive, *native_providers, base=abi.build_options,
+    build = query_build_options(primitive, primitive.space, *native_providers, base=abi.build_options,
                                 requirements=native_requirements)
     kernel = array_kernel(name, arguments, ["i = wp.tid()", *body], bindings,
                           build=build)
@@ -126,7 +126,7 @@ def bind_query(query_type, name, primitive, inputs, outputs, body, bindings, blo
 def bind_device_query(query_type, primitive, block_dim, *, device, abi: TraversalABI,
                       native_providers=(), native_requirements=(), **options):
     """Bind a device call and register its build requirements on the query."""
-    build = query_build_options(primitive, *native_providers, base=abi.build_options,
+    build = query_build_options(primitive, primitive.space, *native_providers, base=abi.build_options,
                                 requirements=native_requirements)
     return query_type(primitive, block_dim, device=device, build_options=build, **options)
 

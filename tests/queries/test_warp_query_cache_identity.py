@@ -18,7 +18,7 @@ from sengi.primitives.triangles import Triangles
 from sengi.queries.rays import bind as bind_rays
 from sengi.queries.silhouette import bind as bind_silhouette
 from sengi.queries.star_radius import bind as bind_star_radius
-from sengi.queries.domain import Ray  # noqa: E402
+from sengi.warp.contracts import Ray  # noqa: E402
 
 
 @pytest.mark.parametrize("mode", ["first", "any", "count", "all"])

@@ -233,7 +233,8 @@ def test_builtin_query_matrix(case, builder):
             np.testing.assert_allclose(got[1], np.where(expected <= caps, expected, np.inf), atol=5e-6, rtol=3e-5)
             np.testing.assert_array_equal(got[3], (expected <= caps).astype(int))
             meta = boundary.silhouette
-            a, b = (np.asarray(v)[:, :primitive.dimension] for v in (meta.feature_a, meta.feature_b))
+            width = got[0].shape[-1]
+            a, b = (np.asarray(v)[:, :width] for v in (meta.feature_a, meta.feature_b))
             for i, index in enumerate(got[2]):
                 if got[3][i] == 1:
                     assert 0 <= index < len(a)
@@ -245,7 +246,7 @@ def test_builtin_query_matrix(case, builder):
                     assert index == -1
     elif case.query == "robin_radius":
         points, caps = map(np.asarray, args[1:])
-        expected = [(_robin2(raw, boundary, q.astype(np.float64), float(cap)) if primitive.dimension == 2
+        expected = [(_robin2(raw, boundary, q.astype(np.float64), float(cap)) if points.shape[-1] == 2
                      else brute_robin_radius(np.asarray(raw.vertices), np.asarray(raw.indices), q.astype(np.float64), 1., float(cap)))
                     for q, cap in zip(points, caps, strict=True)]
         np.testing.assert_allclose(got[0], expected, atol=3e-5, rtol=3e-5)

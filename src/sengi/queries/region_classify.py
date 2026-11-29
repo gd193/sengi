@@ -30,8 +30,8 @@ class RegionClassifyQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, PointT, Ho
         if self.metadata_host_type is not None and not isinstance(boundary.core, self.metadata_host_type):
             raise TypeError(f"boundary core must be an instance of {self.metadata_host_type.__name__}")
         tree, geometry = boundary.data
-        lower, shape = _flatten_vec_queries(lower, self.primitive.dimension)
-        upper, other = _flatten_vec_queries(upper, self.primitive.dimension)
+        lower, shape = _flatten_vec_queries(lower, self.primitive.space.dimension)
+        upper, other = _flatten_vec_queries(upper, self.primitive.space.dimension)
         if shape != other:
             raise ValueError("box lower and upper batch shapes must match")
         return self.launch(tree, geometry, shape, lower, upper,
@@ -60,7 +60,7 @@ def _make_region_classify(primitive, region_policy, classify_policy, *,
                         block_dim=block_dim)
     point = bind_classification(spec, classify_policy, stack_capacity=stack_capacity,
                           block_dim=block_dim)
-    Vec, Geometry, Meta = primitive.point_type, primitive.data_type, classify_policy.metadata_type
+    Vec, Geometry, Meta = primitive.space.point_type, primitive.data_type, classify_policy.metadata_type
 
     @wp.func
     def classify_region(lower: Vec, upper: Vec, tree: DeviceTree, geometry: Geometry, meta: Meta):

@@ -1,0 +1,124 @@
+"""Host and device coordinate operations preserve the padded BVH conventions."""
+import numpy as np
+import pytest
+wp = pytest.importorskip("warp")
+
+from sengi.geometry.space import Space2, Space3
+
+
+@pytest.mark.parametrize("space", [Space2(), Space3()])
+def test_host_embedding_and_sah_measure(space):
+    point = np.arange(space.point_shape[0], dtype=np.float64)[None, :]
+    packed = space.embed_points_np(point)
+    assert packed.dtype == point.dtype
+    np.testing.assert_array_equal(packed[:, :point.shape[1]], point)
+    np.testing.assert_array_equal(packed[:, point.shape[1]:], 0)
+    assert space.embed_points_np(point[:0]).shape == (0, 3)
+
+    lower = np.zeros(3, dtype=np.float32)
+    upper = space.embed_points_np(np.array([[2, 3, 4]], np.float32)[:, :point.shape[1]])[0]
+    parent, child = space.sah_measure_for(lower, upper)
+    assert parent == (10 if point.shape[1] == 2 else 52)
+    assert child(lower, upper/2) == (5 if point.shape[1] == 2 else 13)
+    assert space.sah_measure_for(lower, lower)[0] == 0
+
+
+@pytest.mark.parametrize("axis", range(3))
+def test_degenerate_spatial_sah_parent_uses_length_for_its_children(axis):
+    lower = np.zeros(3, dtype=np.float32)
+    upper = np.zeros_like(lower)
+    upper[axis] = 4
+    parent, child = Space3().sah_measure_for(lower, upper)
+    assert parent == 8
+    assert child(lower, upper/4) == 2
+    tiny = np.full(3, 1.e-30, dtype=np.float32)
+    parent, child = Space3().sah_measure_for(lower, tiny)
+    assert parent == child(lower, tiny) == float(2*tiny.sum())
+
+
+@pytest.mark.parametrize("space", [Space2(), Space3()])
+def test_device_space_operations(space):
+    Pair = space.point_pair_type
+    row, embed, project = space.point_pair_row, space.embed_point, space.project_point
+    prepare, valid, intersect = space.prepare_ray, space.valid_ray, space.ray_box.intersect
+    score, conservative = space.box_score, space.conservative_box_score
+    ball, classify = space.box_distance_sq, space.positive_x_ray_overlaps_box
+
+    @wp.kernel(module="unique", enable_backward=False)
+    def check(pairs: wp.array(dtype=Pair), out: wp.array2d(dtype=float),
+              points: wp.array(dtype=wp.vec3)):
+        i = wp.tid()
+        pair = pairs[i]
+        origin = wp.static(row)(pair, 0)
+        direction = wp.static(row)(pair, 1)
+        ray = wp.static(prepare)(origin, direction)
+        lower, upper = wp.vec3(0.0), wp.vec3(1.0, 1.0, 0.0)
+        hit = wp.static(intersect)(ray, lower, upper, 0.0, 1.0)
+        points[i] = wp.static(embed)(wp.static(project)(ray.origin))
+        out[i, 0] = wp.static(score)(origin, lower, upper)
+        out[i, 1] = wp.static(conservative)(origin, lower, upper)
+        out[i, 2] = wp.static(ball)(origin, lower, upper)
+        out[i, 3] = float(wp.static(classify)(origin, lower, upper))
+        out[i, 4] = hit[1]
+        out[i, 5] = float(wp.static(valid)(origin, direction, 0.0, 1.0, -1, 1, False, True))
+        out[i, 6] = float(ray.dominant_axis)
+        out[i, 7] = float(ray.fast)
+        out[i, 8] = ray.shear[0]
+        out[i, 9] = ray.shear[1]
+
+    # Closed cap and transverse box face, tied dominant axes, tiny components,
+    # an origin inside the box, and an invalid zero direction.
+    pairs3 = np.array([
+        [[-1, 1, 0], [1, 0, 0]],
+        [[-1, -1, 0], [1, 1, 0]],
+        [[-1, 1, 0], [1, 1.e-25, 0]],
+        [[0.5, 0.5, 0], [1, 1, 0]],
+        [[-1, 1, 0], [0, 0, 0]],
+        [[-1, 1, 2], [1, 0, 0]],
+    ], np.float32)
+    width = space.point_shape[0]
+    pairs = np.ascontiguousarray(pairs3[:, :, :width])
+    with wp.ScopedDevice(wp.get_preferred_device()):
+        out = wp.empty((len(pairs), 10), dtype=float)
+        points = wp.empty(len(pairs), dtype=wp.vec3)
+        wp.set_module_options({"extra_build_options": space.native.to_build_options()},
+                              module=check.module)
+        wp.launch(check, len(pairs), inputs=[wp.array(pairs, dtype=Pair)], outputs=[out, points])
+        actual = out.numpy()
+        np.testing.assert_array_equal(points.numpy(), space.embed_points_np(pairs[:, 0, :]))
+    scores = [1, 2, 1, 0, 1, 1 if width == 2 else 5]
+    np.testing.assert_array_equal(actual[:, :3], np.repeat(np.array(scores)[:, None], 3, axis=1))
+    np.testing.assert_array_equal(actual[:, 3], [1, 0, 1, 1, 1, width == 2])
+    np.testing.assert_array_equal(actual[:, 4], [1, 1, 0, 1, 0, width == 2])
+    np.testing.assert_array_equal(actual[:, 5], [1, 1, 1, 1, 0, 1])
+    np.testing.assert_array_equal(actual[:, 6], 0)
+    np.testing.assert_array_equal(actual[:, 7], [0, width == 2, 0, width == 2, 0, 0])
+    np.testing.assert_array_equal(actual[[0, 1, 2, 3, 5], 8:], np.array([
+        [0, 0], [1, 0], [1.e-25, 0], [1, 0], [0, 0],
+    ], dtype=np.float32))
+
+
+@pytest.mark.parametrize(("space", "coordinates"), [
+    (Space2(), (4096.0, 1.25)),
+    (Space3(), (4096.0, 0.0, 1.25)),
+])
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+def test_conservative_box_score_rounds_below_nearest_float(space, coordinates, device):
+    if device == "cuda:0" and not wp.is_cuda_available():
+        pytest.skip("CUDA device required")
+    Vec, score = space.point_type, space.conservative_box_score
+
+    @wp.kernel(module="unique", enable_backward=False)
+    def check(query: Vec, output: wp.array(dtype=float)):
+        output[0] = wp.static(score)(query, wp.vec3(0.0), wp.vec3(0.0))
+
+    wp.set_module_options({"extra_build_options": space.native.to_build_options()}, module=check.module)
+    with wp.ScopedDevice(device):
+        output = wp.empty(1, dtype=float)
+        wp.launch(check, 1, inputs=[Vec(*coordinates)], outputs=[output])
+        actual = output.numpy()[0]
+
+    exact = sum(coordinate**2 for coordinate in coordinates)
+    assert exact == 16_777_217.5625
+    assert np.float32(exact) == 16_777_218.0
+    assert actual == 16_777_216.0

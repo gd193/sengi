@@ -21,8 +21,8 @@ def prepare(primitive, data):
     cross = np.column_stack((edge[:, 1], -edge[:, 0]))
     length = np.linalg.norm(cross, axis=1)
     normal = cross / np.where(length[:, None] > 0, length[:, None], 1.)
-    return indexed_core(np.pad(data.vertices, ((0, 0), (0, 1))), data.indices,
-                        np.pad(normal, ((0, 0), (0, 1))), length, np.asarray(data.indices).reshape(-1, 1))
+    return indexed_core(primitive.space.embed_points_np(np.asarray(data.vertices)), data.indices,
+                        primitive.space.embed_points_np(normal), length, np.asarray(data.indices).reshape(-1, 1))
 
 
 def vertex_keys(face):
@@ -121,6 +121,6 @@ def robin(primitive):
 
 
 @lru_cache(maxsize=None)
-def boundary_adapter():
-    return BoundaryAdapter(prepare, pack_core, feature_primitive(wp.vec2, edge_feature=False),
+def boundary_adapter(space):
+    return BoundaryAdapter(prepare, pack_core, feature_primitive(space, edge_feature=False),
                            silhouette, cone_visibility, classification, Silhouette(), measure, robin)

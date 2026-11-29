@@ -54,7 +54,7 @@ def resolve_result(policy, primitive, query_type):
         if not isinstance(policy, ResultPolicy):
             raise TypeError("result_policy must be ResultPolicy or IdPoint")
         return policy
-    point_type = primitive.point_type
+    point_type = primitive.space.point_type
     Result = make_struct("IdPointResult", {"id": wp.int32, "point": point_type})
 
     @wp.func

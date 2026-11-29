@@ -146,7 +146,7 @@ def support(case, primitive, closed):
         return "classification requires a closed boundary"
     if query.startswith("region_") and spec.region_policy is None:
         return "primitive has no exact region intersection"
-    if query == "nearest_selected" and spec.dimension != 3:
+    if query == "nearest_selected" and spec.space.point_shape != (3,):
         return "the representative selected result uses a 3D point"
     if query == "radius_accumulate" and primitive != "triangles":
         return "the representative weighted accumulator uses triangle face IDs"

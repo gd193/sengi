@@ -10,14 +10,13 @@ from jax.typing import ArrayLike
 from numpy.typing import NDArray
 
 from sengi.geometry.packing import array_bounds, indexed_items, validate_arrays, validate_finite
-from sengi.geometry.vectors import vec3_embedding
+from sengi.geometry.space import Space2, Space3
 from sengi.primitives.segments.types import (
     SegmentItem2, SegmentItem3, SegmentsArrays2, SegmentsArrays3, SegmentsData2, SegmentsData3,
 )
 from sengi.primitives.spec import ArrayBoundaryPrimitive, ArrayPrimitive
-from sengi.queries.domain import Ray
 from sengi.warp.arrays import load_array
-from sengi.warp.contracts import as_warp_function
+from sengi.warp.contracts import Ray, as_warp_function
 from sengi.warp.native import package_headers
 
 if TYPE_CHECKING:
@@ -82,14 +81,15 @@ def Segments(dimension: int = 3) -> ArrayPrimitive[Any, Any, Any, Any]:
 def _segments(dimension: int) -> ArrayPrimitive[Any, Any, Any, Any]:
     if dimension not in (2, 3):
         raise ValueError("segments support 2D or 3D")
-    Vec = wp.vec2 if dimension == 2 else wp.vec3
+    space = Space2() if dimension == 2 else Space3()
+    Vec = space.point_type
     Data, Payload, Item = (
         (SegmentsData2, SegmentsArrays2, SegmentItem2) if dimension == 2
         else (SegmentsData3, SegmentsArrays3, SegmentItem3)
     )
     from sengi.queries.region import RegionIntersectionPolicy
 
-    embed = vec3_embedding(dimension)
+    embed = space.embed_point
 
     def prepare_data(*arrays: ArrayLike) -> SegmentsArrays2 | SegmentsArrays3:
         a, b = validate_arrays(arrays, dimension, 2, "segments")
@@ -129,7 +129,7 @@ def _segments(dimension: int) -> ArrayPrimitive[Any, Any, Any, Any]:
         def intersect(ray: Ray, minimum: float, maximum: float,
                       data: Data, slot: int, half_open: bool, store_times: bool) -> wp.vec2: ...
 
-        boundary_adapter = segment_boundary_adapter()
+        boundary_adapter = segment_boundary_adapter(space)
 
     primitive_type = ArrayBoundaryPrimitive if boundary_adapter is not None else ArrayPrimitive
     boundary = {} if boundary_adapter is None else {"boundary_adapter": boundary_adapter}
@@ -138,7 +138,7 @@ def _segments(dimension: int) -> ArrayPrimitive[Any, Any, Any, Any]:
         include_owners=("primitives/segments",) if dimension == 2 else (),
     )
     return primitive_type(
-        dimension=dimension, point_type=Vec, data_type=Data, item_type=Item,
+        space=space, data_type=Data, item_type=Item,
         region_policy=RegionIntersectionPolicy(as_warp_function(segment2_intersects if dimension == 2 else segment3_intersects)),
         load=as_warp_function(load), bounds_of_item=as_warp_function(bounds_of_item),
         host_bounds=_segment_bounds, host_pack=_segment_pack,

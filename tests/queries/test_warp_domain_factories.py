@@ -10,12 +10,15 @@ import pytest
 wp = pytest.importorskip("warp")
 
 from sengi import bvh
+from sengi.geometry.space import Space2, Space3
 from sengi.boundary.prepare import prepare_boundary
+from sengi.boundary.sampling import MeasureOps, prepare_boundary_sample
 from sengi.boundary.data import BoundaryData
-from sengi.queries.domain import Ray  # noqa: E402
+from sengi.warp.contracts import Ray  # noqa: E402
 
 from sengi.boundary.data import resolve_boundary_adapter  # noqa: E402
 from sengi.boundary.classification import ClassificationOps  # noqa: E402
+from sengi.queries.boundary_sample import bind as bind_boundary_sample
 from sengi.queries.domain import RayOps  # noqa: E402
 from sengi.queries.classification import bind as bind_classification  # noqa: E402
 from sengi.queries.overlap import bind as bind_overlap  # noqa: E402
@@ -45,8 +48,7 @@ def _sphere_bounds(item: wp.vec4):
 
 @dataclass(frozen=True)
 class Spheres:
-    dimension: int = 3
-    point_type: object = wp.vec3
+    space: Space3 = Space3()
     data_type: object = SphereData
     load: object = _sphere_load
     bounds_of_item: object = _sphere_bounds
@@ -56,6 +58,23 @@ class Spheres:
 
     def pack(self, data, ids):
         return type(data)(*(v[ids] for v in data))
+
+
+@wp.func
+def _circle_bounds(item: wp.vec4):
+    center = wp.vec3(item[0], item[1], 0.0)
+    extent = wp.vec3(item[3], item[3], 0.0)
+    return center-extent, center+extent
+
+
+@dataclass(frozen=True)
+class Circles(Spheres):
+    space: Space2 = Space2()
+    bounds_of_item: object = _circle_bounds
+
+    def pack(self, data, ids):
+        centers = self.space.embed_points_np(np.asarray(data.centers))
+        return type(data)(jnp.asarray(centers)[ids], data.radii[ids])
 
 
 @wp.func
@@ -110,6 +129,11 @@ def _sphere_event(point: wp.vec3, data: SphereData, slot: int, original: int, me
     if value == 0.0:
         return 2
     return wp.int32(value < 0.0)
+
+
+@wp.func
+def _circle_event(point: wp.vec2, data: SphereData, slot: int, original: int, meta: SphereDomain):
+    return _sphere_event(wp.vec3(point[0], point[1], 0.0), data, slot, original, meta)
 
 
 def _sphere_tree():
@@ -185,3 +209,46 @@ def test_warp_custom_multi_root_events_and_tangent_classification():
     sign, status = bind_classification(index.spec, policy)(BoundaryData(index.data, Meta(jnp.array([1], jnp.int32))), origins)
     np.testing.assert_array_equal(sign, [1., -1., 1.])
     np.testing.assert_array_equal(status, 1)
+
+def test_planar_external_layout_uses_space_operations():
+    Data = namedtuple("CircleArrays", ["centers", "radii"])
+    circles = Circles()
+    source = Data(jnp.array([[0., 0.], [5., 0.]], jnp.float32), jnp.array([1., 1.], jnp.float32))
+    index = bvh.build(circles, source, config=bvh.Config(leaf_size_threshold=1))
+    origins = jnp.array([[-2., 0.], [0., 0.], [-2., 1.], [-2., 2.]])
+    directions = jnp.broadcast_to(jnp.array([1., 0.]), origins.shape)
+    ops = RayOps(state_type=wp.int32, next_hit=_sphere_next)
+    query = bind_rays(index.spec, "first", ops=ops, exclude=True)
+    time, ids, hit, status = jax.jit(query)(
+        index.data, origins, directions, 1., exclude_face=-1,
+    )
+    np.testing.assert_array_equal(time, [1, 1, 1, 1])
+    np.testing.assert_array_equal(ids, [0, 0, -1, -1])
+    np.testing.assert_array_equal(hit, [1, 1, 0, 0])
+    np.testing.assert_array_equal(status, [1, 1, 0, 0])
+
+    Meta = namedtuple("CircleDomainData", ["closed"])
+    meta = BoundaryData(index.data, Meta(jnp.array([1], jnp.int32)))
+    policy = ClassificationOps(SphereDomain, _sphere_valid, _circle_event)
+    points = jnp.array([[0., 0.], [0., 1.], [-2., 2.]])
+    sign, status = jax.jit(bind_classification(index.spec, policy))(meta, points)
+    np.testing.assert_array_equal(sign, [-1, 0, 1])
+    np.testing.assert_array_equal(status, 1)
+
+    @wp.func
+    def sample_circle(item: wp.vec4, uniforms: wp.vec2):
+        angle = 6.283185307179586*uniforms[0]
+        normal = wp.vec2(wp.cos(angle), wp.sin(angle))
+        return wp.vec2(item[0], item[1])+item[3]*normal, normal, 1.0/(6.283185307179586*item[3])
+
+    Core = namedtuple("CircleSamplingCore", ["primitive_measure"])
+    sampling = prepare_boundary_sample(BoundaryData(index.data, Core(2*np.pi*source.radii)))
+    sample = jax.jit(bind_boundary_sample(index.spec, MeasureOps(sample_circle)))
+    point, normal, pdf, ids, status = sample(
+        sampling, jnp.array([[0., 0.], [-3., 0.]]), 1., jnp.array([0.2, 0., 0.]),
+    )
+    np.testing.assert_array_equal(point, [[1., 0.], [0., 0.]])
+    np.testing.assert_array_equal(normal, [[1., 0.], [0., 0.]])
+    np.testing.assert_allclose(pdf, [1/(2*np.pi), 0.])
+    np.testing.assert_array_equal(ids, [0, -1])
+    np.testing.assert_array_equal(status, [1, 0])

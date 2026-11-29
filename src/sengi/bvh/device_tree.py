@@ -64,16 +64,15 @@ class TreeData:
 
 def build_device_tree(primitive, data, config=None, *, builder="sah"):
     """Build a binary SAH or Morton LBVH and pack geometry in leaf order."""
+    space = primitive.space
     if builder == "sah":
-        build = partial(sah._build_payload, dimension=primitive.dimension)
+        build = partial(sah._build_payload, sah_measure_for=space.sah_measure_for)
     elif builder == "lbvh":
         build = lbvh._build_payload
     else:
         raise ValueError("builder must be 'sah' or 'lbvh'")
     config = Config() if config is None else config
-    if primitive.dimension not in (2, 3):
-        raise ValueError("BVH bounds support 2D or 3D primitives")
-    lo, hi = _validated_bounds(*primitive.bounds(data), dimension=primitive.dimension)
+    lo, hi = _validated_bounds(*primitive.bounds(data), dimension=space.dimension)
     if not len(lo):
         empty = jnp.empty((0,), jnp.int32)
         bounds = jnp.empty((0, 3), jnp.float32)
@@ -84,8 +83,7 @@ def build_device_tree(primitive, data, config=None, *, builder="sah"):
         return tree, geometry
     if len(lo) >= 2**31:
         raise ValueError("primitive IDs must fit int32")
-    if primitive.dimension == 2:
-        lo, hi = (np.pad(v, ((0, 0), (0, 1))) for v in (lo, hi))
+    lo, hi = space.embed_points_np(lo), space.embed_points_np(hi)
     built = build(lo, hi, min(config.leaf_size_threshold, len(lo)))
     arrays, _ = _validate_tree(built, len(lo))
 

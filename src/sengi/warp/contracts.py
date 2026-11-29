@@ -5,7 +5,7 @@ Function markers to static checking. They return the actual Warp descriptors;
 they never wrap a device callable.
 """
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, Generic, ParamSpec, Protocol, TypeAlias, TypeVar, cast, overload
+from typing import TYPE_CHECKING, Any, Callable, Generic, Literal, ParamSpec, Protocol, TypeAlias, TypeVar, cast, overload
 
 import jax
 import numpy as np
@@ -16,7 +16,8 @@ R = TypeVar("R", covariant=True)
 HostDataT = TypeVar("HostDataT")
 DeviceDataT = TypeVar("DeviceDataT")
 ItemT = TypeVar("ItemT")
-PointT = TypeVar("PointT", covariant=True)
+PointT = TypeVar("PointT")
+FusedPointT = TypeVar("FusedPointT", covariant=True)
 QueryT = TypeVar("QueryT")
 T_co = TypeVar("T_co", covariant=True)
 StructT = TypeVar("StructT")
@@ -119,7 +120,7 @@ def as_warp_function(function: Callable[P, R]) -> WarpFunction[P, R]:
 
 
 @dataclass(frozen=True)
-class FusedNearestOps(Generic[QueryT, DeviceDataT, ItemT, PointT]):
+class FusedNearestOps(Generic[QueryT, DeviceDataT, ItemT, FusedPointT]):
     """Optional evaluators and matching bound for single-nearest selection.
 
     Both candidate functions return the closest point and score in the
@@ -129,19 +130,122 @@ class FusedNearestOps(Generic[QueryT, DeviceDataT, ItemT, PointT]):
     Equal scores retain the first candidate in traversal order.
     """
 
-    candidate_at: WarpFunction[[QueryT, DeviceDataT, int, float], tuple[PointT, float]]
-    candidate_item: WarpFunction[[QueryT, ItemT, float], tuple[PointT, float]]
+    candidate_at: WarpFunction[[QueryT, DeviceDataT, int, float], tuple[FusedPointT, float]]
+    candidate_item: WarpFunction[[QueryT, ItemT, float], tuple[FusedPointT, float]]
     node_bound: WarpFunction[[QueryT, wp.vec3, wp.vec3], float]
     native: "NativeHeaders | None" = None
+
+
+@warp_struct
+class Ray:
+    origin: wp.vec3
+    direction: wp.vec3
+    inverse: wp.vec3
+    fast: bool
+    dominant_axis: int
+    frame_origin: wp.vec3
+    frame_direction: wp.vec3
+    shear: wp.vec2
+
+
+class PointPair(Protocol):
+    """A device query matrix with two rows of point coordinates."""
+
+    def __getitem__(self, index: tuple[int, int]) -> float: ...
+
+
+BoxIntersect: TypeAlias = WarpFunction[[Ray, wp.vec3, wp.vec3, float, float], wp.vec2]
+BoxMeasure: TypeAlias = Callable[[np.ndarray, np.ndarray], float]
+
+
+SlabsT = TypeVar("SlabsT")
+
+
+class RayBoxBinder(Protocol[R]):
+    """Host visitor that specializes a query on its space's slab operations."""
+
+    def direct(self, strategy: "DirectRayBox") -> R: ...
+    def prepared(self, strategy: "PreparedRayBox[SlabsT]") -> R: ...
+
+
+class RayBoxStrategy(Protocol):
+    """Geometry for bounding rays, selected before compiling a query."""
+
+    @property
+    def name(self) -> str: ...
+
+    def bind(self, binder: RayBoxBinder[R]) -> R: ...
+
+
+@dataclass(frozen=True)
+class DirectRayBox:
+    name: str
+    intersect: BoxIntersect
+
+    def bind(self, binder: RayBoxBinder[R]) -> R:
+        return binder.direct(self)
+
+
+@dataclass(frozen=True)
+class PreparedRayBox(Generic[SlabsT]):
+    name: str
+    slab_type: WarpType[SlabsT]
+    prepare: WarpFunction[[Ray], SlabsT]
+    needs_fallback: WarpFunction[[SlabsT], bool]
+    intersect: WarpFunction[[Ray, SlabsT, wp.vec3, wp.vec3, float, float], wp.vec2]
+    fallback: BoxIntersect
+
+    def bind(self, binder: RayBoxBinder[R]) -> R:
+        return binder.prepared(self)
+
+
+class SpaceSpec(Protocol[PointT]):
+    """Coordinate representation and geometry of a statically bound space."""
+
+    @property
+    def dimension(self) -> Literal[2, 3]: ...
+    @property
+    def point_type(self) -> WarpType[PointT]: ...
+    @property
+    def point_shape(self) -> tuple[int]: ...
+    @property
+    def point_pair_shape(self) -> tuple[Literal[2], int]: ...
+    @property
+    def point_pair_type(self) -> WarpType[PointPair]: ...
+    @property
+    def embed_point(self) -> WarpFunction[[PointT], wp.vec3]: ...
+    @property
+    def project_point(self) -> WarpFunction[[wp.vec3], PointT]: ...
+    @property
+    def point_pair_row(self) -> WarpFunction[[PointPair, int], PointT]: ...
+    @property
+    def prepare_ray(self) -> WarpFunction[[PointT, PointT], Ray]: ...
+    @property
+    def ray_box(self) -> RayBoxStrategy: ...
+    @property
+    def forward_ray_box(self) -> RayBoxStrategy: ...
+    @property
+    def valid_ray(self) -> WarpFunction[[PointT, PointT, float, float, int, int, bool, bool], bool]: ...
+    @property
+    def box_score(self) -> WarpFunction[[PointT, wp.vec3, wp.vec3], float]: ...
+    @property
+    def conservative_box_score(self) -> WarpFunction[[PointT, wp.vec3, wp.vec3], float]: ...
+    @property
+    def box_distance_sq(self) -> WarpFunction[[PointT, wp.vec3, wp.vec3], float]: ...
+    @property
+    def positive_x_ray_overlaps_box(self) -> WarpFunction[[PointT, wp.vec3, wp.vec3], bool]: ...
+    @property
+    def native(self) -> "NativeHeaders | None": ...
+
+    def embed_points_np(self, points: np.ndarray) -> np.ndarray: ...
+    def sah_measure_for(self, lower: np.ndarray, upper: np.ndarray) -> tuple[float, BoxMeasure]: ...
 
 
 class PrimitiveSpec(Protocol[HostDataT, DeviceDataT, ItemT, PointT]):
     """Shared contract for built-in and external primitives; no registration."""
 
     @property
-    def dimension(self) -> int: ...
-    @property
-    def point_type(self) -> WarpType[PointT]: ...
+    def space(self) -> SpaceSpec[PointT]: ...
     @property
     def data_type(self) -> WarpType[DeviceDataT]: ...
     @property

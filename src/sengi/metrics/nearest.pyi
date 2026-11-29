@@ -7,17 +7,13 @@ from dataclasses import dataclass
 from typing import Any, Callable, Generic, Protocol, TypeVar
 import warp as wp
 from sengi.warp.native import NativeHeaders
-from sengi.warp.contracts import FusedNearestOps, PrimitiveSpec, WarpFunction, WarpType
+from sengi.warp.contracts import FusedNearestOps, PointPair, PrimitiveSpec, WarpFunction, WarpType
 
 HostDataT = TypeVar("HostDataT")
 DeviceDataT = TypeVar("DeviceDataT")
 ItemT = TypeVar("ItemT")
 PointT = TypeVar("PointT")
 QueryT = TypeVar("QueryT")
-
-class AngularQuery(Protocol):
-    """Angular matrix value; dimensions remain a runtime Warp constraint."""
-    def __getitem__(self, index: tuple[int, int]) -> float: ...
 
 @dataclass(frozen=True)
 class NearestOps(Generic[QueryT, ItemT, PointT]):
@@ -64,7 +60,7 @@ class Euclidean:
 
 @dataclass(frozen=True)
 class Angular:
-    def bind(self, primitive: PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT]) -> NearestOps[AngularQuery, ItemT, PointT]: ...
+    def bind(self, primitive: PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT]) -> NearestOps[PointPair, ItemT, PointT]: ...
 
 @dataclass(frozen=True)
 class Silhouette:

@@ -3,8 +3,7 @@ from sengi.bvh.device_tree import DeviceTree
 from typing import Generic, Literal, TypeVar, overload
 import jax
 from jax.typing import ArrayLike
-import warp as wp
-from sengi.queries.domain import Ray, RayOps
+from sengi.queries.domain import RayOps
 from sengi.warp.launch import ArrayQuery
 from sengi.warp.contracts import PrimitiveSpec, WarpFunction, DeviceArray, DeviceArray2D
 from sengi.bvh.index import IndexData, IndexSpec
@@ -42,7 +41,3 @@ class RayQuery(ArrayQuery, Generic[H, D, I, P, Mode]):
 def bind(spec: IndexSpec[PrimitiveSpec[H, D, I, P]], mode: Mode = "first", *, ops: RayOps[D, S], exclude: bool = ..., stack_capacity: int = ..., block_dim: int = ...) -> RayQuery[H, D, I, P, Mode]: ...
 @overload
 def bind(spec: IndexSpec[PrimitiveSpec[H, D, I, P]], mode: Mode = "first", *, ops: None = ..., exclude: bool = ..., stack_capacity: int = ..., block_dim: int = ...) -> RayQuery[H, D, I, P, Mode]: ...
-
-ray_box: WarpFunction[[Ray, wp.vec3, wp.vec3, float, float, int], wp.vec2]
-# Native vector overloads accept both dimensions.
-valid_ray: WarpFunction[[wp.vec2 | wp.vec3, wp.vec2 | wp.vec3, float, float, int, int, bool, bool], bool]

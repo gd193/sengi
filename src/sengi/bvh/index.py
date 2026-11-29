@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from sengi.bvh.device_tree import TreeData
     from sengi.warp.contracts import PrimitiveSpec
 
-PrimitiveT = TypeVar("PrimitiveT", covariant=True)
+PrimitiveT = TypeVar("PrimitiveT", bound="PrimitiveSpec[Any, Any, Any, Any]", covariant=True)
 GeometryT = TypeVar("GeometryT")
 P = TypeVar("P", bound="PrimitiveSpec[Any, Any, Any, Any]")
 

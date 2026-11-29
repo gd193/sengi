@@ -61,7 +61,6 @@ VIOLATION_BASELINE: dict[tuple[str, str, str], int] = {
     ("src/sengi/primitives/triangles/__init__.py", "identity-check", "primitive.host_pack is host_pack"): 1,
     ("src/sengi/primitives/triangles/__init__.py", "identity-check", "primitive.item_type is Item"): 1,
     ("src/sengi/primitives/triangles/__init__.py", "identity-check", "primitive.load is load"): 1,
-    ("src/sengi/primitives/triangles/__init__.py", "identity-check", "primitive.point_type is Vec"): 1,
     ("src/sengi/primitives/triangles/__init__.py", "identity-check", "primitive.score_euclidean_at is score_at"): 1,
     # One hint record replaces point_bounds, group_leaves, and cache_nearest_bounds.
     ("src/sengi/metrics/nearest.py", "attribute-probe", "getattr(primitive, 'cache_nearest_bounds')"): 1,
@@ -201,8 +200,79 @@ def _string_operand(node: ast.expr) -> bool:
     return isinstance(node, (ast.Tuple, ast.List, ast.Set)) and any(map(_string_operand, node.elts))
 
 
+_SPACE_PROPERTIES = {"dimension", "point_shape", "point_pair_shape"}
+_GENERIC_PACKAGES = {"bvh", "queries", "metrics", "boundary", "warp", "jax"}
+_SPACE_IMPORTS = {"sengi.geometry.space", "sengi.geometry.Space2", "sengi.geometry.Space3"}
+
+
+def _reads_dimension(node: ast.AST, aliases: set[str]) -> bool:
+    return any((isinstance(child, ast.Name) and child.id in aliases)
+               or (isinstance(child, ast.Attribute) and child.attr in _SPACE_PROPERTIES)
+               for child in ast.walk(node))
+
+
+def _alias_value(node: ast.AST, aliases: set[str]) -> bool:
+    if isinstance(node, ast.Call):
+        # Constructors that accept a shape do not themselves represent it.
+        return ast.unparse(node.func) in {"len", "int", "wp.static"} and any(
+            _alias_value(arg, aliases) for arg in node.args
+        )
+    if isinstance(node, ast.Attribute):
+        return node.attr in _SPACE_PROPERTIES
+    if isinstance(node, ast.Name):
+        return node.id in aliases
+    return any(_alias_value(child, aliases) for child in ast.iter_child_nodes(node))
+
+
+def _dimension_aliases(nodes: list[ast.AST]) -> set[str]:
+    assignments = [(target.id, node.value) for node in nodes
+                   if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None
+                   for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+                   if isinstance(target, ast.Name)]
+    aliases = set(_SPACE_PROPERTIES)
+    while True:
+        more = {name for name, value in assignments if _alias_value(value, aliases)}
+        if more <= aliases:
+            return aliases
+        aliases.update(more)
+
+
+def _array_shape(node: ast.expr, aliases: set[str]) -> bool:
+    while isinstance(node, ast.Subscript):
+        if _reads_dimension(node.slice, aliases):
+            return False
+        node = node.value
+    return isinstance(node, ast.Attribute) and node.attr == "shape"
+
+
+def _dimension_dispatches(tree: ast.Module):
+    nodes = list(ast.walk(tree))
+    aliases = _dimension_aliases(nodes)
+    shape_guards = {test for node in nodes
+                    if isinstance(node, ast.If) and len(node.body) == 1 and isinstance(node.body[0], ast.Raise)
+                    for test in ast.walk(node.test) if isinstance(test, ast.Compare)
+                    if any(_array_shape(value, aliases) for value in (test.left, *test.comparators))}
+    for node in nodes:
+        if isinstance(node, ast.Compare):
+            if node not in shape_guards and _reads_dimension(node, aliases):
+                yield node
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+            if _reads_dimension(node.iter, aliases):
+                yield node
+        elif isinstance(node, (ast.If, ast.IfExp, ast.While, ast.Assert)):
+            # Comparisons are checked separately, including inside wp.static.
+            if not any(isinstance(child, ast.Compare) for child in ast.walk(node.test)):
+                if _reads_dimension(node.test, aliases):
+                    yield node
+        elif isinstance(node, ast.Match) and _reads_dimension(node.subject, aliases):
+            yield node
+        elif isinstance(node, ast.Subscript) and _reads_dimension(node.slice, aliases):
+            yield node
+
+
 def _violations(path: Path, tree: ast.Module):
     generic = not _provider_module(_module_name(path))
+    package = _package(path)
     for module, name, node in _imports(path, tree):
         if module is None:
             yield "dynamic-import", ast.unparse(node)
@@ -210,6 +280,13 @@ def _violations(path: Path, tree: ast.Module):
             imported = module if name is None else f"{module}.{name}"
             if _provider_module(imported):
                 yield "provider-import", imported
+            if package in _GENERIC_PACKAGES and any(
+                imported == space or imported.startswith(space + ".") for space in _SPACE_IMPORTS
+            ):
+                yield "concrete-space-import", imported
+    if generic and package not in {"geometry", "kd", "octree"}:
+        for node in _dimension_dispatches(tree):
+            yield "dimension-dispatch", ast.unparse(node)
     for node in ast.walk(tree):
         if (generic and isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                 and node.func.id in ("getattr", "hasattr") and len(node.args) >= 2
@@ -380,11 +457,56 @@ def test_rules_detect_known_patterns():
     assert [rule for rule, _ in _violations(provider, tree)] == ["identity-check"]
 
 
+def test_dimension_dispatch_distinguishes_shape_validation():
+    path = SOURCE / "queries" / "example.py"
+    rejected = (
+        "if wp.static(primitive.space.dimension == 3): pass",
+        "for axis in range(axes): pass",
+        "is_planar = axes == 2",
+        "if point_shape == (2,): pass",
+        "for axis in range(pair_shape[1]): pass",
+        "if wp.static(pair_shape): pass",
+        "match pair_shape[1]:\n    case 3: pass",
+        "lookup[pair_shape]",
+        "if values.shape[-1:] != (axes,): use_alternate_path()",
+        "if values.shape[axes] == 2: raise ValueError()",
+        "if axes == 2 and values.shape: raise ValueError()",
+    )
+    setup = ("axes = primitive.space.dimension\n"
+             "point_shape = primitive.space.point_shape\n"
+             "pair_shape = primitive.space.point_pair_shape\n")
+    for statement in rejected:
+        tree = ast.parse(setup + statement)
+        assert {rule for rule, _ in _violations(path, tree)} == {"dimension-dispatch"}, statement
+        assert not list(_violations(SOURCE / "geometry" / "example.py", tree))
+    accepted = (
+        "if values.shape[-1:] != (axes,): raise ValueError()\n"
+        "if values.shape[-2:] != pair_shape: raise ValueError()\n"
+        "allocate(point_shape)\n"
+    )
+    assert not list(_violations(path, ast.parse(setup + accepted)))
+
+
+def test_generic_packages_cannot_import_concrete_spaces():
+    tree = ast.parse(
+        "import sengi.geometry.space as spaces\n"
+        "from sengi.geometry.space import Space2\n"
+        "from sengi.geometry import Space3, space\n"
+        "from ..geometry.space import Space3\n"
+        "from sengi.warp.contracts import SpaceSpec\n"
+    )
+    for package in _GENERIC_PACKAGES:
+        assert Counter(rule for rule, _ in _violations(SOURCE / package / "example.pyi", tree)) == {
+            "concrete-space-import": 5,
+        }
+    assert not list(_violations(SOURCE / "primitives" / "example.py", tree))
+
+
 def test_package_edges_include_stubs_local_and_dynamic_imports(tmp_path, monkeypatch):
     root = tmp_path / "src" / "sengi"
     files = {
-        "geometry/__init__.pyi": "from . import vectors\nfrom .. import warp\n",
-        "geometry/vectors.py": "",
+        "geometry/__init__.pyi": "from . import space\nfrom .. import warp\n",
+        "geometry/space.py": "",
         "warp/__init__.py": "",
         "queries/example.py": (
             "import importlib\n"
@@ -393,7 +515,7 @@ def test_package_edges_include_stubs_local_and_dynamic_imports(tmp_path, monkeyp
             "    from sengi import bvh\n"
             "def load():\n"
             "    from sengi.metrics import metric\n"
-            "    importlib.import_module('sengi.geometry.vectors')\n"
+            "    importlib.import_module('sengi.geometry.space')\n"
             "    importlib.import_module('..sample', package='sengi.jax.internal')\n"
             "    __import__('sengi.boundary.example')\n"
         ),
@@ -418,8 +540,10 @@ def test_package_edges_include_stubs_local_and_dynamic_imports(tmp_path, monkeyp
         ("queries", "bvh"), ("queries", "metrics"), ("queries", "geometry"),
         ("queries", "jax"), ("queries", "boundary"), ("queries", "primitives"),
     }
-    assert current_violations() == {("src/sengi/queries/extension.pyi", "provider-import",
-                                    "sengi.primitives.points"): 1}
+    assert current_violations() == {
+        ("src/sengi/queries/extension.pyi", "provider-import", "sengi.primitives.points"): 1,
+        ("src/sengi/queries/example.py", "concrete-space-import", "sengi.geometry.space"): 1,
+    }
     dependencies = _native_package_edges(_native_dependencies())
     assert cycle_edges(edges | dependencies) == {("geometry", "warp"), ("warp", "geometry")}
 

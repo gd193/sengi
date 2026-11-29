@@ -17,7 +17,6 @@ H = TypeVar("H")
 D = TypeVar("D")
 ItemT = TypeVar("ItemT")
 P = TypeVar("P")
-PointContra = TypeVar("PointContra", contravariant=True)
 Q = TypeVar("Q")
 CH = TypeVar("CH")
 CD = TypeVar("CD")
@@ -29,8 +28,8 @@ FI = TypeVar("FI")
 class RobinPolicy(Protocol[D, ItemT, P, Q, CD, FD]):
     def bind(self, primitive: PrimitiveSpec[H, D, ItemT, P], metric: NearestPolicy[D, ItemT, P, Q]) -> RobinOps[Q, D, ItemT, CD, FD]: ...
 
-class RobinMetric(Protocol[D, ItemT, PointContra, Q, CD, FD]):
-    def bind_robin(self, primitive: PrimitiveSpec[H, D, ItemT, PointContra]) -> RobinOps[Q, D, ItemT, CD, FD]: ...
+class RobinMetric(Protocol[D, ItemT, P, Q, CD, FD]):
+    def bind_robin(self, primitive: PrimitiveSpec[H, D, ItemT, P]) -> RobinOps[Q, D, ItemT, CD, FD]: ...
 
 
 class RobinQuery(ArrayQuery, Generic[H, D, ItemT, Q, CH, CD, FH, FD]):

@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
+from sengi.geometry.space import Space3
 import warp as wp
 
 
@@ -76,8 +77,7 @@ class BallArrays(NamedTuple):
 
 @dataclass(frozen=True)
 class Balls:
-    dimension: int = 3
-    point_type: Any = wp.vec3
+    space: Space3 = Space3()
     data_type: Any = BallData
     load: Any = ball_load
     bounds_of_item: Any = ball_bounds

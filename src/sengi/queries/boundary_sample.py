@@ -34,7 +34,8 @@ class RegionOps(Generic[Q, P]):
 
 @lru_cache(maxsize=None)
 def _ball_region(primitive):
-    Vec, dimension = primitive.point_type, primitive.dimension
+    space = primitive.space
+    Vec, box_distance_sq = space.point_type, space.box_distance_sq
 
     @wp.func
     def valid(query: Vec, radius: float):
@@ -42,10 +43,7 @@ def _ball_region(primitive):
 
     @wp.func
     def overlaps(query: Vec, radius: float, lower: wp.vec3, upper: wp.vec3):
-        distance2 = float(0.0)
-        for j in range(wp.static(dimension)):
-            delta = wp.max(wp.max(lower[j]-query[j], 0.0), query[j]-upper[j])
-            distance2 += delta*delta
+        distance2 = wp.static(box_distance_sq)(query, lower, upper)
         return distance2 <= radius*radius
 
     @wp.func
@@ -53,7 +51,7 @@ def _ball_region(primitive):
         delta = point-query
         return wp.dot(delta, delta) <= radius*radius
 
-    return RegionOps(Vec, (dimension,), valid, overlaps, contains)
+    return RegionOps(Vec, space.point_shape, valid, overlaps, contains)
 
 
 @dataclass(frozen=True)
@@ -86,7 +84,7 @@ def _make_boundary_sample(primitive, measure, region, block_dim):
     if not 1 <= block_dim <= 1024:
         raise ValueError("invalid block dimension")
     _check_functions(measure.sample, region.valid, region.overlaps, region.contains)
-    Vec, Query, Geometry = primitive.point_type, region.query_type, primitive.data_type
+    Vec, Query, Geometry = primitive.space.point_type, region.query_type, primitive.data_type
 
     @wp.func
     def sample(query: Query, radius: float, randoms: wp.vec3, tree: DeviceTree,

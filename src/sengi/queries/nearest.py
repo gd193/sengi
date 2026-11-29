@@ -61,8 +61,7 @@ def bind(spec, metric=None, *, evaluate=None, lower_bound=None, predicate=None,
     ``evaluate(query, item)`` returns a point and a finite nonnegative score;
     ``lower_bound(query, box_lower, box_upper)`` must conservatively bound that
     score, including float32 rounding. Box endpoints are always ``wp.vec3``.
-    By default the query uses the Euclidean metric and the primitive's
-    point type and dimension.
+    By default the query uses the Euclidean metric and the primitive's space.
     """
     primitive = spec.primitive
     metric = resolve_metric(metric, evaluate, lower_bound, "nearest.bind")
@@ -91,7 +90,7 @@ def _make_nearest(primitive, metric, *, predicate=None,
     bind_fused = getattr(ops, "bind_fused", None)
     fused = None if bind_fused is None else bind_fused(ops)
     defer_point = fused is None and score_at is not None and point_at is not None
-    Query, Point, Geometry = ops.query_type, primitive.point_type, primitive.data_type
+    Query, Point, Geometry = ops.query_type, primitive.space.point_type, primitive.data_type
     Context = make_struct("NearestContext", {"query": Query, "geometry": Geometry, "initial": wp.float32})
     state_fields = {"limit": wp.float32, "failed": wp.bool, "stop": wp.bool,
                     "index": wp.int32}

@@ -17,6 +17,7 @@ from sengi.boundary.prepare import prepare_boundary
 from sengi.boundary.robin import prepare_robin
 from sengi.bvh.traversal.policy import make_traversal_state
 from sengi.bvh.device_tree import DeviceTree
+from sengi.geometry.space import Space3
 from sengi.metrics.nearest import Euclidean
 from sengi.primitives.points.types import PointsData3
 from sengi.primitives.points.types import PointItem3
@@ -55,12 +56,78 @@ def test_builtin_native_requirements_follow_owners():
     assert wp.get_module_options(points.kernel.module)["extra_build_options"] is points.build_options
     assert set(map(Path, points.build_options.extra_build_dependencies)) == {
         root / "bvh/traversal/native/traversal.h",
+        root / "geometry/native/rays.h",
+        root / "geometry/native/box_distance.h",
+        root / "geometry/native/rounding.h",
     }
     triangles = bind_nearest(bvh.IndexSpec(Triangles()))
     triangle_headers = set(map(Path, triangles.build_options.extra_build_dependencies))
     assert root / "primitives/triangles/native/triangle_nearest.h" in triangle_headers
     assert root / "primitives/triangles/native/triangle_distance.h" in triangle_headers
     assert root / "primitives/triangles/native/triangle_robin.h" not in triangle_headers
+
+
+def test_space_header_invalidates_array_and_device_queries(tmp_path):
+    headers, helper = _native_provider(tmp_path, "native_space", "int mark() { return 1; }")
+
+    @dataclass(frozen=True)
+    class CustomSpace(Space3):
+        native: NativeHeaders
+
+    base_headers = Space3().native
+    space = CustomSpace(native=NativeHeaders(
+        base_headers.include_dirs + headers.include_dirs,
+        base_headers.headers + headers.headers,
+        base_headers.dependencies + headers.dependencies,
+    ))
+    primitive = replace(Points(3), space=space)
+    index = bvh.build(primitive, primitive.data([[0., 0., 0.]]))
+
+    @wp.struct
+    class Result:
+        mark: int
+
+    @wp.func_native("return native_space::mark();")
+    def mark() -> int: ...
+
+    @wp.func
+    def build(query: wp.vec3, item: PointItem3, original: int, point: wp.vec3,
+              distance: float) -> Result:
+        return Result(mark())
+
+    policy = ResultPolicy(Result, build)
+
+    def bind():
+        return bind_nearest(index.spec), bind_nearest(index.spec, result_policy=policy)
+
+    tree, geometry = index.data
+    args = [device_payload(DeviceTree, tree, "cpu"), device_payload(PointsData3, geometry, "cpu")]
+
+    def check(array, device, expected):
+        for query in (array, device):
+            assert helper in query.build_options.extra_build_dependencies
+        closest = device.device
+
+        @wp.kernel(module="unique", enable_backward=False)
+        def caller(tree: DeviceTree, data: PointsData3, values: wp.array(dtype=int)):
+            result, status = wp.static(closest)(wp.vec3(0.), 1., tree, data)
+            values[0] = result.mark
+            values[1] = status
+
+        values, = run_kernel(caller, 1, args, [(2, int)], queries=(device,), device="cpu")
+        np.testing.assert_array_equal(values, [expected, 1])
+
+    array, device = bind()
+    cached_array, cached_device = bind()
+    assert cached_array is array and cached_device is device
+    module_hash = array.kernel.module.get_module_hash()
+    check(array, device, 1)
+
+    helper.write_text(helper.read_text().replace("return 1", "return 2"))
+    updated_array, updated_device = bind()
+    assert updated_array is not array and updated_device is not device
+    assert updated_array.kernel.module.get_module_hash() != module_hash
+    check(updated_array, updated_device, 2)
 
 
 def test_configure_query_kernel_replaces_registered_requirements(tmp_path):
@@ -142,7 +209,7 @@ def test_silhouette_reloads_metric_header_in_both_entry_points(tmp_path, dimensi
     assert headers <= set(wp.get_module_options(bound.query.kernel.module)[
         "extra_build_options"].extra_build_dependencies)
 
-    Vec = index.spec.primitive.point_type
+    Vec = index.spec.primitive.space.point_type
     Meta = bound.query.primitive.data_type
     point = (0., 1.) if dimension == 2 else (0., 0., 1.)
     args = [device_payload(DeviceTree, index.data.tree, "cpu"),
@@ -369,7 +436,7 @@ def test_native_radius_reduction_reloads_transitive_header(tmp_path, primitive_n
         primitive = Segments(2)
         raw = primitive.data([[1., 0.], [-1., 0.]], [[1., 1.], [-1., -1.]])
     index = bvh.build(primitive, raw)
-    Vec, Item, Geometry = primitive.point_type, primitive.item_type, primitive.data_type
+    Vec, Item, Geometry = primitive.space.point_type, primitive.item_type, primitive.data_type
     item_bounds = primitive.bounds_of_item
 
     metric_headers, metric_helper = _native_provider(

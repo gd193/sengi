@@ -8,7 +8,7 @@ from sengi.warp.arrays import store_array
 
 @lru_cache(maxsize=None)
 def result_writer(primitive, ops, candidates, State, k, return_points):
-    Point = primitive.point_type
+    Point = primitive.space.point_type
     Query, Geometry = ops.query_type, primitive.data_type
     get_score, get_id, get_slot = candidates.score, candidates.item_id, candidates.slot
     point_at = getattr(ops, "point_at", None)

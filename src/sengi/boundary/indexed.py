@@ -110,8 +110,7 @@ _SILHOUETTE_HEADERS = package_headers(
 
 @dataclass(frozen=True)
 class _FeaturePrimitive:
-    dimension: int
-    point_type: object
+    space: object
     data_type: object
     load: object
     bounds_of_item: object
@@ -122,10 +121,10 @@ class _FeaturePrimitive:
 
 
 @lru_cache(maxsize=None)
-def feature_primitive(Vec, edge_feature):
+def feature_primitive(space, edge_feature):
     from sengi.warp.contracts import make_struct
-    dimension = len(Vec())
-    Feature = make_struct(f"SilhouetteFeature{dimension}", {"index": wp.int32, "data": SilhouetteMeta})
+    Vec, project_point = space.point_type, space.project_point
+    Feature = make_struct("SilhouetteFeature", {"index": wp.int32, "data": SilhouetteMeta})
 
     @wp.func
     def load(data: SilhouetteMeta, slot: int):
@@ -135,17 +134,10 @@ def feature_primitive(Vec, edge_feature):
         return value
 
     @wp.func
-    def coordinates(p: wp.vec3):
-        if wp.static(dimension == 2):
-            return wp.vec2(p[0], p[1])
-        else:
-            return p
-
-    @wp.func
     def endpoints(item: Feature):
-        a = coordinates(load_array(item.data.feature_a, item.index))
+        a = wp.static(project_point)(load_array(item.data.feature_a, item.index))
         if wp.static(edge_feature):
-            return a, coordinates(load_array(item.data.feature_b, item.index))
+            return a, wp.static(project_point)(load_array(item.data.feature_b, item.index))
         else:
             return a, a
 
@@ -176,7 +168,7 @@ def feature_primitive(Vec, edge_feature):
         return (load_array(item.data.feature_a, item.index), load_array(item.data.feature_n0, item.index),
                 load_array(item.data.feature_n1, item.index))
 
-    return _FeaturePrimitive(dimension, Vec, SilhouetteMeta, load, bounds, closest, endpoints, sides)
+    return _FeaturePrimitive(space, SilhouetteMeta, load, bounds, closest, endpoints, sides)
 
 
 def pack_core(core, data, tree, geometry):
@@ -195,7 +187,7 @@ def pack_core(core, data, tree, geometry):
 @lru_cache(maxsize=None)
 def robin_bounds(primitive):
     from sengi.metrics.nearest import Euclidean
-    Vec, dimension = primitive.point_type, primitive.dimension
+    Vec, embed_point = primitive.space.point_type, primitive.space.embed_point
     nearest = Euclidean().bind(primitive)
 
     @wp.func
@@ -211,9 +203,7 @@ def robin_bounds(primitive):
 
     @wp.func
     def feature_bound(query: Vec, a: wp.vec3, b: wp.vec3, n0: wp.vec3, n1: wp.vec3):
-        point = wp.vec3(0.0)
-        for j in range(wp.static(dimension)):
-            point[j] = query[j]
+        point = wp.static(embed_point)(query)
         view = point-a
         side0, side1 = wp.dot(view, n0), wp.dot(view, n1)
         if (side0 < 0.0 and side1 < 0.0) or (side0 > 0.0 and side1 > 0.0):

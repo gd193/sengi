@@ -162,7 +162,7 @@ Run the baseline defined above with 3 independent runs.
   - primitive-neutral host validation and packing from
     `primitives/packing.py`
   - box math from `primitives/geometry.py` (`boxes_overlap`)
-  - coordinate embedding in `geometry/vectors.py`
+  - coordinate embedding later moved into `geometry/space.py` in phase 5
   - `geometry/native/` for math headers shared by more than one package or
     primitive: `segment_distance.h`, `determinant.h`, the rounding header,
     and the box-distance header
@@ -192,7 +192,7 @@ Run the baseline defined above with 3 independent runs.
   `primitives.packing` and now fingerprints `geometry/packing.py` and the
   owning primitive's modules.
 - The shared modules are `geometry/packing.py`, `geometry/boxes.py`, and
-  `geometry/vectors.py`.
+  the coordinate embedding operations now in `geometry/space.py`.
   Each of the four built-in primitives owns a `types.py` with its strictly
   checked host payload, device data, and item declarations. Its region
   tests and load and bounds operations live with its constructor. The
@@ -238,9 +238,25 @@ cases exceeded max(2 × MAD, 3% of the OFF median) in the same direction in
 all three pairs. Count and all exercised the exclusion-enabled kernels with
 the no-exclusion sentinel.
 
-### 5. Space records
+### 5. Space records (implemented)
 
-Start with a proposal for owner approval.
+Proposal approved by the owner on 2026-11-29
+(`sengi-assets/proposals/phase5-space-records.md`), with three amendments:
+
+- Each space supplies complete `ray_box` and `forward_ray_box` strategies.
+  `Space2` uses the direct two-axis slab test for both. `Space3` uses the
+  direct interval test for general rays and a prepared inverse-direction
+  test with a division fallback for first hits. The strategy records pass
+  typed geometry operations to the binder in `queries/rays.py`, which
+  owns the context, traversal callbacks, and whole-ray fallback.
+- The two box score operations are `box_score` and
+  `conservative_box_score`. Both 2D operations use the directed score
+  so Euclidean item and slot evaluation get the conservative 2D bound
+  through their existing bind paths. The existing 3D arithmetic and
+  operation order are preserved.
+- Compare SAH and LBVH payloads bitwise against phase 4 for Bunny,
+  Armadillo, planar and collinear 3D inputs, and 2D points and segments.
+  The final end-to-end run covers build timing.
 
 - Define a structural `SpaceSpec` protocol in `warp/contracts.py`. This
   keeps `warp` free of `geometry` imports.
@@ -253,12 +269,14 @@ Start with a proposal for owner approval.
   stage, and migrate it:
   - embedding bounds in node boxes (`bvh/device_tree.py`)
   - the SAH surface measure, including the collinear 3D fallback to the
-    perimeter (`bvh/sah.py`), with host build time profiled separately
+    perimeter (`geometry/surface.py`, shared by the Warp-free host builder)
   - ray preparation and embedding of origin and direction
-    (`queries/domain.py`, `queries/rays.py`)
-  - `ray_box` and `box_interval` (`queries/native/rays.h`)
-  - the 3D-only first-hit slab path (`queries/rays.py`)
-  - box scores (`metrics/nearest.py`)
+    (`geometry/space.py`, with `Ray` in `warp/contracts.py`)
+  - native `ray_box<D>` and `box_interval<D>` (`geometry/native/rays.h`)
+  - slab operation records (`warp/contracts.py` and `geometry/space.py`)
+    and traversal composition (`queries/rays.py`)
+  - directed box scores (`geometry/native/box_distance.h`), selected
+    through the space by the Euclidean metric
   - the viewpoint embedding of the Euclidean metric
   - the dimension branches of the Angular metric (`metrics/nearest.py`,
     `metrics/native/angular.h`)
@@ -267,9 +285,47 @@ Start with a proposal for owner approval.
     `queries/boundary_sample.py`
   - the 2D path, `robin_bounds`, and `len(Vec())` in `boundary/indexed.py`
 - Reading `space.dimension` for host array-shape validation is allowed.
-- Include `geometry/space.py` in the SAH cache's builder version.
-- Kernel inspection, plus a host build-time check, because SAH and bounds
-  code moves into the space records.
+- Include `geometry/space.py` and `geometry/surface.py` in the SAH cache's
+  builder version.
+Verification against phase 4:
+
+- The full suite passed 760 tests on CUDA GPU 0. The architecture checker
+  passed with the stale point-type identity baseline entry removed.
+  Strict typing produced zero valid-fixture diagnostics and all 112
+  expected negative diagnostics.
+- SAH and LBVH matched all nine payload fields, including packed nodes,
+  byte for byte in all 16 cases. The fixtures covered Bunny and Armadillo
+  at 81,920 triangles, 2D points and segments, and planar and
+  axis-aligned collinear 3D points.
+- On sm_86 with Warp 1.18.0 and CUDA 13.4, the standard comparison against
+  the phase 4 report found identical normalized PTX for 52 of 69 compiled
+  cases. The extended comparison against `a97d60b` found identical PTX
+  for 54 of 78 cases, including every ray mode and both exclusion-enabled
+  first-hit cases. The generated CUDA reflects the moved helpers and
+  native includes.
+- Directed rounding changes nearest, both kNN outputs, and radius
+  any, count, and accumulation for 2D points and segments. It also
+  changes planar silhouette, both star-radius entry points, and Robin,
+  which reuse a 2D Euclidean bound. CUDA subtracts toward zero, then
+  rounds the square and fused accumulation down. The 2D implementation
+  uses the first two axes of the shared native routine. In the singleton
+  box regression, nearest rounding gives 16,777,218 and the directed
+  bound gives 16,777,216 for the exact score 16,777,217.5625. The 3D
+  analogue returns the same directed bound.
+- Points2 nearest and radius accumulation and Segments2 radius any use one
+  additional register each. Segments2 Robin uses two additional registers.
+  Segments2 nearest uses five fewer registers. Its revised compilation has
+  106 fewer FP32 instructions, ten fewer global loads, and twelve fewer
+  branches, all in control-flow cycles. Its bound query selects the same
+  traversal and item evaluator. The other affected 2D kernels retain their
+  instruction counts. No case adds spills, stack space, or non-inlined
+  calls.
+- Seven Angular cases have FP64 instruction rescheduling or register
+  renaming after moving the coordinate conversions. Triangle Robin moves
+  one integer increment earlier in its block. Per-block opcodes and
+  branch targets, resource metrics, and instruction counts match for these
+  eight cases. Both raw comparisons flag register, branch, or FP64 text
+  changes. Reports are under `sengi-assets/kernel-inspect/phase5/`.
 
 ### 6. Fused metric interface and traversal hints
 

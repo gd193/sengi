@@ -11,7 +11,8 @@ import pytest
 
 wp = pytest.importorskip("warp")
 
-from sengi.queries.domain import Ray  # noqa: E402
+from sengi.geometry.space import Space3
+from sengi.warp.contracts import Ray  # noqa: E402
 from sengi.bvh import Config  # noqa: E402
 
 from sengi.metrics.nearest import Angular, Euclidean, Silhouette
@@ -128,8 +129,7 @@ def _point_closest(query: wp.vec3, item: wp.vec3):
 
 @dataclass(frozen=True)
 class IndexedPoints:
-    dimension: int = 3
-    point_type: object = wp.vec3
+    space: Space3 = Space3()
     data_type: object = IndexedData
     load: object = _indexed_load
     bounds_of_item: object = _point_bounds
@@ -461,10 +461,10 @@ def test_warp_factory_outward_bounds_and_invalid_geometry():
         Triangles().indexed([[0., 0, 0]], [[0, 1, 2]])
 
 
-@pytest.mark.parametrize("primitive", [Points(2), Points(3), Segments(2), Segments(3)], ids=lambda p: f"{p.name}{p.dimension}")
+@pytest.mark.parametrize("primitive", [Points(2), Points(3), Segments(2), Segments(3)], ids=lambda p: f"{p.name}{p.space.point_shape[0]}")
 def test_warp_tree_splits_collinear_geometry(primitive):
     for scale in (1., 1e-8):
-        a = np.zeros((48, primitive.dimension), np.float32)
+        a = np.zeros((48, *primitive.space.point_shape), np.float32)
         a[:, -1] = np.arange(len(a))*scale
         b = a.copy()
         b[:, -1] += .25*scale

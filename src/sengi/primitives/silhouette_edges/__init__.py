@@ -4,6 +4,7 @@ from functools import lru_cache
 import warp as wp
 
 from sengi.geometry.packing import array_bounds, array_data, array_pack
+from sengi.geometry.space import Space3
 from sengi.primitives.silhouette_edges.types import (
     SilhouetteEdgesArrays3, SilhouetteEdgesData3, SilhouetteItem3,
 )
@@ -48,7 +49,7 @@ def SilhouetteEdges() -> ArrayPrimitive[SilhouetteEdgesArrays3, SilhouetteEdgesD
         return item.a, item.n0, item.n1
 
     return ArrayPrimitive(
-        dimension=3, point_type=wp.vec3, data_type=Data, item_type=Item,
+        space=Space3(), data_type=Data, item_type=Item,
         load=as_warp_function(load), bounds_of_item=as_warp_function(bounds_of_item),
         host_bounds=_silhouette_edge_bounds, host_pack=array_pack,
         closest_euclidean=as_warp_function(closest), segment_endpoints=as_warp_function(endpoints),

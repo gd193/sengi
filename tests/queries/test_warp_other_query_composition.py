@@ -20,11 +20,15 @@ def test_ray_stage_selection_and_canonical_identity():
     all_hits = bind_rays(bvh.IndexSpec(primitive), "all", ops=stateful)
     assert all_hits is bind_rays(bvh.IndexSpec(primitive), "all", ops=stateful)
     assert all_hits.describe()["components"] == {
-        "mode": "all", "hit_evaluation": "stateful", "output": "times_and_faces",
+        "mode": "all", "ray_box": "interval", "hit_evaluation": "stateful", "output": "times_and_faces",
     }
     assert bind_rays(bvh.IndexSpec(Segments(2)), "any").describe()["components"] == {
-        "mode": "any", "hit_evaluation": "single", "output": "count_and_status",
+        "mode": "any", "ray_box": "interval", "hit_evaluation": "single", "output": "count_and_status",
     }
+    first_3d = bind_rays(bvh.IndexSpec(primitive), "first", ops=stateful)
+    first_2d = bind_rays(bvh.IndexSpec(Segments(2)), "first")
+    assert first_3d.describe()["components"]["ray_box"] == "forward_inverse"
+    assert first_2d.describe()["components"]["ray_box"] == "interval"
 
 
 def test_stateful_all_capacity_and_exclusion():

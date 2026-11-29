@@ -3,9 +3,9 @@
 
 namespace bvh {
 
-template <typename Vec>
+template <int D, typename Vec>
 CUDA_CALLABLE inline bool
-box_interval(const Vec &o, const Vec &d, const Vec &inv_dir, int dimension, bool fast_aabb,
+box_interval(const Vec &o, const Vec &d, const Vec &inv_dir, bool fast_aabb,
              const wp::vec3 &lower, const wp::vec3 &upper, float tmin, float tmax, float &enter) {
     enter = tmin;
     float leave = tmax;
@@ -15,13 +15,13 @@ box_interval(const Vec &o, const Vec &d, const Vec &inv_dir, int dimension, bool
         leave = wp::min(leave, far_t);
     };
     if (fast_aabb) {
-        for (int axis = 0; axis < dimension; ++axis) {
+        for (int axis = 0; axis < D; ++axis) {
             const float t0 = (lower[axis] - o[axis]) * inv_dir[axis];
             const float t1 = (upper[axis] - o[axis]) * inv_dir[axis];
             update(t0, t1);
         }
     } else {
-        for (int axis = 0; axis < dimension; ++axis) {
+        for (int axis = 0; axis < D; ++axis) {
             const float component = d[axis];
             const float origin_component = o[axis];
             if (component == 0.0f) {
@@ -65,11 +65,11 @@ CUDA_CALLABLE inline bool valid_ray(const Vec &origin, const Vec &direction, flo
     return line ? nonzero : minimum >= 0.f && wp::dot(direction, direction) > 1.e-30f;
 }
 
-template <class Ray>
+template <int D, class Ray>
 CUDA_CALLABLE inline wp::vec2 ray_box(const Ray &ray, const wp::vec3 &lower, const wp::vec3 &upper,
-                                      float minimum, float maximum, int dimension) {
+                                      float minimum, float maximum) {
     float enter;
-    const bool hit = box_interval(ray.origin, ray.direction, ray.inverse, dimension, ray.fast,
+    const bool hit = box_interval<D>(ray.origin, ray.direction, ray.inverse, ray.fast,
                                   lower, upper, minimum, maximum, enter);
     return wp::vec2(enter, hit ? 1.f : 0.f);
 }

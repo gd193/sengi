@@ -12,6 +12,7 @@ import pytest
 wp = pytest.importorskip("warp")
 
 from sengi import bvh
+from sengi.geometry.space import Space3
 from sengi.boundary.prepare import prepare_boundary
 from sengi.queries import boundary_sample, classification, region
 from sengi.boundary.data import BoundaryAdapter
@@ -70,8 +71,7 @@ class QuadArrays(NamedTuple):
 
 @dataclass(frozen=True)
 class PlanarQuads:
-    dimension = 3
-    point_type = wp.vec3
+    space = Space3()
     data_type = QuadData
     item_type = Quad
     load = load_quad

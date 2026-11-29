@@ -1,7 +1,7 @@
 """Robust triangle crossing predicate with closed or half-open edge ownership."""
 import warp as wp
 
-from sengi.queries.domain import Ray
+from sengi.warp.contracts import Ray
 
 
 @wp.func_native("return bvh::triangle_crossing(ray, min_t, max_t, a, b, c, half_open, store_times);")

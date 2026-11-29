@@ -3,7 +3,8 @@
 The tiny point policy deliberately has two events per primitive, making it
 possible to test stateful iteration independently of built-in intersections.
 """
-from sengi.queries.domain import Ray
+from sengi.geometry.space import Space3
+from sengi.warp.contracts import Ray
 from sengi.warp.contracts import warp_func, warp_struct
 from typing import TYPE_CHECKING, NamedTuple, Protocol, TypeVar
 import jax
@@ -164,8 +165,7 @@ def feature_closest(query: wp.vec3, item: ExternalItem) -> wp.vec3:
 
 @dataclass(frozen=True)
 class ExternalFeatures:
-    dimension: int = 3
-    point_type: WarpType[wp.vec3] = wp.vec3
+    space: Space3 = Space3()
     data_type: WarpType[FeatureData] = FeatureData
     load: WarpFunction[[FeatureData, int], ExternalItem] = feature_load
     bounds_of_item: WarpFunction[[ExternalItem], tuple[wp.vec3, wp.vec3]] = external_bounds

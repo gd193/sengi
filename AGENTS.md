@@ -56,9 +56,9 @@ before editing it.
   `bvh/index.py` and `bvh/device_tree.py`, and query domain types in
   `queries/domain.py`. Shared geometry infrastructure lives in `geometry/`.
   It holds box math in `geometry/boxes.py`, host packing helpers in
-  `geometry/packing.py`, coordinate embedding in `geometry/vectors.py`,
-  and shared math headers in `geometry/native/`. The `Space2` and `Space3`
-  records are planned for phase 5.
+  `geometry/packing.py`, SAH surface measures in `geometry/surface.py`, the
+  `Space2` and `Space3` records in `geometry/space.py`, and shared math
+  headers in `geometry/native/`.
   `primitives/` contains only primitives except for `primitives/spec.py`,
   which holds the descriptor hierarchy that is being removed. Each primitive
   owns its device data, item, and host array types and declares its own device
@@ -122,9 +122,8 @@ module first.
    structural protocol every indexable primitive implements. Its target
    members are `space`, `data_type`, `item_type`, `load`, `bounds_of_item`,
    `bounds`, and `pack`. The space record replaces `dimension` and
-   `point_type`, which are read from the space. Today the protocol still has
-   `dimension` and `point_type`, and has no `item_type` or `space`. Generic
-   code reads only these members and declared capabilities. Each optional
+   `point_type`, which are read from the space. Phase 7 adds `item_type` to the protocol.
+   Generic code reads only these members and declared capabilities. Each optional
    capability adds two parts. The first is a **capability protocol** that
    extends `PrimitiveSpec` with one read-only attribute. The second is a
    frozen, hashable **instance record** that bundles the capability's
@@ -271,8 +270,8 @@ module first.
    surface measure (perimeter in 2D, area in 3D), ray preparation, and box
    scores. Each primitive declares its space. Generic code calls the space and
    never branches or loops on `dimension`. Reading `space.dimension` for host
-   array-shape validation is allowed. The existing `dimension` branches are
-   being migrated. Do not add new ones.
+   array-shape validation is allowed. Phase 5 moved the dimension-specific
+   operations of generic consumers into the space records.
 9. **Carry native dependencies to every entry point.** Pass every object that
    declares native headers through `native_providers` in `bind_query`. This
    covers the primitive, ops, metric, predicate, and result, region, or
@@ -437,9 +436,9 @@ boundary cases, including ties and values exactly at the cap.
   `python tests/typing/check_warp_api.py <path-to-pyright>`.
 - **Static architecture checks.** `tests/test_architecture.py` checks a
   subset of these rules: primitive imports, literal `getattr` and `hasattr`
-  probes, name comparisons, identity checks against primitive operations, and
-  import cycles between packages. Passing it is necessary but not
-  sufficient. It does not see `isinstance` dispatch, `try/except
+  probes, name comparisons, identity checks against primitive operations,
+  dimension dispatch, concrete space imports, and import cycles between
+  packages. Passing it is necessary but not sufficient. It does not see `isinstance` dispatch, `try/except
   AttributeError`, `getattr` with a computed name, struct field probing,
   assumptions about item layout, or a violation moved within the same
   baseline key. Review these by hand. The checker recognizes every module under

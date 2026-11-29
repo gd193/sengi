@@ -38,7 +38,7 @@ Packed traversal reads one 32-byte record per node. The dynamic JAX leaf
 rows hold the lower and upper XYZ bounds. Each fourth lane stores raw topology
 bits for a child index or leaf range endpoint.
 Query result IDs refer to the original input.
-Batch points as `(..., D)`, where `D` is the primitive dimension. Caps are
+Batch points as `(..., D)`, where `D` is `primitive.space.dimension`. Caps are
 scalar or match the query batch. Dynamic inputs, including the index arrays,
 can cross JIT and vmap boundaries.
 
@@ -64,8 +64,11 @@ can cross JIT and vmap boundaries.
 
 Ordinary candidate queries use status `1` for a match, `0` for a miss and
 `-1` for invalid inputs or traversal failure. Ray intervals and distance caps
-are closed. A first-hit ray may return any face at the earliest hit time. Use `exclude=True` when binding ray queries that take an
-`exclude_face`. An all-hit query returns the full count even when capacity is
+are closed. A first-hit ray may return any face at the earliest hit time.
+Ray binders use the space’s slab strategy. The 3D first-hit strategy uses
+inverse directions and selects division-based slabs for tiny nonzero
+direction components. Use `exclude=True` when binding ray queries that
+take an `exclude_face`. An all-hit query returns the full count even when capacity is
 insufficient, with status `-2` for truncation. kNN specializes on a positive
 static `k` and pads with infinite values and ID `-1`. Nearest, kNN and radius
 use Euclidean distance by default. Nearest and kNN rank by internal metric score before conversion to the
@@ -139,9 +142,14 @@ A custom primitive implements the typed
 `PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT]` protocol from
 `sengi.warp.contracts`. It supplies host bounds and a pack operation, the
 device data type, and device callbacks for loading items and accessing item
-bounds. The immutable `Primitive` descriptor from `sengi.primitives.spec`
-accepts these operations directly. Add a geometric callback only when a
-query needs it. Each built-in primitive defines its concrete host payload,
+bounds. Declare `space = Space2()` or `space = Space3()` using the frozen
+records in `sengi.geometry.space`. The space supplies the Warp point type,
+query shapes, coordinate embedding and projection, and geometry operations
+for box scoring, rays and SAH measures. The point type flows through the
+primitive's typed query signatures. The immutable `Primitive` descriptor
+from `sengi.primitives.spec` takes these operations and the space as
+constructor arguments. Ray callbacks use the `Ray` struct from
+`sengi.warp.contracts`. Add a geometric callback only when a query needs it. Each built-in primitive defines its concrete host payload,
 device data, and item types in its `types` module. For example, use
 `sengi.primitives.triangles.types.TriangleItem3` for callbacks that access
 original triangle vertices through `a`, `b` and `c`. The
@@ -176,9 +184,9 @@ namespace and make the headers safe to include more than once. A metric can
 declare its headers in the `NearestOps` returned by its `bind` method or in
 `NearestCallbacks`. Static query operation descriptors such as `RayOps`,
 `sengi.boundary.classification.ClassificationOps` and
-`sengi.boundary.robin.RobinOps` also accept `native=`. The primitive, bound metric
-operations, metric, predicate, and result policy or radius accumulator all
-contribute their declared build requirements to the query.
+`sengi.boundary.robin.RobinOps` also accept `native=`. The primitive, its space,
+bound metric operations, metric, predicate, and result policy or radius
+accumulator all contribute their declared build requirements to the query.
 
 Query binders supply the shared traversal ABI, which contains the tree schema
 and traversal's native build options. Device-only queries and

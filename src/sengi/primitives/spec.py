@@ -6,8 +6,7 @@ import jax
 import numpy as np
 import warp as wp
 
-from sengi.queries.domain import Ray
-from sengi.warp.contracts import FusedNearestOps, PrimitiveSpec, WarpFunction, WarpType
+from sengi.warp.contracts import FusedNearestOps, PrimitiveSpec, Ray, SpaceSpec, WarpFunction, WarpType
 from sengi.warp.native import NativeHeaders
 
 if TYPE_CHECKING:
@@ -28,8 +27,7 @@ class Primitive(Generic[HostDataT, DeviceDataT, ItemT, PointT]):
     Dynamic Warp struct and host payload classes remain runtime objects; the
     four type parameters connect extensions' payloads and device callbacks.
     """
-    dimension: int
-    point_type: WarpType[PointT]
+    space: SpaceSpec[PointT]
     data_type: WarpType[DeviceDataT]
     load: WarpFunction[[DeviceDataT, int], ItemT]
     bounds_of_item: WarpFunction[[ItemT], tuple[wp.vec3, wp.vec3]]

@@ -21,7 +21,6 @@ from sengi.warp.launch import ArrayQuery, bind_query, cache_query
 H = TypeVar("H")
 ItemT = TypeVar("ItemT")
 P = TypeVar("P")
-PointContra = TypeVar("PointContra", contravariant=True)
 CH = TypeVar("CH")
 Q = TypeVar("Q")
 D = TypeVar("D")
@@ -45,7 +44,7 @@ class RobinPolicy(Protocol[D, ItemT, P, Q, CD, FD]):
     def bind(self, primitive, metric): ...
 
 
-class RobinMetric(Protocol[D, ItemT, PointContra, Q, CD, FD]):
+class RobinMetric(Protocol[D, ItemT, P, Q, CD, FD]):
     """Optional static metric capability for conservative Robin policies."""
 
     def bind_robin(self, primitive): ...

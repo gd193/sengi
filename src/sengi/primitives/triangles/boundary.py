@@ -115,6 +115,6 @@ def robin(primitive):
 
 
 @lru_cache(maxsize=None)
-def boundary_adapter():
-    return BoundaryAdapter(prepare, pack_core, feature_primitive(wp.vec3, edge_feature=True),
+def boundary_adapter(space):
+    return BoundaryAdapter(prepare, pack_core, feature_primitive(space, edge_feature=True),
                            silhouette, cone_visibility, classification, Silhouette(), measure, robin)

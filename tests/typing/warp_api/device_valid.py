@@ -2,12 +2,12 @@
 from sengi import bvh
 from typing import assert_type
 import warp as wp
-from sengi.warp.contracts import DeviceArray, DeviceArray2D
+from sengi.warp.contracts import DeviceArray, DeviceArray2D, SpaceSpec
 from sengi.warp.device import configure_query_kernel
 from sengi.bvh.device_tree import DeviceTree
 from sengi.metrics.nearest import Euclidean
 from sengi.primitives.points import Points
-from sengi.primitives.points.types import PointsData3
+from sengi.primitives.points.types import PointsData2, PointsData3
 from sengi.primitives.triangles.types import TrianglesData3
 from sengi.primitives.triangles import Triangles
 from sengi.boundary.data import BoundaryCore, SilhouetteMeta
@@ -34,6 +34,13 @@ def point_queries(tree: DeviceTree, geometry: PointsData3, point: wp.vec3,
     knn_points = bind_knn(bvh.IndexSpec(Points()), 4, Euclidean(), return_points=True)
     assert_type(knn_points.device(point, 10., tree, geometry, values, points, 0), tuple[int, int])
 
+
+
+def planar_point_queries(tree: DeviceTree, geometry: PointsData2, point: wp.vec2) -> None:
+    primitive = Points(2)
+    assert_type(primitive.space, SpaceSpec[wp.vec2])
+    nearest = bind_nearest(bvh.IndexSpec(primitive), Euclidean())
+    assert_type(nearest.device(point, 10., tree, geometry), tuple[wp.vec2, float, int, int])
 
 def boundaries(tree: DeviceTree, geometry: TrianglesData3, point: wp.vec3,
                core: BoundaryCore, feature: SilhouetteMeta, sampling: SamplingMeta, coefficients: CoefficientMeta,

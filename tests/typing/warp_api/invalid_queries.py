@@ -1,10 +1,12 @@
 """Exact diagnostics prove query callback and payload links are enforced."""
+from sengi.geometry.space import Space3
 from sengi.bvh.device_tree import TreeData
 from sengi import bvh
 import jax
 import warp as wp
 from sengi.boundary.classification import ClassificationOps
-from sengi.queries.domain import Ray, RayOps
+from sengi.warp.contracts import Ray
+from sengi.queries.domain import RayOps
 from sengi.boundary.sampling import MeasureOps
 from sengi.queries.boundary_sample import RegionOps
 from sengi.warp.contracts import warp_func
@@ -136,12 +138,10 @@ bad_robin_metadata: RobinOps[wp.vec3, ExternalData, ExternalItem, BoundaryCore, 
 
 def descriptor_capabilities() -> None:
     host = ExternalPoints()
-    Primitive[ExternalArrays, ExternalData, ExternalItem, wp.vec3](dimension=3,
-        point_type=wp.vec3, data_type=ExternalData, load=external_load,
+    Primitive[ExternalArrays, ExternalData, ExternalItem, wp.vec3](space=Space3(), data_type=ExternalData, load=external_load,
         bounds_of_item=external_bounds, host_bounds=host.bounds, host_pack=host.pack,
         closest_euclidean=wrong_closest)  # expect: reportArgumentType
-    Primitive[ExternalArrays, ExternalData, ExternalItem, wp.vec3](dimension=3,
-        point_type=wp.vec3, data_type=ExternalData, load=external_load,
+    Primitive[ExternalArrays, ExternalData, ExternalItem, wp.vec3](space=Space3(), data_type=ExternalData, load=external_load,
         bounds_of_item=external_bounds, host_bounds=host.bounds, host_pack=host.pack,
         intersect=wrong_intersect)  # expect: reportArgumentType
 

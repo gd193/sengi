@@ -18,8 +18,8 @@ HostDataT = TypeVar("HostDataT")
 class OverlapQuery(ArrayQuery, Generic[HostDataT]):
     def __call__(self, data, lower, upper):
         tree, geometry = data
-        lower, shape = _flatten_vec_queries(lower, self.primitive.dimension)
-        upper, upper_shape = _flatten_vec_queries(upper, self.primitive.dimension)
+        lower, shape = _flatten_vec_queries(lower, self.primitive.space.dimension)
+        upper, upper_shape = _flatten_vec_queries(upper, self.primitive.space.dimension)
         if shape != upper_shape:
             raise ValueError("box lower and upper batch shapes must match")
         hit, status = self.launch(tree, geometry, shape, lower, upper)
@@ -31,7 +31,8 @@ def bind(spec, *, stack_capacity=STACK_CAPACITY, block_dim=256):
     primitive = spec.primitive
     if not 1 <= stack_capacity <= STACK_CAPACITY or not 1 <= block_dim <= 1024:
         raise ValueError("invalid stack capacity or block dimension")
-    Vec, Geometry = primitive.point_type, primitive.data_type
+    Vec, Geometry = primitive.space.point_type, primitive.data_type
+    embed_point = primitive.space.embed_point
     Context = make_struct("OverlapContext", {"lower": wp.vec3, "upper": wp.vec3, "geometry": Geometry})
     State = make_struct("OverlapState", {"limit": float, "failed": bool, "stop": bool, "hit": int})
 
@@ -56,10 +57,8 @@ def bind(spec, *, stack_capacity=STACK_CAPACITY, block_dim=256):
     def overlaps(lower: Vec, upper: Vec, tree: DeviceTree, geometry: Geometry):
         if not wp.isfinite(lower) or not wp.isfinite(upper) or wp.max(lower-upper) > 0.0:
             return 0, -1
-        lo, hi = wp.vec3(lower[0], lower[1], 0.0), wp.vec3(upper[0], upper[1], 0.0)
-        if wp.static(primitive.dimension == 3):
-            lo = wp.vec3(lower[0], lower[1], lower[2])
-            hi = wp.vec3(upper[0], upper[1], upper[2])
+        lo = wp.static(embed_point)(lower)
+        hi = wp.static(embed_point)(upper)
         state = State()
         wp.static(walk)(tree, Context(lo, hi, geometry), state)
         if state.failed:

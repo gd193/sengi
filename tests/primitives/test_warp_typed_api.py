@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 import warp as wp
 
+from sengi.geometry.space import Space2, Space3
 from sengi.metrics.nearest import Angular, Euclidean, NearestCallbacks
 from sengi.primitives.points import Points
 from sengi.primitives.spec import Primitive
@@ -26,12 +27,12 @@ def test_external_primitive_callback_parity_and_canonical_cache(descriptor):
     primitive = ExternalPoints()
     if descriptor:
         primitive = Primitive(
-            dimension=3, point_type=wp.vec3, data_type=ExternalData,
+            space=Space3(), data_type=ExternalData,
             load=external_load, bounds_of_item=external_bounds,
             host_bounds=primitive.bounds, host_pack=primitive.pack,
         )
         with pytest.raises(FrozenInstanceError):
-            primitive.dimension = 2
+            primitive.space = Space2()
     policy = NearestCallbacks(external_evaluate, external_bound)
     explicit = bind_nearest(bvh.IndexSpec(primitive), policy)
     sugar = bind_nearest(bvh.IndexSpec(primitive), evaluate=external_evaluate, lower_bound=external_bound)

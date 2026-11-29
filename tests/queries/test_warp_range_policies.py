@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 import warp as wp
 
+from sengi.geometry.space import Space3
 from sengi.primitives.points import Points
 from sengi.primitives.points.types import PointItem3
 from sengi.bvh import Config
@@ -188,8 +189,7 @@ def external_closest(query: wp.vec3, item: wp.vec3):
 
 @dataclass(frozen=True)
 class ExternalPoints:
-    dimension: int = 3
-    point_type: object = wp.vec3
+    space: Space3 = Space3()
     data_type: object = ExternalData
     load: object = external_load
     bounds_of_item: object = external_bounds

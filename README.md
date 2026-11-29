@@ -27,8 +27,10 @@ point, distance, primitive_id, status = closest(index.data, jnp.asarray([0.25, 0
 ```
 
 The `sengi.primitives.segments` and `sengi.primitives.triangles` modules provide
-the segment and triangle specifications. Query families in `sengi.queries`
-include nearest, kNN, ray intersections, and boundary queries. Use
+the segment and triangle specifications. Each primitive exposes a `space`
+record that supplies its coordinate types, embedding, and box operations.
+Query families in `sengi.queries` include nearest, kNN, ray intersections,
+and boundary queries. Use
 `sengi.boundary.prepare.prepare_boundary(index, source)` to prepare boundary
 metadata when a query requires it. Caller-owned Warp kernels use `configure_query_kernel` with their
 bound queries and traversal policies. See the
@@ -40,7 +42,7 @@ and calls from Warp kernels.
 ```text
 src/sengi/
 ├── primitives/      Concrete primitive types, packing and device operations
-├── geometry/        Shared host packing, box operations and native math
+├── geometry/        Space records, host packing and native math
 ├── bvh/             SAH and Morton builders, binary index and device tree
 │   └── traversal/   Binary node access, visit order and stack
 ├── kd/              Host k-d tree builders

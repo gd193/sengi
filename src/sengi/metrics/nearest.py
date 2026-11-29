@@ -47,25 +47,12 @@ class NearestPolicy(Protocol[DeviceDataT, ItemT, PointT, QueryT]):
     def bind(self, primitive: PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT]) -> NearestOps[QueryT, ItemT, PointT]: ...
 
 
-class AngularQuery(Protocol):
-    """Angular matrix value; its dimensions are checked at specialization."""
-
-    def __getitem__(self, index: tuple[int, int]) -> float: ...
-
-
 class NearestPredicate(Protocol[DeviceDataT, ItemT, PointT, QueryT]):
     def bind(self, primitive: PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT],
              ops: NearestOps[QueryT, ItemT, PointT]) -> WarpFunction[[QueryT, ItemT], bool]: ...
 
 
-_BOX_HEADERS = package_headers(
-    "geometry", "box_distance.h", dependencies=("geometry/native/rounding.h",),
-)
 _ANGULAR_HEADERS = package_headers("metrics", "angular.h")
-
-
-@wp.func_native("return bvh::conservative_box_score(query, lower, upper);")
-def _conservative_box_score(query: wp.vec3, lower: wp.vec3, upper: wp.vec3) -> float: ...
 
 
 @wp.func
@@ -87,7 +74,8 @@ class NearestCallbacks(Generic[ItemT, PointT]):
 
     @lru_cache(maxsize=None)
     def bind(self, primitive: PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT]) -> NearestOps[PointT, ItemT, PointT]:
-        Vec, dimension = primitive.point_type, primitive.dimension
+        space = primitive.space
+        Vec = space.point_type
         evaluate = self.evaluate
 
         @wp.func
@@ -103,7 +91,7 @@ class NearestCallbacks(Generic[ItemT, PointT]):
         def cull_limit(query: Vec, score: float):
             return score
 
-        return NearestOps(Vec, (dimension,), valid, self.lower_bound, closest,
+        return NearestOps(Vec, space.point_shape, valid, self.lower_bound, closest,
                           _identity_score, _identity_score, cull_limit,
                           group_leaves=getattr(primitive, "point_bounds", False), native=self.native)
 
@@ -115,23 +103,14 @@ class Euclidean:
         closest_primitive = getattr(primitive, "closest_euclidean", None)
         if closest_primitive is None:
             raise TypeError("primitive has no Euclidean minimizer")
-        Vec, dimension = primitive.point_type, primitive.dimension
+        space = primitive.space
+        Vec = space.point_type
         score_primitive = getattr(primitive, "score_euclidean_at", None)
         point_primitive = getattr(primitive, "closest_euclidean_at", None)
 
         @wp.func
         def valid(query: Vec):
             return wp.isfinite(query)
-
-        @wp.func
-        def bound(query: Vec, lower: wp.vec3, upper: wp.vec3):
-            x = wp.min(wp.max(query[0], lower[0]), upper[0])-query[0]
-            y = wp.min(wp.max(query[1], lower[1]), upper[1])-query[1]
-            score = x*x+y*y
-            if wp.static(dimension == 3):
-                z = wp.min(wp.max(query[2], lower[2]), upper[2])-query[2]
-                score = score+z*z
-            return score
 
         @wp.func
         def closest(query: Vec, item: Any):
@@ -148,13 +127,6 @@ class Euclidean:
         def cull_limit(query: Vec, score: float):
             return score*1.000002 + 1.e-12*wp.dot(query, query)
 
-        @wp.func
-        def viewpoint(query: Vec):
-            if wp.static(dimension == 2):
-                return wp.vec3(query[0], query[1], 0.0)
-            else:
-                return query
-
         group_leaves = getattr(primitive, "point_bounds", False) or getattr(primitive, "group_leaves", False)
         score_at = point_at = None
         if score_primitive is not None and point_primitive is not None:
@@ -166,7 +138,7 @@ class Euclidean:
                 score = wp.float32(wp.static(score_primitive)(query, geometry, slot))
                 return wp.where(score < wp.inf, score, wp.nan)
 
-        node_bound = _conservative_box_score if score_at is not None and dimension == 3 else bound
+        node_bound = space.conservative_box_score if score_at is not None else space.box_score
         bind_primitive_fused = getattr(primitive, "bind_fused_euclidean", None)
 
         def bind_fused(ops):
@@ -174,14 +146,20 @@ class Euclidean:
             # The primitive's fast path requires the original score policy.
             return bind_primitive_fused(primitive) if ops == bound else None
 
-        bound = NearestOps(Vec, (dimension,), valid, node_bound, closest, to_score, _euclidean_distance,
-                           cull_limit, viewpoint=viewpoint, group_leaves=group_leaves,
+        bound = NearestOps(Vec, space.point_shape, valid, node_bound, closest, to_score, _euclidean_distance,
+                           cull_limit, viewpoint=space.embed_point, group_leaves=group_leaves,
                            cache_nearest_bounds=getattr(primitive, "cache_nearest_bounds", True),
                            score_at=score_at, point_at=point_at,
                            bind_fused=bind_fused if bind_primitive_fused is not None else None,
-                           native=_BOX_HEADERS if node_bound is _conservative_box_score else None)
+                           native=space.native)
         return bound
 
+
+@wp.func_native("return bvh::angular_bound(origin, direction, lower, upper);")
+def _angular_bound(origin: wp.vec3, direction: wp.vec3, lower: wp.vec3, upper: wp.vec3) -> float: ...
+
+@wp.func_native("return bvh::angular_segment(origin, direction, a, b);")
+def _angular_segment(origin: wp.vec3, direction: wp.vec3, a: wp.vec3, b: wp.vec3) -> wp.vec4: ...
 
 @dataclass(frozen=True)
 class Angular:
@@ -190,39 +168,39 @@ class Angular:
         endpoints = getattr(primitive, "segment_endpoints", None)
         if endpoints is None:
             raise TypeError("Angular requires a point or segment endpoint operation")
-        dimension, Vec = primitive.dimension, primitive.point_type
-        Query = wp.types.matrix((2, dimension), wp.float32)
+        space = primitive.space
+        Query = space.point_pair_type
+        embed_point, project_point = space.embed_point, space.project_point
+        point_pair_row = space.point_pair_row
+
         @wp.func
         def valid(query: Query):
             return wp.isfinite(query) and wp.max(wp.abs(query[1])) > 0.0
 
-        @wp.func_native("return bvh::angular_bound(query, lower, upper);")
-        def bound(query: Query, lower: wp.vec3, upper: wp.vec3) -> float: ...
+        @wp.func
+        def viewpoint(query: Query):
+            return wp.static(embed_point)(wp.static(point_pair_row)(query, 0))
 
-        @wp.func_native("return bvh::angular_segment(query, a, b);")
-        def segment(query: Query, a: Vec, b: Vec) -> wp.vec4: ...
+        @wp.func
+        def direction(query: Query):
+            return wp.static(embed_point)(wp.static(point_pair_row)(query, 1))
+
+        @wp.func
+        def bound(query: Query, lower: wp.vec3, upper: wp.vec3):
+            return _angular_bound(viewpoint(query), direction(query), lower, upper)
 
         @wp.func
         def closest(query: Query, item: Any):
             a, b = wp.static(endpoints)(item)
-            result = segment(query, a, b)
-            if wp.static(dimension == 2):
-                return wp.vec2(result[0], result[1]), result[3]
-            else:
-                return wp.vec3(result[0], result[1], result[2]), result[3]
+            result = _angular_segment(viewpoint(query), direction(query),
+                             wp.static(embed_point)(a), wp.static(embed_point)(b))
+            return wp.static(project_point)(wp.vec3(result[0], result[1], result[2])), result[3]
 
         @wp.func
         def cull_limit(query: Query, score: float):
             return score + 4.e-7
 
-        @wp.func
-        def viewpoint(query: Query):
-            if wp.static(dimension == 2):
-                return wp.vec3(query[0, 0], query[0, 1], 0.0)
-            else:
-                return wp.vec3(query[0, 0], query[0, 1], query[0, 2])
-
-        return NearestOps(Query, (2, dimension), valid, bound, closest,
+        return NearestOps(Query, space.point_pair_shape, valid, bound, closest,
                           _identity_score, _identity_score, cull_limit, viewpoint=viewpoint, native=_ANGULAR_HEADERS)
 
 
