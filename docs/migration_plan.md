@@ -1,0 +1,446 @@
+# Architecture migration plan
+
+This plan moves Sengi from its current state to the architecture in
+`AGENTS.md`. The release is 0.5.1. It includes public API breaks, and the
+release notes list each one. No compatibility aliases are kept. The owner
+accepts large changes whenever they improve the design.
+
+## Decisions (owner, 2026-11-29)
+
+**Capabilities**
+- Capabilities are type classes. A capability is a protocol extending
+  `PrimitiveSpec`, plus a frozen, hashable instance record with no optional
+  `None` operations. A record's `native` header field is metadata and may be
+  `None`. A capability is absent, never `None`.
+- One resolver in `warp/contracts.py` resolves capabilities through typed
+  descriptors, never attribute-name strings. Binders type the
+  implicit-instance and explicit-instance forms (AGENTS.md invariant 2).
+- `PrimitiveSpec` becomes `space`, `data_type`, `item_type`, `load`,
+  `bounds_of_item`, `bounds`, and `pack`. The space record replaces
+  `dimension` and `point_type`. `IndexData.spec` is deleted; callers use
+  `index.spec`.
+- Boundary capabilities are generic in the metric. Boundary code never tests
+  for a concrete metric. Robin bounds come from a `RobinMetric` protocol
+  (`bind_robin(primitive)`). `Euclidean` implements it, and metrics without
+  it, such as `Angular`, are rejected by the type checker and at bind time.
+- `BoundaryAdapter` splits into separate capabilities (classification,
+  sampling measure, Robin geometry, silhouette features) and covers
+  preparation, core packing, and connectivity. `RayOps` splits into
+  single-hit intersection and stateful multi-hit iteration.
+- Host constructors (`data`, `indexed`) are ordinary methods on primitive
+  classes, not capabilities.
+
+**Metrics**
+- Every metric is fused. Nearest, kNN, and radius call one metric interface
+  through one leaf loop each (invariant 7).
+- Only fast paths exist. Each primitive implements each capability once.
+- Triangle scoring is float32 in every query family, including kNN, radius,
+  and the closest-point routine in `triangle_robin.h`.
+
+**Primitives**
+- There is no built-in versus external distinction. Every primitive is a
+  frozen dataclass class implementing the protocols.
+- Primitives are concrete 2D and 3D classes, called as `Points2()`.
+  Statically declared generic bases are specialized per space.
+- The primitive set:
+  - 2D: `Points2`, `Segments2`, `Discs2` (filled discs)
+  - 3D: `Points3`, `Segments3`, `Triangles3`, `Quads3`, `PlanarQuads3`,
+    `SilhouetteEdges3`
+- `Quads3` is a true quad: the bilinear patch through its four corners, with
+  no triangulation.
+- `PlanarQuads3` implements the same capabilities as `Triangles3`, for
+  convex planar quadrilaterals.
+
+**Package structure**
+- Shared geometry infrastructure and shared math headers move into
+  `geometry/`. Concrete payload and item types move into their primitive
+  modules. `SilhouetteEdges` moves into `primitives/`.
+- Package import cycles are removed, and C++ `#include` paths follow the
+  same rules. The cycle baseline in `tests/test_architecture.py` ends empty.
+- `kd/` and `octree/` are experimental and out of scope.
+
+**Process**
+- Agents stop and wait for owner approval before introducing a new
+  abstraction or changing a contract. Phases 5, 6, 7, and 10 start with a
+  short proposal.
+- Every compiler option change is reported to the owner with benchmark
+  evidence.
+
+**Speed**
+- The speed target is parity with cuBQL and FCPW. A regression is an
+  increase in median time larger than max(2 × MAD, 3%) of the baseline
+  median, confirmed across 3 independent benchmark runs. It applies to every
+  affected case, including unchecked ones, and to uncached build time.
+
+## Phase gates (every phase)
+
+- Full GPU pytest suite with `/system/apps/userenv/volkmann/jax_env/bin/python`.
+- `python tests/typing/check_warp_api.py <pyright>`.
+- `tests/test_architecture.py`, with baselines only shrinking. Review every
+  added probe, dependency, and `#include` individually.
+- Search source, stubs, tests, examples, benchmarks, packaging, and usage
+  documentation for retired interfaces. Update the migration-status prose in
+  AGENTS.md and this plan in the same change.
+- Update, for every changed interface:
+  - `docs/warp_bvh.md`, `.pyi` stubs, and `pyrightconfig.json` (modules
+    that are strictly typed today stay strictly typed after they move)
+  - the typing fixtures
+  - `benchmarks/adapters/sengi.py` and `benchmarks/adapters/sah_cache.py`,
+    including its builder-version inputs
+  - the README
+- Every phase that changes generated device code or the builders repeats
+  the affected benchmark rows and meets the speed rule.
+
+## Benchmarks
+
+`benchmarks.adapters.native.support` is the authoritative list of cases
+that cuBQL or FCPW support. The parity gate covers every affected case it
+accepts. All other cases are compared against Sengi's own baseline and
+reported as unchecked.
+
+The baseline runs:
+- the supported triangle rows on Bunny and Armadillo at every mesh tier
+- point kNN on the configured `point_knn` geometries and sizes
+- unchecked workloads on their declared fixtures
+- uncached SAH `build_ms` (bypassing the SAH cache)
+
+It keeps per-run samples, the median, and MAD.
+
+## Phases
+
+### 0. Guardrails (done)
+
+AGENTS.md and `tests/test_architecture.py`, with violation and cycle
+baselines.
+
+### 1. Native headers for device-only queries
+
+In accumulate mode, `queries/radius.py:197` exposes the traversal's
+placeholder kernel. `make_traversal` builds that kernel with no native
+providers, inside an `lru_cache` factory. As a result, `configure_query_kernel`
+drops the headers of the primitive, ops, metric, predicate, and accumulator,
+and `cache_query` misses header edits.
+
+- Add one shared helper that builds device-only queries with every native
+  provider, and use it for `RadiusReduction`.
+- Delete the traversal placeholder kernel (`traversal_dependency`) and the
+  `_device_kernel` field of the traversal record and its stub. First check
+  that no caller passes a traversal directly to `configure_query_kernel`.
+- Test with a caller-owned kernel using triangles, with a predicate and an
+  accumulator that each require their own header. Build through
+  `configure_query_kernel`, run it, and check the accumulated value. Edit a
+  header and check that the query rebinds.
+
+### Baseline measurement (after phase 1, before any other device change)
+
+Run the baseline defined above with 3 independent runs.
+
+### 2. Shared geometry infrastructure into `geometry/`
+
+- Create `geometry/` with public modules:
+  - primitive-neutral host validation and packing from
+    `primitives/packing.py`
+  - box math from `primitives/geometry.py` (`boxes_overlap`)
+  - `geometry/native/` for math headers shared by more than one package or
+    primitive: `segment_distance.h`, `determinant.h`, the rounding header,
+    and the box-distance header
+- Move the primitive-specific code into its primitive module:
+  - segment packing and empty-index padding from `packing.py`
+  - triangle edge and frame packing from `packing.py`
+  - the concrete types from `primitives/data.py` and `items.py`
+  - the per-primitive region tests from `primitives/region.py`, which
+    otherwise create circular imports
+- Dissolve `primitives/device.py`'s `item_functions(kind: str, ...)`. Each
+  primitive defines its own `load` and `bounds_of_item`.
+- Move `boundary/silhouette_edges.py` and its types into `primitives/`.
+- Delete `Primitive.payload_type`, which is never read.
+- Update the checker:
+  - every module in `primitives/` except `spec.py` is a primitive module;
+    remove the registration lists and `SHARED_TYPE_MODULES`
+  - generic code may import `geometry/`
+  - add a rule that `#include` paths in `native/` headers follow the
+    package dependency rules
+- Migrate `benchmarks/adapters/sah_cache.py`, which imports
+  `primitives.packing`.
+- Re-measure: this phase changes item loads.
+
+### 3. Remove package import cycles
+
+- `warp ↔ bvh`:
+  - `warp/launch.py` stops importing `DeviceTree`. `bind_query` and
+    `BoundQuery.launch` receive the tree schema from their callers.
+  - Traversal owns the stack interface (`STACK_CAPACITY` lives in
+    `bvh/device_tree.py`) and its headers, and supplies its native
+    requirements to query binding.
+  - `warp.native` only combines the requirements it receives.
+  - Verify JAX-entry kernels and caller-owned device kernels.
+- `bvh ↔ boundary`:
+  - Move `prepare_boundary` and `_validate_source` out of `bvh/index.py`
+    into `boundary/`, and update `bvh/__init__.py`.
+  - Change `bvh.build` to `build(primitive: P, ...) -> Index[P, ...]`, so
+    `bvh` no longer imports `BoundaryPrimitive`. The phase 7 proposal
+    verifies the exact typing.
+- Resolve every remaining cycle edge.
+- Change the checker: the package graph must be acyclic, with an empty
+  `CYCLE_EDGE_BASELINE`.
+
+### 4. Ray spilling rule
+
+Benchmark `enable_cuda_smem_spilling` on and off for each ray mode on the
+real meshes. Replace the `block_dim == 128` and `is` gate with the simplest
+declared rule the data supports. Report the option, its condition, and the
+evidence to the owner.
+
+### 5. Space records
+
+Start with a proposal for owner approval.
+
+- Define a structural `SpaceSpec` protocol in `warp/contracts.py`. This
+  keeps `warp` free of `geometry` imports.
+- Add `geometry/space.py` with `Space2` and `Space3` implementing
+  `SpaceSpec`.
+- `PrimitiveSpec` gains `space` and drops `dimension` and `point_type`.
+  Migrate every reader, every primitive including the test quad and the
+  boundary feature primitive, the typing fixtures, and the documentation.
+- Inventory every dimension-dependent operation by owner and execution
+  stage, and migrate it:
+  - embedding bounds in node boxes (`bvh/device_tree.py`)
+  - the SAH surface measure, including the collinear 3D fallback to the
+    perimeter (`bvh/sah.py`), with host build time profiled separately
+  - ray preparation and embedding of origin and direction
+    (`queries/domain.py`, `queries/rays.py`)
+  - `ray_box` and `box_interval` (`queries/native/rays.h`)
+  - the 3D-only first-hit slab path (`queries/rays.py`)
+  - box scores (`metrics/nearest.py`)
+  - the viewpoint embedding of the Euclidean metric
+  - the dimension branches of the Angular metric (`metrics/nearest.py`,
+    `metrics/native/angular.h`)
+  - point embedding in `queries/region.py` and `queries/overlap.py`
+  - the dimension loops in `queries/classification.py` and
+    `queries/boundary_sample.py`
+  - the 2D path, `robin_bounds`, and `len(Vec())` in `boundary/indexed.py`
+- Reading `space.dimension` for host array-shape validation is allowed.
+- Include `geometry/space.py` in the SAH cache's builder version.
+- Re-measure, including uncached build time.
+
+### 6. Fused metric interface and traversal hints
+
+This lands before the capability classes, so every primitive is written once
+against the final metric contract.
+
+Start with a proposal for owner approval. It must specify:
+
+- **Interface.** The interface operations, and which score type is used for
+  bounds and limits.
+- **Rejection and failure.** How a rejected candidate differs from a
+  failure. Today kNN treats negative scores as failure, radius accepts them
+  as matches, and the fused triangle routine uses them for rejection.
+- **Node pruning.** How data-aware node pruning (`node_filter`,
+  `node_bound_with_data`) and deferred bound restore compose with the
+  metric.
+- **Loaded items.** How predicates (such as the silhouette predicate) and
+  result policies reuse a loaded item without loading it twice.
+  `item_type` joins `PrimitiveSpec`.
+- **Candidate storage.**
+  - kNN without points stores no candidate.
+  - kNN with points or results stores a slot or point, chosen so that large
+    `k` causes no register spill.
+  - Nearest stores what keeps parity.
+- **Limits.**
+  - kNN uses the query cap until it holds `k` candidates, then tightens to
+    the worst retained score.
+  - Radius accumulation passes every accepted item to `update` and honors
+    the accumulator's stop.
+  - Radius count and any need no point.
+- **Hint record.** The hint record that replaces `point_bounds`,
+  `group_leaves`, and `cache_nearest_bounds`. Query `bind` arguments
+  override it.
+
+Implementation, on today's primitive structure:
+
+- Interim step: the triangle's three Euclidean fields (`closest_euclidean`,
+  `score_euclidean_at`, `closest_euclidean_at`) and `bind_fused_euclidean`
+  become one Euclidean field holding the fused routine. Delete the identity
+  chain in `triangles.py`. This shrinks the existing `Primitive` debt that
+  phase 7 removes.
+- Every metric's `bind` returns the fused interface:
+  - Euclidean
+  - Angular
+  - item-level callbacks (`NearestCallbacks`), through the adapter
+  - the silhouette wrapper around a metric (`queries/silhouette.py`)
+- The silhouette predicate stays a composable predicate.
+- Migrate the consumers:
+  - the predicate and result-policy binders
+  - `queries/output.py`
+  - `robin_bounds` in `boundary/indexed.py`
+  - the boundary feature primitive
+  - `benchmarks/adapters/sengi.py`, which stops reading `ops.closest` and
+    `primitive.point_bounds`
+- Triangles use the float32 fused routine for every family.
+  `triangle_robin.h` switches to the float32 closest-point routine.
+- Delete everything this replaces:
+  - `FusedNearestOps`
+  - `NearestOps` and its `score_at`, `point_at`, and `bind_fused` fields
+  - the second leaf loop in `nearest.py`
+  - the `defer_point` branches in `nearest.py` and `radius.py`
+  - the `score_at` branches in `knn.py` and the `point_at` branches in
+    `queries/output.py`
+  - the `ops == bound` comparison
+  - the triangle-frame code (`triangle_frames.py`, the `.frame` fields, and
+    the frame and float64 routines in `triangle_distance.h`), keeping
+    `TriangleFloatPair` and `triangle_float_sum`, which the float32 helpers
+    use
+  - the `FloatOnly = false` branch of `box_distance.h`
+  - the old hint fields
+- Update the benchmark precision labels for triangle kNN, radius, and Robin
+  to float32.
+- Tests:
+  - ties and values exactly at closed caps for every family
+  - a partially filled kNN result
+  - an accumulator that consumes the point and stops
+  - analytic and oracle checks per primitive
+  - a result policy on a primitive without built-in fast routines
+- Benchmark gate: nearest must hold, and kNN and radius must hold or
+  improve. Benchmark callback metrics on triangles with grouped leaves
+  separately, as unchecked.
+
+### 7. Capabilities and per-dimension primitive classes
+
+Start with a proposal for owner approval. It must include a minimal
+pyright-strict fixture that proves the typing pattern before any code is
+migrated: `bvh.build` keeping `P`, parameterized metric and predicate
+protocols, and the implicit and explicit binder forms.
+
+The proposal also covers:
+- the protocol list and attribute names
+- the typed capability descriptors used by the resolver
+- the boundary split, including who owns source preparation, core packing,
+  feature construction, connectivity, and sampling weights, and how a
+  sampling-only primitive and an explicit instance reach preparation and
+  query binding
+- `RobinOps`' optional hooks
+- the `Quads3` methods listed below
+
+Implementation:
+
+- Add the capability resolver in `warp/contracts.py`, and delete
+  `resolve_boundary_adapter` and `_adapter_policy` in the same change.
+- Capability protocols with frozen, hashable instance records:
+  - Euclidean (the fused form from phase 6)
+  - single-hit ray intersection, and stateful multi-hit ray iteration
+  - exact region tests
+  - boundary classification, sampling measure (with weight selection as a
+    required host operation), Robin geometry, and silhouette features,
+    generic in the metric
+  - segment endpoints (Angular metric)
+  - adjacent normals (silhouette predicate)
+- Add the `RobinMetric` protocol (`bind_robin(primitive)`). `Euclidean`
+  implements it. Replace the concrete-metric dispatch in
+  `queries/robin_radius.py` (`isinstance` and `type(...) is Euclidean`, and
+  the `getattr` of `bind_robin`). Migrate the external Robin metric test,
+  and keep a test that `Angular` is rejected statically and at bind time.
+- Replace the boundary connectivity probes (`getattr(data, "indices")`,
+  `hasattr(geometry, "indices")`) with the declared connectivity from the
+  split. Keep the source-vertex aliasing that avoids storing connectivity
+  twice.
+- Typing:
+  - parameterized metric and predicate protocols
+  - implicit and explicit binder forms for each result form
+  - delete `IndexData.spec`
+  - an invalid fixture and a runtime `TypeError` test for each capability
+- Write every primitive once, as a statically declared frozen dataclass
+  class over a generic base and its space:
+  - `Points2`, `Points3`, `Segments2`, `Segments3`, `Triangles3`
+  - `PlanarQuads3`: convex planar quadrilaterals with the full capability
+    set of `Triangles3`, validating planarity and convexity with a tolerance
+    set in the proposal. It replaces the test quad.
+  - `Quads3`: bilinear patches. The proposal covers:
+    - which capabilities it provides, each with an exact or provably bounded
+      method
+    - ray intersection (Reshetov, Ray Tracing Gems 2019, as in pbrt-v4)
+    - the closest-point solver, with a proven float32 error bound
+    - box overlap for exact region tests
+    - the area measure for sampling
+    - its benchmark cost against `PlanarQuads3` and two triangles
+  - `Discs2`: filled discs with a center and radius per item. It implements
+    Euclidean distance (zero inside), rays, and region without native
+    headers. A ray that starts inside hits at its start parameter.
+  - `SilhouetteEdges3`
+  - the boundary feature primitive in `boundary/indexed.py`
+- `data` and `indexed` become ordinary methods.
+- Delete `primitives/spec.py` (`Primitive`, `ArrayPrimitive`,
+  `IndexedBoundaryPrimitive`, `ArrayBoundaryPrimitive`).
+- Migrate the constructors: `Points(dim)`, `Segments(dim)`, and
+  `Triangles()` have about 189 call sites in src, tests, benchmarks, docs,
+  and the README.
+- `benchmarks/adapters/sengi.py` checks capabilities through the protocols,
+  and `sah_cache.py` stops reading `primitive.name`.
+- Replace `tests/primitives/test_warp_external_quad.py` with an
+  extension-mechanism test that uses a separately importable fixture
+  package. It covers foreign `NativeHeaders`, edits to transitive headers,
+  rebinding, and reconfiguring the same caller-owned kernel.
+- Genericity tests: two distinct layouts per consumer and dimension, with
+  test primitives whose field names differ from the primitive they are
+  paired with.
+- Tests for `Discs2`: an interior point, an interior-origin ray, tangency,
+  and zero radius.
+- Re-measure.
+
+### 8. Probe cleanup and remaining pre-existing violations
+
+- Add a protocol for objects that declare native headers.
+- Validate policy inputs explicitly: a Warp function versus a policy
+  object.
+- Validate Warp structs (`vars`, `ctype`) explicitly.
+- Read `root` from `BVHPayload` and `TreeData` through their declared
+  schemas. `TreeData` has no `root`.
+- `BoundQuery.describe()` uses the primitive class name.
+- Extend the checker's name-dispatch rule to `__name__`.
+- `overlap.bind` normalizes defaults and calls a cached factory, instead of
+  caching `bind` directly.
+- `StarRadiusQuery` and `SilhouetteQuery` become `BoundQuery`s.
+- `robin_radius` passes the metric's and policy's native headers, and the
+  silhouette metric wrapper forwards the wrapped metric's headers.
+
+### 9. Private cross-package access
+
+- Promote the remaining cross-package private names to public interfaces:
+  - `_flatten_vec_queries`, `_ray_args` (from `jax/`)
+  - `_IndexSchema`, `_validate_tree`, and the `_schema` field accessed by
+    `queries/silhouette.py` (from `bvh/`)
+  - `_check_functions` (from `boundary/`)
+  - `NativeHeaders._build_options()`, used by `queries/`
+  - the `_check_batch` keyword passed to `warp/launch.py`
+- Add a checker rule with an empty baseline that covers private imports and
+  private attribute and keyword access. `kd/` and `octree/` are excluded.
+
+### 10. Weighted descent into the traversal engine
+
+Start with a proposal for owner approval. Move boundary sampling's weighted
+root-to-leaf descent from `queries/boundary_sample.py` into
+`bvh/traversal/`, as a generic weighted descent over the packed node layout.
+Benchmark boundary sampling against FCPW.
+
+### Release 0.5.1
+
+- Bump the version in `pyproject.toml`, `recipe/recipe.yaml`, and the
+  README install line.
+- Run `python -m benchmarks run --suite full` on a lab RTX 3090 with
+  prepared assets and reference binaries. Every mesh tier must be present,
+  and the run must finish within 20 minutes.
+- The release notes list:
+  - **API breaks:**
+    - per-dimension primitive classes
+    - `space` replacing `dimension` and `point_type` on `PrimitiveSpec`
+    - capability records instead of `Primitive` fields
+    - the split boundary and ray capabilities, and `RobinMetric`
+    - the fused metric interface instead of `NearestOps` and
+      `FusedNearestOps`
+    - removed hint fields
+    - `IndexData.spec` removed
+    - `prepare_boundary` moved to `boundary/`
+    - moved modules: `primitives.data`, `items`, `packing`, `geometry`,
+      `device`, `region`, `spec`, and `boundary.silhouette_edges`
+  - **Behaviour changes:** float32 triangle scoring for kNN, radius, and
+    Robin.
+  - **New primitives:** `Quads3`, `PlanarQuads3`, `Discs2`.
