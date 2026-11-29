@@ -3,6 +3,7 @@ from sengi import bvh
 from collections import namedtuple
 from dataclasses import dataclass
 from typing import Any
+from unittest.mock import patch
 
 import jax
 import jax.numpy as jnp
@@ -130,7 +131,9 @@ def test_direct_device_accumulation_and_public_walk():
     accumulator = RadiusAccumulator(AccumState, accum_init, accum_update, accum_finish)
     radius = bind_radius(bvh.IndexSpec(primitive), NearestCallbacks(score, bound),
                          mode="accumulate", accumulator=accumulator)
-    traversal = make_traversal(WalkContext, WalkState, walk_bound, walk_visit)
+    with patch.object(wp, "kernel", side_effect=AssertionError("standalone traversal created a Warp kernel")):
+        traversal = make_traversal(WalkContext, WalkState, walk_bound, walk_visit)
+    assert not hasattr(traversal, "kernel")
     Geometry = primitive.data_type
     radius_fn, walk_fn = radius.device, traversal.device
 

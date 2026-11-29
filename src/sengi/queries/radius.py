@@ -7,7 +7,7 @@ import warp as wp
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.warp.native import NativeHeaders
 from sengi.warp.arrays import load_array
-from sengi.warp.launch import BoundQuery, bind_query, cache_query
+from sengi.warp.launch import ArrayQuery, BoundQuery, bind_device_query, bind_query, cache_query
 from sengi.bvh.traversal.policy import make_traversal, make_traversal_state
 from sengi.queries.nearest import prepare_nearest
 from sengi.metrics.specialization import bind_nearest, nearest_functions, resolve_metric
@@ -51,7 +51,7 @@ class RadiusReduction(BoundQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT,
 
 
 @dataclass(frozen=True)
-class RadiusQuery(BoundQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, QueryT]):
+class RadiusQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, QueryT]):
     ops: object
     mode: str
 
@@ -190,13 +190,12 @@ def _make_radius(primitive, metric, predicate, mode, accumulator, stack_capacity
                   ("scheduling", "grouped" if group_leaves else "flat"),
                   ("deferred", "cached_bound" if cache_bounds else "recomputed_bound"),
                   ("selection", mode))
-    inputs = [("queries", wp.array(dtype=Query)), ("caps", wp.array(dtype=wp.float32))]
+    native_providers = (ops, metric, predicate, accumulator)
     if mode == "accumulate":
-        # A carrier kernel registers the dependency for caller-owned fused
-        # kernels; arbitrary Warp result structs do not have a JAX array ABI.
-        return RadiusReduction(walk._device_kernel, primitive, 0, 0, block_dim,
-                           device=radius, ops=ops, mode=mode,
-                           components=components)
+        return bind_device_query(RadiusReduction, primitive, block_dim,
+                                 device=radius, ops=ops, mode=mode,
+                                 components=components, native_providers=native_providers)
+    inputs = [("queries", wp.array(dtype=Query)), ("caps", wp.array(dtype=wp.float32))]
     outputs = [("out_value", wp.array(dtype=wp.int32)),
                ("out_status", wp.array(dtype=wp.int32))]
     body = ["value, status = wp.static(radius)(load_array(queries, i), load_array(caps, i), tree, geometry)",
@@ -204,4 +203,4 @@ def _make_radius(primitive, metric, predicate, mode, accumulator, stack_capacity
     return bind_query(RadiusQuery, "radius_kernel", primitive, inputs, outputs,
                       body, {"radius": radius}, block_dim, device=radius, ops=ops,
                       mode=mode, components=components,
-                      native_providers=(ops, metric, predicate, accumulator))
+                      native_providers=native_providers)

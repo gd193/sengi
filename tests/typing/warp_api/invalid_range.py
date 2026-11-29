@@ -7,6 +7,7 @@ from sengi.primitives.points import Points
 from sengi.primitives.data import PointsData3
 from sengi.primitives.triangles import Triangles
 from sengi.warp.contracts import WarpRef, warp_struct
+from sengi.warp.device import configure_query_kernel
 from sengi.queries.radius import bind as bind_radius
 from tests.typing.warp_api.range_valid import Context, SumState, accumulator, reduction, traversal
 
@@ -25,6 +26,11 @@ def invalid(tree: DeviceTree, geometry: PointsData3, point: wp.vec3,
     traversal.device(tree, Context(), WrongState())  # expect: reportArgumentType
     reduction.device(wp.vec2(), 1.0, tree, geometry)  # expect: reportArgumentType
     reduction.device(point, 1.0, tree, point)  # expect: reportArgumentType
+    _ = reduction.kernel  # expect: reportAttributeAccessIssue  # expect: reportUnknownVariableType  # expect: reportUnknownMemberType
     bind_radius(bvh.IndexSpec(Points()), Euclidean(), mode="all")  # expect: reportArgumentType # expect: reportCallIssue
     bind_radius(bvh.IndexSpec(Points()), Euclidean(), mode="accumulate")  # expect: reportArgumentType # expect: reportCallIssue
     bind_radius(bvh.IndexSpec(Triangles()), Euclidean(), mode="accumulate", accumulator=accumulator)  # expect: reportCallIssue  # expect: reportArgumentType
+
+
+def invalid_configuration(kernel: wp.Kernel) -> None:
+    configure_query_kernel(kernel, object())  # expect: reportArgumentType

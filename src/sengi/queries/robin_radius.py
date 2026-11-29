@@ -5,7 +5,7 @@ from typing import Any, Generic, Protocol, TypeVar
 import jax.numpy as jnp
 import warp as wp
 
-from sengi.warp.native import NativeHeaders
+from sengi.warp.native import NativeHeaders, resolve_native_headers
 from sengi.boundary.data import _adapter_policy, _check_functions
 from sengi.boundary.robin import CoefficientMeta
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
@@ -14,7 +14,7 @@ from sengi.metrics.nearest import Euclidean
 from sengi.queries.nearest import prepare_nearest
 from sengi.warp.arrays import load_array
 from sengi.warp.contracts import make_struct
-from sengi.warp.launch import BoundQuery, bind_query, cache_query
+from sengi.warp.launch import ArrayQuery, bind_query, cache_query
 
 
 H = TypeVar("H")
@@ -71,7 +71,7 @@ class RobinMetric(Protocol[D, ItemT, PointContra, Q, CD, FD]):
 
 
 @dataclass(frozen=True)
-class RobinQuery(BoundQuery, Generic[H, D, ItemT, Q, CH, CD, FH, FD]):
+class RobinQuery(ArrayQuery, Generic[H, D, ItemT, Q, CH, CD, FH, FD]):
     ops: object
     handlers: _RobinHandlers
 
@@ -100,11 +100,19 @@ def bind(spec, policy=None, metric=None, *, adapter=None, core_host_type=None,
         ops = policy
     if hasattr(ops, "bind"):
         ops = ops.bind(primitive, metric)
-    return _make_robin_radius(primitive, ops, stack_capacity, block_dim)
+    # Equivalent calls that resolve to the same ops share a key unless a provider adds headers.
+    declarations = {None, resolve_native_headers(ops)}
+    native_providers = []
+    for provider in (metric, policy):
+        declaration = resolve_native_headers(provider)
+        if declaration not in declarations:
+            declarations.add(declaration)
+            native_providers.append(provider)
+    return _make_robin_radius(primitive, ops, tuple(native_providers), stack_capacity, block_dim)
 
 
 @cache_query
-def _make_robin_radius(primitive, ops, stack_capacity, block_dim):
+def _make_robin_radius(primitive, ops, native_providers, stack_capacity, block_dim):
     from sengi.boundary.data import BoundaryCore, SilhouetteMeta
 
     if not 1 <= stack_capacity <= STACK_CAPACITY or not 1 <= block_dim <= 1024:
@@ -248,7 +256,7 @@ def _make_robin_radius(primitive, ops, stack_capacity, block_dim):
     body = ["value, status = wp.static(radius)(load_array(queries, i), load_array(caps, i), tree, geometry, core, feature, meta)",
             "store_array(out_radius, i, value)", "store_array(out_status, i, status)"]
     return bind_query(RobinQuery, "robin_radius_kernel", primitive, inputs, outputs, body, {"radius": radius},
-        block_dim, device=radius, ops=ops, handlers=handlers, native_providers=(ops,),
+        block_dim, device=radius, ops=ops, handlers=handlers, native_providers=(ops, *native_providers),
         groups=(("core", Core), ("feature", Feature), ("meta", CoefficientMeta)),
         components=(("node", "visit" if ops.node_visit is not None else
                      "coarse_and_data" if ops.node_bound is not None and ops.node_bound_with_data is not None else

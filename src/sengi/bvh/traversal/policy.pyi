@@ -11,7 +11,8 @@ StateT = TypeVar("StateT")
 class TraversalPolicy(Generic[ContextT, StateT]):
     device: WarpFunction[[DeviceTree, ContextT, WarpRef[StateT]], None]
     state_type: WarpType[StateT]
-    _device_kernel: wp.Kernel
+    @property
+    def build_options(self) -> wp.ModuleBuildOptions: ...
 
 def make_traversal_state(name: str, extra_fields: dict[str, Any] | None = ...) -> WarpType[Any]: ...
 

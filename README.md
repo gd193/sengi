@@ -30,9 +30,10 @@ The `sengi.primitives.segments` and `sengi.primitives.triangles` modules provide
 the segment and triangle specifications. Query families in `sengi.queries`
 include nearest, kNN, ray intersections, and boundary queries. Use
 `bvh.prepare_boundary(index, source)` to prepare boundary metadata when a query
-requires it.
-See the [BVH query guide](docs/warp_bvh.md) for boundary preparation, custom
-metrics and calls from Warp kernels.
+requires it. Caller-owned Warp kernels use `configure_query_kernel` with their
+bound queries and traversal policies. See the
+[BVH query guide](docs/warp_bvh.md) for boundary preparation, custom metrics
+and calls from Warp kernels.
 
 ## Source layout
 

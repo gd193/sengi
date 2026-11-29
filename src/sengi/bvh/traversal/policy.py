@@ -6,9 +6,9 @@ from typing import Any
 import warp as wp
 
 from sengi.bvh.device_tree import STACK_CAPACITY
-from sengi.warp.contracts import make_struct
-from sengi.warp.launch import array_kernel
 from sengi.bvh.traversal.scheduling import make_walk
+from sengi.warp.contracts import make_struct
+from sengi.warp.native import query_build_options
 
 
 def make_traversal_state(name: str, extra_fields: dict[str, Any] | None = None):
@@ -23,10 +23,14 @@ def make_traversal_state(name: str, extra_fields: dict[str, Any] | None = None):
 
 @dataclass(frozen=True)
 class TraversalPolicy:
-    """A device walk plus native dependencies for caller-owned kernels."""
+    """A statically bound device walk and its state type."""
     device: wp.Function
     state_type: Any
-    _device_kernel: wp.Kernel
+
+    @property
+    def build_options(self) -> wp.ModuleBuildOptions:
+        """Shared traversal headers and stack declarations for caller-owned kernels."""
+        return query_build_options()
 
 
 @lru_cache(maxsize=None)
@@ -55,8 +59,4 @@ def make_traversal(Context, State, bounds, visit, *, stack_capacity=STACK_CAPACI
                      stack_capacity=stack_capacity, near_first=near_first,
                      packed_nodes=packed_nodes, test_root=test_root,
                      resume=resume, group_leaves=group_leaves)
-    # configure_query_kernel reads the build options from a query kernel.
-    # A never-launched carrier keeps this contract without changing launch.py.
-    dependency = array_kernel("traversal_dependency", [("unused", wp.array(dtype=wp.int32))],
-                              ["return"], {})
-    return TraversalPolicy(walk, State, dependency)
+    return TraversalPolicy(walk, State)

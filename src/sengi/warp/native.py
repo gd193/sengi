@@ -96,12 +96,18 @@ def merge_native_options(build, *requirements):
     return build
 
 
+def resolve_native_headers(provider: object) -> NativeHeaders | None:
+    """Read and validate a provider's optional native header declaration."""
+    declaration = getattr(provider, "native", None)
+    if declaration is not None and not isinstance(declaration, NativeHeaders):
+        raise TypeError("native must be a NativeHeaders declaration")
+    return declaration
+
+
 def query_build_options(*providers, requirements=()):
     build = TRAVERSAL_HEADERS._build_options().merged(_STACK_OPTIONS)
     for provider in providers:
-        declaration = getattr(provider, "native", None)
+        declaration = resolve_native_headers(provider)
         if declaration is not None:
-            if not isinstance(declaration, NativeHeaders):
-                raise TypeError("native must be a NativeHeaders declaration")
             build = merge_native_options(build, declaration._build_options())
     return merge_native_options(build, *requirements)

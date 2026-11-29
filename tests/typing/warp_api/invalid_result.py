@@ -15,6 +15,8 @@ def invalid(tree: DeviceTree, data: ExternalData, point: wp.vec3,
             scores: DeviceArray2D[float], ids: DeviceArray2D[int]) -> None:
     nearest(index_data, point)  # expect: reportCallIssue
     knn(index_data, point)  # expect: reportCallIssue
+    _ = nearest.kernel  # expect: reportAttributeAccessIssue  # expect: reportUnknownVariableType  # expect: reportUnknownMemberType
+    _ = knn.kernel  # expect: reportAttributeAccessIssue  # expect: reportUnknownVariableType  # expect: reportUnknownMemberType
     knn.device(point, 1.0, tree, data, scores, ids, 0)  # expect: reportArgumentType
     nearest.device(wp.vec2(), 1.0, tree, data)  # expect: reportArgumentType
     bind_nearest(bvh.IndexSpec(Points()), Euclidean(), result_policy=policy)  # expect: reportCallIssue  # expect: reportArgumentType

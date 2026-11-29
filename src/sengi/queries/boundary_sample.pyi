@@ -12,7 +12,7 @@ from sengi.boundary.sampling import MeasureOps, SamplingData, SamplingMeta
 from sengi.bvh.device_tree import DeviceTree
 from sengi.bvh.index import IndexSpec
 from sengi.warp.contracts import PrimitiveSpec, WarpFunction, WarpType
-from sengi.warp.launch import BoundQuery
+from sengi.warp.launch import ArrayQuery
 
 H = TypeVar("H")
 D = TypeVar("D")
@@ -36,7 +36,7 @@ class RegionOps(Generic[Q, P]):
     native: NativeHeaders | None = None
 
 
-class BoundarySampleQuery(BoundQuery, Generic[H, D, ItemT, P, Q]):
+class BoundarySampleQuery(ArrayQuery, Generic[H, D, ItemT, P, Q]):
     device: WarpFunction[[Q, float, wp.vec3, DeviceTree, D, SamplingMeta], tuple[P, P, float, int, int]]
     region: RegionOps[Q, P]
     def __call__(self, metadata: SamplingData[H],

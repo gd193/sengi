@@ -13,7 +13,7 @@ from sengi.bvh.device_tree import DeviceTree
 from sengi.bvh.index import IndexSpec
 from sengi.metrics.nearest import Euclidean, NearestPolicy
 from sengi.warp.contracts import PrimitiveSpec, WarpFunction, WarpType
-from sengi.warp.launch import BoundQuery
+from sengi.warp.launch import ArrayQuery
 
 
 H = TypeVar("H")
@@ -54,7 +54,7 @@ class RobinMetric(Protocol[D, ItemT, PointContra, Q, CD, FD]):
     def bind_robin(self, primitive: PrimitiveSpec[H, D, ItemT, PointContra]) -> RobinOps[Q, D, ItemT, CD, FD]: ...
 
 
-class RobinQuery(BoundQuery, Generic[H, D, ItemT, Q, CH, CD, FH, FD]):
+class RobinQuery(ArrayQuery, Generic[H, D, ItemT, Q, CH, CD, FH, FD]):
     device: WarpFunction[[Q, float, DeviceTree, D, CD, FD, CoefficientMeta], tuple[float, int]]
     ops: RobinOps[Q, D, ItemT, CD, FD]
     def __call__(self, metadata: RobinData[H, CH, FH],

@@ -1,6 +1,6 @@
-"""Register native query dependencies on a caller-owned Warp kernel."""
+"""Register native query and traversal dependencies on a caller-owned Warp kernel."""
 from threading import RLock
-from typing import Any, Protocol
+from typing import Protocol
 from weakref import WeakKeyDictionary
 
 import warp as wp
@@ -12,23 +12,25 @@ _registrations = WeakKeyDictionary()
 _lock = RLock()
 
 
-class DeviceQuery(Protocol):
+class BuildOptionsProvider(Protocol):
+    """Declare native requirements for a callable used by a Warp kernel."""
+
     @property
-    def _device_kernel(self) -> Any: ...
+    def build_options(self) -> wp.ModuleBuildOptions: ...
 
 
-def configure_query_kernel(kernel: Any, *queries: DeviceQuery) -> Any:
-    """Merge query build requirements before compiling a custom Warp kernel.
+def configure_query_kernel(kernel: wp.Kernel, *items: BuildOptionsProvider) -> wp.Kernel:
+    """Merge native build requirements before compiling a custom Warp kernel.
 
-    Pass every query used by the module, including indirect calls. A new
-    registration replaces the previous query requirements, if any.
+    Pass every bound query and traversal used by the module, including
+    indirect calls. A new registration replaces the previous requirements.
     Existing include paths, dependencies, preambles and compiler flags survive.
-    This performs host setup only: no compilation, launch or data transfer.
+    This configures the module on the host before compilation, launch or data transfer.
     """
     if not isinstance(kernel, wp.Kernel):
         raise TypeError("kernel must be a decorated Warp kernel")
-    if not queries:
-        raise ValueError("provide at least one query specialization")
+    if not items:
+        raise ValueError("provide at least one bound query or traversal")
     with _lock:
         module = kernel.module
         options = wp.get_module_options(module)
@@ -39,9 +41,8 @@ def configure_query_kernel(kernel: Any, *queries: DeviceQuery) -> Any:
             if own is registered:
                 own = original
         requirements = wp.ModuleBuildOptions()
-        for query in queries:
-            source = wp.get_module_options(query._device_kernel.module)
-            requirements = merge_native_options(requirements, source["extra_build_options"])
+        for item in items:
+            requirements = merge_native_options(requirements, item.build_options)
         build = requirements if own is None else own.merged(requirements)
         wp.set_module_options({"extra_build_options": build}, module=module)
         _registrations[module] = own, build

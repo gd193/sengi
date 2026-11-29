@@ -167,12 +167,14 @@ CUDA compilers and tracks both entry and dependency contents. Use your own C++
 namespace and make the headers safe to include more than once. A metric can
 declare its headers in the `NearestOps` returned by its `bind` method or in
 `NearestCallbacks`. Static query operation descriptors such as `RayOps` and
-`ClassificationOps` also accept `native=`.
+`ClassificationOps` also accept `native=`. The primitive, bound metric
+operations, metric, predicate, and result policy or radius accumulator all
+contribute their declared build requirements to the query.
 
-Bind a new query and retrace its JAX function after changing a header. For a
-caller-owned Warp kernel, call `configure_query_kernel(kernel, *queries)` again
-before launching to refresh the compiled module. Both paths retain dependencies
-shared by several composed queries only once.
+Rebind affected queries after changing a header. Retrace their JAX functions or
+call `configure_query_kernel` again with the rebound queries and existing
+traversal policies before launching a caller-owned Warp kernel. The module
+refreshes its compiled code and registers each shared native dependency once.
 
 ### Query policies
 
@@ -218,8 +220,16 @@ A bound query exposes `query.device`. A nearest call in a kernel takes
 `(point, cap, tree, geometry)` and returns the same four result fields as
 the JAX call. Use the query's `device` callable in `wp.static(...)` and call
 `configure_query_kernel(kernel, query)` from `sengi.warp.device` before
-launch to configure native dependencies. Upload arrays into the device
-structs before launching the kernel. For kNN in a caller-owned Warp kernel, call
+launch to configure native dependencies. Pass every bound query and traversal
+policy the kernel uses, including those called indirectly. A `TraversalPolicy`
+from `make_traversal` supplies a device walk and state type. Bound queries and
+traversals expose their native requirements through the read-only
+`build_options` attribute. The JAX array entry points use the query's stored
+options to build their kernels. Nearest and kNN queries with a `result_policy`
+and radius queries in `accumulate` mode bind device functions for use in your
+own kernel. Silhouette and star-radius JAX calls share the underlying
+nearest query's kernel and build requirements. Upload arrays into the device structs before
+launching the kernel. For kNN in a caller-owned Warp kernel, call
 `sengi.queries.knn.validate_batch_size(rows, k)` on the host before launch.
 JAX checks this automatically at trace time, including rows combined by `vmap`.
 The row count must fit a signed 32-bit integer and `rows * k` may be at most

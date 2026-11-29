@@ -10,6 +10,7 @@ from sengi.metrics.nearest import Euclidean
 from sengi.primitives.points import Points
 from sengi.queries.radius import bind as bind_radius
 from sengi.bvh import Config
+from sengi.warp.device import configure_query_kernel
 from tests.support._warp_device import device_payload, run_kernel
 from tests.typing.warp_api.range_valid import Context, SumState, reduction, traversal
 
@@ -58,3 +59,28 @@ def test_typed_reference_callbacks_compile_and_mutate_caller_state():
         [((3,), wp.float32)], queries=(reduction, traversal), device=device,
     )
     np.testing.assert_array_equal(output, [1.0, 3.0, 1.0])
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+def test_configure_kernel_with_standalone_traversal(device):
+    if device == "cuda:0" and not wp.is_cuda_available():
+        pytest.skip("CUDA device required")
+
+    primitive = Points()
+    points = primitive.data([[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]])
+    tree, _ = bvh.build(primitive, points, config=Config(leaf_size_threshold=1)).data
+    walk = traversal.device
+
+    @wp.kernel(module="unique", enable_backward=False)
+    def kernel(tree: DeviceTree, output: wp.array(dtype=wp.float32)):
+        state = SumState()
+        state.limit = wp.inf
+        wp.static(walk)(tree, Context(), state)
+        output[0] = state.total
+        output[1] = float(state.failed)
+
+    configure_query_kernel(kernel, traversal)
+    output = wp.empty(2, dtype=wp.float32, device=device)
+    wp.launch(kernel, 1, inputs=[device_payload(DeviceTree, tree, device)],
+              outputs=[output], device=device)
+    np.testing.assert_array_equal(output.numpy(), [3.0, 0.0])

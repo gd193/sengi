@@ -5,7 +5,7 @@ from typing import Generic, TypeVar
 import jax.numpy as jnp
 import warp as wp
 
-from sengi.warp.launch import BoundQuery, bind_query, cache_query
+from sengi.warp.launch import ArrayQuery, BoundQuery, bind_device_query, bind_query, cache_query
 from sengi.warp.arrays import load_array
 from sengi.bvh.traversal.scheduling import make_walk
 from sengi.warp.contracts import make_struct
@@ -35,7 +35,7 @@ ResultT = TypeVar("ResultT")
 
 
 @dataclass(frozen=True)
-class NearestQuery(BoundQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, QueryT]):
+class NearestQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, QueryT]):
     ops: object
 
     def __call__(self, data, queries, max_distance=jnp.inf):
@@ -164,42 +164,10 @@ def _make_nearest(primitive, metric, *, predicate=None,
                      packed_nodes=packed_nodes, resume=None if cache_bounds else resume,
                      group_leaves=group_leaves)
 
-    @wp.func
-    def nearest(query: Query, cap: float, tree: DeviceTree, geometry: Geometry):
-        if not wp.static(ops.valid)(query) or not (cap >= 0.0):
-            return Point(0.0), wp.inf, -1, -1
-        ctx = Context()
-        ctx.query = query
-        ctx.geometry = geometry
-        ctx.initial = wp.static(ops.to_score)(cap)
-        if ctx.initial != ctx.initial:
-            return Point(0.0), wp.inf, -1, -1
-        state = State()
-        state.limit = wp.min(ctx.initial, 3.4028234e38)
-        state.index = -1
-        wp.static(walk)(tree, ctx, state)
-        if state.failed:
-            return Point(0.0), wp.inf, -1, -1
-        if state.index < 0:
-            return Point(0.0), wp.inf, -1, 0
-        if wp.static(defer_point):
-            point = wp.static(point_at)(query, geometry, state.slot)
-        else:
-            point = state.point
-        distance = wp.static(ops.to_distance)(state.limit)
-        if not wp.isfinite(point) or not wp.isfinite(distance) or distance < 0.0:
-            return Point(0.0), wp.inf, -1, -1
-        return point, distance, state.index, 1
-
-    inputs = [("queries", wp.array(dtype=Query)), ("caps", wp.array(dtype=wp.float32))]
-    outputs = [("out_point", wp.array(dtype=Point)), ("out_distance", wp.array(dtype=wp.float32)),
-               ("out_id", wp.array(dtype=wp.int32)), ("out_status", wp.array(dtype=wp.int32))]
-    body = ["p, d, index, status = wp.static(nearest)(load_array(queries, i), load_array(caps, i), tree, geometry)",
-            "store_array(out_point, i, p)", "store_array(out_distance, i, d)", "store_array(out_id, i, index)", "store_array(out_status, i, status)"]
     components = (("node_access", "packed" if packed_nodes else "indexed"),
                   ("scheduling", "grouped" if group_leaves else "flat"),
                   ("deferred", "cached_bound" if cache_bounds else "recomputed_bound"),
-                  ("selection", "single"), ("output", "coordinates"))
+                  ("selection", "single"))
     if result_policy is not None:
         Result = result_policy.result_type
         build = result_policy.build
@@ -237,14 +205,43 @@ def _make_nearest(primitive, metric, *, predicate=None,
             result = wp.static(build)(query, item, state.index, point, distance)
             return result, 1
 
-        outputs = [("out_result", wp.array(dtype=Result)), ("out_status", wp.array(dtype=wp.int32))]
-        body = ["value, status = wp.static(selected)(load_array(queries, i), load_array(caps, i), tree, geometry)",
-                "store_array(out_result, i, value)", "store_array(out_status, i, status)"]
-        components = (*components[:-1], ("output", "custom_struct"))
-        return bind_query(SelectedNearestQuery, "nearest_result_kernel", primitive, inputs, outputs, body,
-                          {"selected": selected}, block_dim, device=selected, ops=ops,
-                          result_policy=result_policy, components=components,
-                          native_providers=(ops, metric, predicate, result_policy, fused))
+        return bind_device_query(SelectedNearestQuery, primitive, block_dim,
+                                 device=selected, ops=ops, result_policy=result_policy,
+                                 components=(*components, ("output", "custom_struct")),
+                                 native_providers=(ops, metric, predicate, result_policy, fused))
+
+    @wp.func
+    def nearest(query: Query, cap: float, tree: DeviceTree, geometry: Geometry):
+        if not wp.static(ops.valid)(query) or not (cap >= 0.0):
+            return Point(0.0), wp.inf, -1, -1
+        ctx = Context()
+        ctx.query = query
+        ctx.geometry = geometry
+        ctx.initial = wp.static(ops.to_score)(cap)
+        if ctx.initial != ctx.initial:
+            return Point(0.0), wp.inf, -1, -1
+        state = State()
+        state.limit = wp.min(ctx.initial, 3.4028234e38)
+        state.index = -1
+        wp.static(walk)(tree, ctx, state)
+        if state.failed:
+            return Point(0.0), wp.inf, -1, -1
+        if state.index < 0:
+            return Point(0.0), wp.inf, -1, 0
+        if wp.static(defer_point):
+            point = wp.static(point_at)(query, geometry, state.slot)
+        else:
+            point = state.point
+        distance = wp.static(ops.to_distance)(state.limit)
+        if not wp.isfinite(point) or not wp.isfinite(distance) or distance < 0.0:
+            return Point(0.0), wp.inf, -1, -1
+        return point, distance, state.index, 1
+
+    inputs = [("queries", wp.array(dtype=Query)), ("caps", wp.array(dtype=wp.float32))]
+    outputs = [("out_point", wp.array(dtype=Point)), ("out_distance", wp.array(dtype=wp.float32)),
+               ("out_id", wp.array(dtype=wp.int32)), ("out_status", wp.array(dtype=wp.int32))]
+    body = ["p, d, index, status = wp.static(nearest)(load_array(queries, i), load_array(caps, i), tree, geometry)",
+            "store_array(out_point, i, p)", "store_array(out_distance, i, d)", "store_array(out_id, i, index)", "store_array(out_status, i, status)"]
     return bind_query(NearestQuery, "nearest_kernel", primitive, inputs, outputs, body, {"nearest": nearest},
-                       block_dim, device=nearest, ops=ops, components=components,
+                       block_dim, device=nearest, ops=ops, components=(*components, ("output", "coordinates")),
                        native_providers=(ops, metric, predicate, fused))

@@ -1,7 +1,6 @@
 """Sengi query bindings over indexes and Warp arrays resident on the target device."""
 
 from dataclasses import replace
-from functools import lru_cache
 from time import perf_counter
 from typing import Any
 
@@ -37,8 +36,7 @@ from sengi.queries import (
     star_radius,
 )
 from sengi.queries.results import ResultPolicy
-from sengi.warp.device import configure_query_kernel
-from sengi.warp.launch import BoundQuery, bind_query, struct_arrays
+from sengi.warp.launch import ArrayQuery, bind_query, cache_query, struct_arrays
 
 from . import sah_cache
 from ._timing import bind_kernel, describe, dtypes, measure
@@ -252,31 +250,35 @@ def bound_query(case, spec, block_dim=None):
     return binder(spec, block_dim=block)
 
 
-@lru_cache
-def _composed_kernel(call, primitive, query, block):
+@cache_query
+def _composed_kernel(call, geometry, query, point_type, result_type):
     fn = call.device
-    geometry = call.silhouette.query.primitive if query == "star_radius" else primitive
-    point = primitive.point_type
-    inputs = [("points", wp.array(dtype=point)), ("caps", wp.array(dtype=float))]
-    outputs = [("values", wp.array(dtype=float)), ("statuses", wp.array(dtype=int))]
-    body = [
-        "value, status = wp.static(fn)(points[i], caps[i], tree, geometry)",
-        "values[i] = value",
-        "statuses[i] = status",
-    ]
-    bound = bind_query(
-        BoundQuery,
+    inputs = [("points", wp.array(dtype=point_type)), ("caps", wp.array(dtype=float))]
+    outputs = [("values", wp.array(dtype=result_type)), ("statuses", wp.array(dtype=int))]
+    if query == "nearest_selected":
+        body = [
+            "value, status = wp.static(fn)(load_array(points, i), load_array(caps, i), tree, geometry)",
+            "store_array(values, i, value)",
+            "store_array(statuses, i, status)",
+        ]
+    else:
+        body = [
+            "value, status = wp.static(fn)(points[i], caps[i], tree, geometry)",
+            "values[i] = value",
+            "statuses[i] = status",
+        ]
+    return bind_query(
+        ArrayQuery,
         f"benchmark_{query}",
         geometry,
         inputs,
         outputs,
         body,
         {"fn": fn},
-        block,
+        call.block_dim,
         device=fn,
+        native_requirements=(call.build_options,),
     )
-    configure_query_kernel(bound.kernel, call)
-    return bound
 
 
 def kernel_inputs(case, index, inputs, *, block_dim=None, boundary=None, sampling=None, robin=None):
@@ -307,10 +309,14 @@ def kernel_inputs(case, index, inputs, *, block_dim=None, boundary=None, samplin
             node_leaf_count=geometry.node_feature_count,
             prim_ids=geometry.feature_refs,
         )
-    elif query in ("star_radius", "radius_accumulate"):
-        call = _composed_kernel(call, index.spec.primitive, query, block)
-        if query == "star_radius":
-            geometry = boundary.silhouette
+    elif query == "star_radius":
+        feature = call.silhouette.query
+        call = _composed_kernel(call, feature.primitive, query, feature.ops.query_type, wp.float32)
+        geometry = boundary.silhouette
+    elif query == "radius_accumulate":
+        call = _composed_kernel(call, call.primitive, query, call.ops.query_type, wp.float32)
+    elif query == "nearest_selected":
+        call = _composed_kernel(call, call.primitive, query, call.ops.query_type, call.result_policy.result_type)
     elif query in ("classify_point", "classify_box"):
         metadata = (boundary.core,)
     elif query == "sample_boundary":

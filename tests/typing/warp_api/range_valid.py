@@ -9,6 +9,7 @@ from sengi.primitives.points import Points
 from sengi.primitives.data import PointsData3
 from sengi.queries.radius import RadiusAccumulator
 from sengi.warp.contracts import WarpRef, warp_func, warp_struct
+from sengi.warp.device import configure_query_kernel
 from sengi.queries.radius import bind as bind_radius
 from sengi.bvh.traversal.policy import make_traversal
 
@@ -68,3 +69,8 @@ def signatures(tree: DeviceTree, geometry: PointsData3, point: wp.vec3) -> None:
     assert_type(reduction.device(point, 1.0, tree, geometry), tuple[float, int])
     state = SumState()
     traversal.device(tree, Context(), state)
+
+
+def configure(kernel: wp.Kernel) -> None:
+    assert_type(reduction.build_options, wp.ModuleBuildOptions)
+    configure_query_kernel(kernel, reduction, traversal)

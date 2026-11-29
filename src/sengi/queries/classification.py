@@ -5,7 +5,7 @@ from typing import Generic, TypeVar
 
 import warp as wp
 
-from sengi.warp.launch import BoundQuery, bind_query, cache_query
+from sengi.warp.launch import ArrayQuery, bind_query, cache_query
 from sengi.jax.ffi import _flatten_vec_queries
 from sengi.warp.contracts import make_struct
 from sengi.warp.arrays import load_array
@@ -22,7 +22,7 @@ HostMetaT = TypeVar("HostMetaT")
 
 
 @dataclass(frozen=True)
-class ClassifyQuery(BoundQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, HostMetaT, MetaT]):
+class ClassifyQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, HostMetaT, MetaT]):
     policy: object
     metadata_host_type: type | None
 

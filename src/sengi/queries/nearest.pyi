@@ -4,7 +4,7 @@ from typing import Generic, TypeVar, overload
 import jax
 from jax.typing import ArrayLike
 import warp as wp
-from sengi.warp.launch import BoundQuery
+from sengi.warp.launch import ArrayQuery, BoundQuery
 from sengi.metrics.nearest import NearestOps, NearestPolicy, NearestPredicate
 from sengi.warp.contracts import PrimitiveSpec, WarpFunction
 from sengi.queries.results import ResultPolicy, IdPoint, IdPointResult
@@ -17,7 +17,7 @@ PointT = TypeVar("PointT")
 QueryT = TypeVar("QueryT")
 ResultT = TypeVar("ResultT")
 
-class NearestQuery(BoundQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, QueryT]):
+class NearestQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, QueryT]):
     device: WarpFunction[[QueryT, float, DeviceTree, DeviceDataT], tuple[PointT, float, int, int]]
     ops: NearestOps[QueryT, ItemT, PointT]
     def __call__(self, data: IndexData[HostDataT], queries: ArrayLike,

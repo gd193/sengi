@@ -3,7 +3,7 @@ from typing import Generic, TypeVar
 
 import warp as wp
 
-from sengi.warp.launch import BoundQuery, bind_query, cache_query
+from sengi.warp.launch import ArrayQuery, bind_query, cache_query
 from sengi.primitives.geometry import boxes_overlap
 from sengi.jax.ffi import _flatten_vec_queries
 from sengi.warp.contracts import make_struct
@@ -14,7 +14,7 @@ from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 HostDataT = TypeVar("HostDataT")
 
 
-class OverlapQuery(BoundQuery, Generic[HostDataT]):
+class OverlapQuery(ArrayQuery, Generic[HostDataT]):
     def __call__(self, data, lower, upper):
         tree, geometry = data
         lower, shape = _flatten_vec_queries(lower, self.primitive.dimension)

@@ -1,4 +1,4 @@
-"""Typed array entry points for factory-built Warp queries."""
+"""Binding and launch infrastructure for factory-built Warp queries."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -23,19 +23,13 @@ _names = count()
 
 @dataclass(frozen=True)
 class BoundQuery:
-    kernel: object
+    """A specialized device call and its native build requirements."""
+
     primitive: object
-    num_query_args: int
-    num_outputs: int
     block_dim: int
     device: Any = field(kw_only=True)
-    _check_batch: Callable[[int], None] | None = field(default=None, kw_only=True)
-    group_types: tuple = field(default=(), kw_only=True)
+    build_options: wp.ModuleBuildOptions = field(kw_only=True, repr=False)
     components: tuple[tuple[str, str], ...] = field(default=(), kw_only=True)
-
-    @property
-    def _device_kernel(self):
-        return self.kernel
 
     def describe(self) -> dict[str, object]:
         """Describe the selected host-side composition without compiling it."""
@@ -45,6 +39,17 @@ class BoundQuery:
             "block_dim": self.block_dim,
             "components": dict(self.components),
         }
+
+
+@dataclass(frozen=True)
+class ArrayQuery(BoundQuery):
+    """A bound query with a flat Warp kernel for the JAX array ABI."""
+
+    kernel: wp.Kernel
+    num_query_args: int
+    num_outputs: int
+    _check_batch: Callable[[int], None] | None = field(default=None, kw_only=True)
+    group_types: tuple = field(default=(), kw_only=True)
 
     def launch(self, tree, geometry, shape, *args, output_shapes=None, metadata=()):
         tree.validate_geometry(geometry, self.primitive)
@@ -58,7 +63,7 @@ class BoundQuery:
         return tuple(v.reshape(shape+v.shape[1:]) for v in values)
 
 
-def array_kernel(name, arguments, body, bindings, *, build=None, kernel_options=None):
+def array_kernel(name, arguments, body, bindings, *, build, kernel_options=None):
     """Materialize only the flat FFI signature; algorithms stay Warp functions."""
     declarations = ", ".join(f"{key}: T{i}" for i, (key, _) in enumerate(arguments))
     source = f"def {name}({declarations}):\n" + "\n".join("    " + line for line in body) + "\n"
@@ -67,7 +72,6 @@ def array_kernel(name, arguments, body, bindings, *, build=None, kernel_options=
     namespace = {"__name__": __name__, "wp": wp, "load_array": load_array, "store_array": store_array, **bindings}
     namespace.update({f"T{i}": value for i, (_, value) in enumerate(arguments)})
     exec(compile(source, filename, "exec"), namespace)
-    build = query_build_options() if build is None else build
     return wp.kernel(module="unique", enable_backward=False, module_options={"extra_build_options": build},
                      **(kernel_options or {}))(namespace[name])
 
@@ -96,8 +100,16 @@ def bind_query(query_type, name, primitive, inputs, outputs, body, bindings, blo
     build = query_build_options(primitive, *native_providers, requirements=native_requirements)
     kernel = array_kernel(name, arguments, ["i = wp.tid()", *body], bindings,
                           build=build, kernel_options=kernel_options)
-    return query_type(kernel, primitive, len(inputs), len(outputs), block_dim,
-                      device=device, group_types=tuple(schema for _, schema in groups), **options)
+    return query_type(primitive, block_dim, kernel, len(inputs), len(outputs),
+                      device=device, build_options=build,
+                      group_types=tuple(schema for _, schema in groups), **options)
+
+
+def bind_device_query(query_type, primitive, block_dim, *, device,
+                      native_providers=(), native_requirements=(), **options):
+    """Bind a device call and register its build requirements on the query."""
+    build = query_build_options(primitive, *native_providers, requirements=native_requirements)
+    return query_type(primitive, block_dim, device=device, build_options=build, **options)
 
 
 def cache_query(factory):
@@ -115,8 +127,7 @@ def cache_query(factory):
                 if _header_fingerprint(dependencies) == fingerprint:
                     return query
             query = factory(*args, **kwargs)
-            build = wp.get_module_options(query._device_kernel.module)["extra_build_options"]
-            dependencies = tuple(Path(path) for path in build.extra_build_dependencies)
+            dependencies = tuple(Path(path) for path in query.build_options.extra_build_dependencies)
             cache[key] = query, dependencies, _header_fingerprint(dependencies)
             return query
 

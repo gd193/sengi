@@ -8,7 +8,8 @@ import warp as wp
 
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY, _IndexSchema
 from sengi.bvh.index import IndexData, IndexSpec
-from sengi.warp.launch import cache_query
+from sengi.warp.launch import BoundQuery, cache_query
+from sengi.warp.native import NativeHeaders, resolve_native_headers
 
 
 H = TypeVar("H")
@@ -28,9 +29,12 @@ class _SilhouetteMetric:
     metric: object
     visibility: object
 
+    @property
+    def native(self) -> NativeHeaders | None:
+        return resolve_native_headers(self.metric)
+
     @lru_cache(maxsize=None)
     def bind(self, primitive):
-        from sengi.bvh.device_tree import DeviceTree
         ops = self.metric.bind(primitive)
         if self.visibility is not None and ops.viewpoint is None:
             raise TypeError("silhouette metrics must supply a viewpoint")
@@ -51,18 +55,8 @@ class _SilhouetteMetric:
 
 
 @dataclass(frozen=True)
-class SilhouetteQuery(Generic[H, D, ItemT, P, Q, CH, CD, FH, FD, FI]):
-    primitive: object
+class SilhouetteQuery(BoundQuery, Generic[H, D, ItemT, P, Q, CH, CD, FH, FD, FI]):
     query: object
-    device: object
-
-    @property
-    def _device_kernel(self):
-        return self.query.kernel
-
-    @property
-    def kernel(self):
-        return self.query.kernel
 
     def __call__(self, boundary, queries, max_distance=jnp.inf):
         tree, geometry = boundary.data
@@ -108,4 +102,5 @@ def _make_silhouette(primitive, metric, adapter, stack_capacity, block_dim):
                                  tree.packed_nodes)
         return wp.static(nearest)(point, cap, feature_tree, meta)
 
-    return SilhouetteQuery(primitive, query, device)
+    return SilhouetteQuery(primitive, block_dim, query, device=device,
+                           build_options=query.build_options, components=query.components)

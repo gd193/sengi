@@ -4,6 +4,7 @@ from typing import Generic, TypeVar, overload
 import jax
 from jax.typing import ArrayLike
 from sengi.warp.contracts import PrimitiveSpec, WarpFunction
+from sengi.warp.launch import BoundQuery
 from sengi.boundary.data import BoundaryAdapter, BoundaryData, BoundaryPrimitive
 from sengi.metrics.nearest import NearestPolicy
 from sengi.queries.nearest import NearestQuery
@@ -20,13 +21,9 @@ FD = TypeVar("FD")
 FI = TypeVar("FI")
 
 @dataclass(frozen=True)
-class SilhouetteQuery(Generic[H, D, ItemT, P, Q, CH, CD, FH, FD, FI]):
+class SilhouetteQuery(BoundQuery, Generic[H, D, ItemT, P, Q, CH, CD, FH, FD, FI]):
     device: WarpFunction[[Q, float, DeviceTree, FD], tuple[P, float, int, int]]
-    @property
-    def _device_kernel(self) -> object: ...
     query: NearestQuery[FH, FD, FI, P, Q]
-    @property
-    def kernel(self) -> object: ...
     def __call__(self, boundary: BoundaryData[H, CH, FH],
                  queries: ArrayLike, max_distance: ArrayLike = ...
                  ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]: ...

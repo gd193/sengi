@@ -1,13 +1,15 @@
 """Star radius from the nearest visible boundary feature."""
 from dataclasses import dataclass
-from functools import lru_cache
 from typing import Generic, TypeVar
 
 import jax.numpy as jnp
 import warp as wp
 
+from sengi.boundary.data import resolve_boundary_adapter
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
+from sengi.bvh.index import IndexSpec
 from sengi.queries.silhouette import bind as bind_silhouette
+from sengi.warp.launch import BoundQuery, cache_query
 
 
 H = TypeVar("H")
@@ -22,13 +24,8 @@ FI = TypeVar("FI")
 
 
 @dataclass(frozen=True)
-class StarRadiusQuery(Generic[H, D, ItemT, P, CH, CD, FH, FD, FI]):
+class StarRadiusQuery(BoundQuery, Generic[H, D, ItemT, P, CH, CD, FH, FD, FI]):
     silhouette: object
-    device: object
-
-    @property
-    def _device_kernel(self):
-        return self.silhouette.kernel
 
     def __call__(self, boundary, points, cap):
         _, distance, _, status = self.silhouette(boundary, points, cap)
@@ -39,12 +36,15 @@ class StarRadiusQuery(Generic[H, D, ItemT, P, CH, CD, FH, FD, FI]):
 
 
 def bind(spec, *, adapter=None, stack_capacity=STACK_CAPACITY, block_dim=64):
-    return _make_star_radius(bind_silhouette(spec, adapter=adapter,
-        stack_capacity=stack_capacity, block_dim=block_dim))
+    primitive = spec.primitive
+    adapter = resolve_boundary_adapter(primitive, adapter)
+    return _make_star_radius(primitive, adapter, stack_capacity, block_dim)
 
 
-@lru_cache(maxsize=None)
-def _make_star_radius(silhouette):
+@cache_query
+def _make_star_radius(primitive, adapter, stack_capacity, block_dim):
+    silhouette = bind_silhouette(IndexSpec(primitive), adapter=adapter,
+                                 stack_capacity=stack_capacity, block_dim=block_dim)
     closest = silhouette.device
     Point = silhouette.query.ops.query_type
     Meta = silhouette.query.primitive.data_type
@@ -56,4 +56,6 @@ def _make_star_radius(silhouette):
             return wp.nan, -1
         return wp.min(cap, distance), 1
 
-    return StarRadiusQuery(silhouette, device)
+    return StarRadiusQuery(primitive, block_dim, silhouette,
+                           device=device, build_options=silhouette.build_options,
+                           components=silhouette.components)

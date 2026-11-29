@@ -5,7 +5,7 @@ import jax
 from jax.typing import ArrayLike
 from sengi.boundary.data import BoundaryAdapter, BoundaryData, BoundaryPrimitive
 from sengi.queries.domain import ClassificationOps
-from sengi.warp.launch import BoundQuery
+from sengi.warp.launch import ArrayQuery
 from sengi.warp.contracts import PrimitiveSpec, WarpFunction
 from sengi.bvh.index import IndexSpec
 
@@ -16,7 +16,7 @@ P = TypeVar("P")
 M = TypeVar("M")
 HM = TypeVar("HM")
 
-class ClassifyQuery(BoundQuery, Generic[H, D, I, P, HM, M]):
+class ClassifyQuery(ArrayQuery, Generic[H, D, I, P, HM, M]):
     device: WarpFunction[[P, DeviceTree, D, M], tuple[float, int]]
     policy: ClassificationOps[P, D, M]
     def __call__(self, boundary: BoundaryData[H, HM, Any], points: ArrayLike) -> tuple[jax.Array, jax.Array]: ...

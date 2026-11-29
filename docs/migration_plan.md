@@ -113,23 +113,25 @@ It keeps per-run samples, the median, and MAD.
 AGENTS.md and `tests/test_architecture.py`, with violation and cycle
 baselines.
 
-### 1. Native headers for device-only queries
+### 1. Native headers for device-only queries (implemented)
 
-In accumulate mode, `queries/radius.py:197` exposes the traversal's
-placeholder kernel. `make_traversal` builds that kernel with no native
-providers, inside an `lru_cache` factory. As a result, `configure_query_kernel`
-drops the headers of the primitive, ops, metric, predicate, and accumulator,
-and `cache_query` misses header edits.
-
-- Add one shared helper that builds device-only queries with every native
-  provider, and use it for `RadiusReduction`.
-- Delete the traversal placeholder kernel (`traversal_dependency`) and the
-  `_device_kernel` field of the traversal record and its stub. First check
-  that no caller passes a traversal directly to `configure_query_kernel`.
-- Test with a caller-owned kernel using triangles, with a predicate and an
-  accumulator that each require their own header. Build through
-  `configure_query_kernel`, run it, and check the accumulated value. Edit a
-  header and check that the query rebinds.
+- Every bound query stores its native `build_options`, computed at bind time
+  from the primitive and every native provider. `cache_query` fingerprints
+  the headers listed there.
+- `ArrayQuery` adds the launchable kernel for queries with a JAX entry point.
+  Device-only queries (`RadiusReduction`, `SelectedNearestQuery`,
+  `SelectedKnnQuery`) are bound through `bind_device_query`, which compiles
+  no kernel.
+- `configure_query_kernel` merges the `build_options` of every bound query
+  and traversal passed to it. `TraversalPolicy` supplies its traversal
+  headers and stack options without a kernel.
+- `_device_kernel` and the traversal placeholder kernel are deleted.
+- `SilhouetteQuery` and `StarRadiusQuery` are bound queries that share the
+  build options of the query they wrap. The silhouette metric wrapper and
+  `robin_radius` carry the native headers of their metric and policy.
+- Tests cover provider completeness, binding without kernel creation,
+  standalone traversal kernels on CPU and CUDA, and rebinding plus
+  reconfiguring a caller-owned kernel after a transitive header edit.
 
 ### Baseline measurement (after phase 1, before any other device change)
 
@@ -168,7 +170,7 @@ Run the baseline defined above with 3 independent runs.
 
 - `warp ↔ bvh`:
   - `warp/launch.py` stops importing `DeviceTree`. `bind_query` and
-    `BoundQuery.launch` receive the tree schema from their callers.
+    `ArrayQuery.launch` receive the tree schema from their callers.
   - Traversal owns the stack interface (`STACK_CAPACITY` lives in
     `bvh/device_tree.py`) and its headers, and supplies its native
     requirements to query binding.
@@ -398,9 +400,6 @@ Implementation:
 - Extend the checker's name-dispatch rule to `__name__`.
 - `overlap.bind` normalizes defaults and calls a cached factory, instead of
   caching `bind` directly.
-- `StarRadiusQuery` and `SilhouetteQuery` become `BoundQuery`s.
-- `robin_radius` passes the metric's and policy's native headers, and the
-  silhouette metric wrapper forwards the wrapped metric's headers.
 
 ### 9. Private cross-package access
 

@@ -294,10 +294,14 @@ def test_equivalent_static_policies_reuse_kernel(case):
     if mode == "closest_point":
         explicit = bind_nearest(bvh.IndexSpec(primitive), DelegatingMetric())
     elif mode == "closest_silhouette":
+        default = default.query
         explicit = bind_silhouette(bvh.IndexSpec(primitive), DelegatingMetric())
+        explicit = explicit.query
     elif mode == "star_radius":
-        default = default.silhouette
-        explicit = bind_star_radius(bvh.IndexSpec(primitive), adapter=resolve_boundary_adapter(primitive)).silhouette
+        explicit = bind_star_radius(bvh.IndexSpec(primitive), adapter=resolve_boundary_adapter(primitive))
+        assert default is explicit
+        assert default.build_options is default.silhouette.query.build_options
+        return
     elif mode == "classify_point":
         explicit = bind_classification(bvh.IndexSpec(primitive), resolve_boundary_adapter(primitive).classification(primitive))
     elif mode == "sample_boundary":

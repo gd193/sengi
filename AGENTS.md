@@ -183,9 +183,11 @@ module first.
    receive mode or policy flags as launch arguments. Data-dependent numeric
    guards inside device code, such as the division-based fallback for tiny
    ray directions, remain valid. Apply `cache_query` at each specialization
-   entry point that returns a query exposing `_device_kernel`. Build its
-   Warp kernel inside that cache boundary, and carry every transitive native
-   dependency into the kernel's build options, so header edits invalidate it.
+   entry point that returns a bound query. Every bound query stores its
+   native `build_options`, computed once at bind time with every transitive
+   native dependency. `cache_query` fingerprints the headers listed there, so
+   header edits invalidate the query. Only array queries own a launchable
+   Warp kernel, built inside that cache boundary from the same options.
    Never compile a Warp kernel inside an `lru_cache` factory. Use
    `lru_cache` only for lower-level device-function and ops factories whose
    native headers still reach a `cache_query` binder through
@@ -272,13 +274,13 @@ module first.
 9. **Carry native dependencies to every entry point.** Pass every object that
    declares native headers through `native_providers` in `bind_query`. This
    covers the primitive, ops, metric, predicate, and result, region, or
-   accumulator policies. A query that exposes `.device` must expose the same
-   build options on its `_device_kernel`, so `configure_query_kernel`
-   configures caller-owned kernels completely. Device-only queries are built
-   through the shared helper that carries every native provider. Never
-   expose a traversal's placeholder kernel. Query execution stays in Warp
-   device functions. Host code validates inputs, prepares metadata, and
-   dispatches.
+   accumulator policies. Every bound query and traversal exposes its native
+   requirements as `build_options`, so `configure_query_kernel` configures
+   caller-owned kernels completely. Device-only queries are built
+   through `bind_device_query` in `warp/launch.py`, which carries every
+   native provider. Never compile a placeholder kernel only to carry build
+   options. Query execution stays in Warp device functions. Host code
+   validates inputs, prepares metadata, and dispatches.
 
 # Writing code
 
@@ -313,7 +315,7 @@ are `bind_query`, `cache_query`, `array_kernel`, `make_struct`, `make_walk`,
 `make_traversal`, `load_array`, `store_array`, `candidate_functions`,
 `result_writer`, `resolve_result`, `resolve_metric`, `bind_nearest`,
 `nearest_functions`, the capability resolver (today
-`resolve_boundary_adapter`), the device-only query helper, the `geometry/`
+`resolve_boundary_adapter`), `bind_device_query`, the `geometry/`
 helpers, and the headers in each `native/` directory.
 
 - If the logic you need already exists, call it. If it is close but not
@@ -484,7 +486,7 @@ have used. Check:
    bind time? Does every input that affects generated code reach the
    normalized cache key? Are enabling conditions declared, not gated on launch
    parameters or identities? Does every native-bearing object reach
-   `native_providers` and the query's `_device_kernel`?
+   `native_providers` and the query's `build_options`?
 6. **Numerical admissibility.** Do pruning bounds stay admissible under
    float32 rounding, and do the tests cover ties and closed caps?
 7. **Query contract.** Do statuses, intervals, ID domains, tie semantics,

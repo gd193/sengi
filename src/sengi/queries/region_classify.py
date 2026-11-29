@@ -6,7 +6,7 @@ from typing import Generic, TypeVar
 import warp as wp
 
 from sengi.jax.ffi import _flatten_vec_queries
-from sengi.warp.launch import BoundQuery, bind_query, cache_query
+from sengi.warp.launch import ArrayQuery, bind_query, cache_query
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.queries.classification import bind as bind_classification
 from sengi.bvh.index import IndexSpec
@@ -22,7 +22,7 @@ MetaT = TypeVar("MetaT")
 
 
 @dataclass(frozen=True)
-class RegionClassifyQuery(BoundQuery, Generic[HostDataT, DeviceDataT, PointT, HostMetaT, MetaT]):
+class RegionClassifyQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, PointT, HostMetaT, MetaT]):
     metadata_host_type: type | None
 
     def __call__(self, boundary, lower, upper):

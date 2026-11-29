@@ -8,7 +8,7 @@ import warp as wp
 
 from sengi.warp.native import package_headers
 from sengi.queries.domain import Ray, RayOps, prepare_ray
-from sengi.warp.launch import BoundQuery, bind_query, cache_query
+from sengi.warp.launch import ArrayQuery, bind_query, cache_query
 from sengi.jax.ffi import _ray_args
 from sengi.warp.contracts import make_struct
 from sengi.warp.arrays import load_array, store_array
@@ -24,7 +24,7 @@ ModeT = TypeVar("ModeT", bound=str)
 
 
 @dataclass(frozen=True)
-class RayQuery(BoundQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, ModeT]):
+class RayQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, ModeT]):
     mode: str
     exclusion: bool
 

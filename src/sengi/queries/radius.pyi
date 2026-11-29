@@ -6,7 +6,7 @@ import warp as wp
 from sengi.bvh.device_tree import DeviceTree
 from sengi.warp.native import NativeHeaders
 from sengi.warp.contracts import PrimitiveSpec, WarpFunction, WarpRef, WarpType
-from sengi.warp.launch import BoundQuery
+from sengi.warp.launch import ArrayQuery, BoundQuery
 from sengi.metrics.nearest import NearestOps, NearestPolicy, NearestPredicate
 from sengi.bvh.index import IndexData, IndexSpec
 
@@ -26,7 +26,7 @@ class RadiusAccumulator(Generic[QueryT, ItemT, PointT, StateT, ResultT]):
     finish: WarpFunction[[StateT], ResultT]
     native: NativeHeaders | None = None
 
-class RadiusQuery(BoundQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, QueryT]):
+class RadiusQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, QueryT]):
     device: WarpFunction[[QueryT, float, DeviceTree, DeviceDataT], tuple[int, int]]
     ops: NearestOps[QueryT, ItemT, PointT]
     mode: str

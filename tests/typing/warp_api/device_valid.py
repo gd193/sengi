@@ -3,6 +3,7 @@ from sengi import bvh
 from typing import assert_type
 import warp as wp
 from sengi.warp.contracts import DeviceArray, DeviceArray2D
+from sengi.warp.device import configure_query_kernel
 from sengi.bvh.device_tree import DeviceTree
 from sengi.metrics.nearest import Euclidean
 from sengi.primitives.points import Points
@@ -25,6 +26,7 @@ def point_queries(tree: DeviceTree, geometry: PointsData3, point: wp.vec3,
                   values: DeviceArray2D[float], ids: DeviceArray2D[int],
                   points: DeviceArray2D[wp.vec3]) -> None:
     nearest = bind_nearest(bvh.IndexSpec(Points()), Euclidean())
+    assert_type(nearest.kernel, wp.Kernel)
     assert_type(nearest.device(point, 10., tree, geometry), tuple[wp.vec3, float, int, int])
     knn = bind_knn(bvh.IndexSpec(Points()), 4, Euclidean())
     assert_type(knn.device(point, 10., tree, geometry, values, ids, 0), tuple[int, int])
@@ -46,3 +48,12 @@ def boundaries(tree: DeviceTree, geometry: TrianglesData3, point: wp.vec3,
     assert_type(bind_star_radius(bvh.IndexSpec(Triangles())).device(point, 10., tree, feature), tuple[float, int])
     assert_type(bind_robin_radius(bvh.IndexSpec(Triangles())).device(point, 10., tree, geometry, core, feature, coefficients), tuple[float, int])
     assert_type(bind_boundary_sample(bvh.IndexSpec(Triangles())).device(point, 10., point, tree, geometry, sampling), tuple[wp.vec3, wp.vec3, float, int, int])
+
+
+def configure(kernel: wp.Kernel) -> None:
+    spec = bvh.IndexSpec(Triangles())
+    silhouette = bind_silhouette(spec)
+    star = bind_star_radius(spec)
+    assert_type(silhouette.build_options, wp.ModuleBuildOptions)
+    assert_type(star.build_options, wp.ModuleBuildOptions)
+    configure_query_kernel(kernel, silhouette, star)

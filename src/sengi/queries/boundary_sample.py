@@ -11,7 +11,7 @@ from sengi.boundary.data import _adapter_policy, _check_functions
 from sengi.boundary.sampling import SamplingMeta
 from sengi.bvh.device_tree import DeviceTree
 from sengi.queries.nearest import prepare_nearest
-from sengi.warp.launch import BoundQuery, bind_query, cache_query
+from sengi.warp.launch import ArrayQuery, bind_query, cache_query
 
 H = TypeVar("H")
 D = TypeVar("D")
@@ -56,7 +56,7 @@ def _ball_region(primitive):
 
 
 @dataclass(frozen=True)
-class BoundarySampleQuery(BoundQuery, Generic[H, D, ItemT, P, Q]):
+class BoundarySampleQuery(ArrayQuery, Generic[H, D, ItemT, P, Q]):
     region: object
 
     def __call__(self, metadata, queries, radii, randoms):

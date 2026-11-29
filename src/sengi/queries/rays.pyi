@@ -5,7 +5,7 @@ import jax
 from jax.typing import ArrayLike
 import warp as wp
 from sengi.queries.domain import Ray, RayOps
-from sengi.warp.launch import BoundQuery
+from sengi.warp.launch import ArrayQuery
 from sengi.warp.contracts import PrimitiveSpec, WarpFunction, DeviceArray, DeviceArray2D
 from sengi.bvh.index import IndexData, IndexSpec
 
@@ -25,7 +25,7 @@ class _RayDevice:
     @overload
     def __get__(self, obj: RayQuery[H, D, I, P, Literal["any"]] | RayQuery[H, D, I, P, Literal["count"]], objtype: type[object] | None = ...) -> WarpFunction[[P, P, float, float, int, DeviceTree, D, DeviceArray[int], DeviceArray[int], int], None]: ...
 
-class RayQuery(BoundQuery, Generic[H, D, I, P, Mode]):
+class RayQuery(ArrayQuery, Generic[H, D, I, P, Mode]):
     mode: Mode
     exclusion: bool
     device: _RayDevice

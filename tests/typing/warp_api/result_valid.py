@@ -3,6 +3,7 @@ from sengi import bvh
 from typing import assert_type
 import warp as wp
 from sengi.warp.contracts import DeviceArray2D, warp_func, warp_struct
+from sengi.warp.device import configure_query_kernel
 from sengi.bvh.device_tree import DeviceTree
 from sengi.metrics.nearest import Euclidean
 from sengi.queries.results import IdPoint, IdPointResult, ResultPolicy
@@ -36,6 +37,12 @@ nearest = bind_nearest(bvh.IndexSpec(ExternalPoints()), evaluate=external_evalua
                        lower_bound=external_bound, result_policy=policy)
 knn = bind_knn(bvh.IndexSpec(ExternalPoints()), 4, evaluate=external_evaluate,
               lower_bound=external_bound, result_policy=policy)
+
+
+def configure(kernel: wp.Kernel) -> None:
+    assert_type(nearest.build_options, wp.ModuleBuildOptions)
+    assert_type(knn.build_options, wp.ModuleBuildOptions)
+    configure_query_kernel(kernel, nearest, knn)
 
 
 def signatures(tree: DeviceTree, data: ExternalData, points: PointsData3, query: wp.vec3,

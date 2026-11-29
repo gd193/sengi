@@ -4,7 +4,7 @@ from typing import Generic, TypeVar
 import jax
 from jax.typing import ArrayLike
 
-from sengi.warp.launch import BoundQuery
+from sengi.warp.launch import ArrayQuery
 from sengi.warp.contracts import PrimitiveSpec, WarpFunction
 from sengi.bvh.index import IndexData, IndexSpec
 
@@ -14,7 +14,7 @@ ItemT = TypeVar("ItemT")
 PointT = TypeVar("PointT")
 
 
-class OverlapQuery(BoundQuery, Generic[HostDataT]):
+class OverlapQuery(ArrayQuery, Generic[HostDataT]):
     device: WarpFunction[..., tuple[int, int]]
     def __call__(self, data: IndexData[HostDataT], lower: ArrayLike,
                  upper: ArrayLike) -> tuple[jax.Array, jax.Array]: ...

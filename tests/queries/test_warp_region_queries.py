@@ -233,7 +233,7 @@ def _custom_point(data: PointsData3, slot: int, lo: wp.vec3, hi: wp.vec3) -> boo
             lo[2] <= point[2] <= hi[2] and point[1] == 0.0)
 
 
-def test_custom_callback_fused_into_one_device_kernel():
+def test_custom_callback_fused_into_one_warp_kernel():
     primitive = Points()
     tree, geometry = bvh.build(primitive, primitive.data(np.array([[0, 0, 0], [0, 1, 0]], np.float32))).data
     query = bind_region(bvh.IndexSpec(primitive), RegionIntersectionPolicy(_custom_point), mode="count")

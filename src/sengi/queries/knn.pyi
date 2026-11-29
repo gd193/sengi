@@ -4,7 +4,7 @@ from typing import Generic, Literal, TypeVar, overload
 import jax
 from jax.typing import ArrayLike
 import warp as wp
-from sengi.warp.launch import BoundQuery
+from sengi.warp.launch import ArrayQuery, BoundQuery
 from sengi.metrics.nearest import NearestOps, NearestPolicy, NearestPredicate
 from sengi.warp.contracts import PrimitiveSpec, WarpFunction, DeviceArray2D
 from sengi.queries.results import ResultPolicy, IdPoint, IdPointResult
@@ -17,7 +17,7 @@ PointT = TypeVar("PointT")
 QueryT = TypeVar("QueryT")
 ResultT = TypeVar("ResultT")
 
-class KnnQuery(BoundQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, QueryT]):
+class KnnQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, QueryT]):
     device: WarpFunction[[QueryT, float, DeviceTree, DeviceDataT, DeviceArray2D[float], DeviceArray2D[int] | DeviceArray2D[PointT], int], tuple[int, int]]
     k: int
     return_points: bool

@@ -7,7 +7,7 @@ from typing import Generic, TypeVar
 import jax.numpy as jnp
 import warp as wp
 
-from sengi.warp.launch import BoundQuery, bind_query, cache_query
+from sengi.warp.launch import ArrayQuery, BoundQuery, bind_device_query, bind_query, cache_query
 from sengi.queries.nearest import prepare_nearest
 from sengi.metrics.specialization import (
     bind_nearest, nearest_functions, resolve_metric,
@@ -29,7 +29,7 @@ QueryT = TypeVar("QueryT")
 ResultT = TypeVar("ResultT")
 
 @dataclass(frozen=True)
-class KnnQuery(BoundQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, QueryT]):
+class KnnQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, QueryT]):
     ops: object
     k: int
     return_points: bool
@@ -47,7 +47,6 @@ class SelectedKnnQuery(BoundQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT
     ops: object
     result_policy: object
     k: int
-    return_points: bool
 
 
 def validate_batch_size(rows: int, k: int) -> None:
@@ -102,7 +101,8 @@ def _make_knn(primitive, k, metric, *, predicate=None,
               result_policy=None):
     if not 1 <= stack_capacity <= STACK_CAPACITY or not 1 <= block_dim <= 1024:
         raise ValueError("invalid stack capacity or block dimension")
-    candidates = candidate_functions(k, return_points or result_policy is not None)
+    track_slots = return_points or result_policy is not None
+    candidates = candidate_functions(k, track_slots)
     Candidates = candidates.storage
     add, limit, sort, get_count = candidates.add, candidates.limit, candidates.sort, candidates.count
     ops = bind_nearest(primitive, metric)
@@ -169,25 +169,31 @@ def _make_knn(primitive, k, metric, *, predicate=None,
             wp.static(sort)(state.candidates)
         if state.failed:
             count = 0
-        if wp.static(return_points or result_policy is not None):
+        if wp.static(track_slots):
             return wp.static(emit)(query, geometry, state, count, out_score, out_id, row)
         else:
             return wp.static(emit)(state, count, out_score, out_id, row)
+
+    components = (("node_access", "packed" if packed_nodes else "indexed"),
+                  ("scheduling", "grouped" if group_leaves else "flat"),
+                  ("deferred", "cached_bound" if cache_bounds else "recomputed_bound"),
+                  ("selection", "unrolled" if k <= REGISTER_LIMIT else "heap"),
+                  ("output", "custom_struct" if result_policy is not None else "coordinates" if return_points else "ids"))
+    native_requirements = (candidate_build_options(candidates, k, track_slots),)
+    if result_policy is not None:
+        return bind_device_query(SelectedKnnQuery, primitive, block_dim,
+                                 device=knn, ops=ops, k=k, result_policy=result_policy,
+                                 components=components,
+                                 native_providers=(ops, metric, predicate, result_policy),
+                                 native_requirements=native_requirements)
 
     inputs = [("queries", wp.array(dtype=Query)), ("caps", wp.array(dtype=wp.float32))]
     outputs = [("out_score", wp.array2d(dtype=wp.float32)), ("out_id", wp.array2d(dtype=Output)),
                ("out_count", wp.array(dtype=wp.int32)), ("out_status", wp.array(dtype=wp.int32))]
     body = ["count, status = wp.static(knn)(load_array(queries, i), load_array(caps, i), tree, geometry, out_score, out_id, i)",
             "store_array(out_count, i, count)", "store_array(out_status, i, status)"]
-    components = (("node_access", "packed" if packed_nodes else "indexed"),
-                  ("scheduling", "grouped" if group_leaves else "flat"),
-                  ("deferred", "cached_bound" if cache_bounds else "recomputed_bound"),
-                  ("selection", "unrolled" if k <= REGISTER_LIMIT else "heap"),
-                  ("output", "custom_struct" if result_policy is not None else "coordinates" if return_points else "ids"))
-    QueryClass = SelectedKnnQuery if result_policy is not None else KnnQuery
-    options = {"result_policy": result_policy} if result_policy is not None else {}
-    return bind_query(QueryClass, "knn_kernel", primitive, inputs, outputs, body, {"knn": knn},
-                       block_dim, device=knn, _check_batch=partial(validate_batch_size, k=k), ops=ops, k=k, return_points=return_points, components=components,
-                      native_providers=(ops, metric, predicate, result_policy),
-                      native_requirements=(candidate_build_options(candidates, k, return_points or result_policy is not None),),
-                      **options)
+    return bind_query(KnnQuery, "knn_kernel", primitive, inputs, outputs, body, {"knn": knn},
+                      block_dim, device=knn, _check_batch=partial(validate_batch_size, k=k),
+                      ops=ops, k=k, return_points=return_points, components=components,
+                      native_providers=(ops, metric, predicate),
+                      native_requirements=native_requirements)

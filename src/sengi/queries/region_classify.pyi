@@ -6,7 +6,7 @@ import jax
 from jax.typing import ArrayLike
 
 from sengi.warp.contracts import PrimitiveSpec, WarpFunction
-from sengi.warp.launch import BoundQuery
+from sengi.warp.launch import ArrayQuery
 from sengi.queries.domain import ClassificationOps
 from sengi.bvh.device_tree import DeviceTree
 from sengi.boundary.data import BoundaryAdapter, BoundaryData, BoundaryPrimitive
@@ -23,7 +23,7 @@ HostMetaT = TypeVar("HostMetaT")
 
 
 @dataclass(frozen=True)
-class RegionClassifyQuery(BoundQuery, Generic[HostDataT, DeviceDataT, PointT, HostMetaT, MetaT]):
+class RegionClassifyQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, PointT, HostMetaT, MetaT]):
     device: WarpFunction[[PointT, PointT, DeviceTree, DeviceDataT, MetaT], tuple[int, int]]
     def __call__(self, boundary: BoundaryData[HostDataT, HostMetaT, Any],
                  lower: ArrayLike, upper: ArrayLike) -> tuple[jax.Array, jax.Array]: ...
