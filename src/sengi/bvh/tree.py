@@ -17,10 +17,13 @@ Warp query construction stores packed tree and geometry in `IndexData`.
 """
 from __future__ import annotations
 
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import jax.numpy as jnp
 import numpy as np
+
+if TYPE_CHECKING:
+    from sengi.bvh.device_tree import TreeData
 
 
 # Depth counts edges from the root. Binary traversal can defer one sibling per edge.
@@ -59,18 +62,22 @@ def _int32_array(name, value):
     return raw.astype(np.int32, copy=False)
 
 
-def _validate_tree(tree, n_refs):
+def _validate_tree(tree: BVHPayload | TreeData, n_refs: int):
     """Return index arrays and postorder; root must be 0."""
     arrays = {
-        name: _int32_array(name, getattr(tree, name))
-        for name in ("node_left", "node_right", "node_leaf_offset", "node_leaf_count")
+        "node_left": _int32_array("node_left", tree.node_left),
+        "node_right": _int32_array("node_right", tree.node_right),
+        "node_leaf_offset": _int32_array("node_leaf_offset", tree.node_leaf_offset),
+        "node_leaf_count": _int32_array("node_leaf_count", tree.node_leaf_count),
     }
     n_nodes = arrays["node_left"].shape[0] if arrays["node_left"].ndim == 1 else -1
     if n_nodes < 1 or any(value.shape != (n_nodes,) for value in arrays.values()):
         raise ValueError("tree index and leaf arrays must have matching shape (N,)")
-    root_array = _int32_array("root", getattr(tree, "root", 0))
-    if root_array.size != 1 or int(root_array.reshape(())) != 0:
-        raise ValueError("Warp BVH tree root must be node 0")
+    # Packed TreeData encodes root zero implicitly.
+    if isinstance(tree, BVHPayload):
+        root = _int32_array("root", tree.root)
+        if root.size != 1 or int(root.reshape(())) != 0:
+            raise ValueError("Warp BVH tree root must be node 0")
     if n_nodes >= _PACKED_PAYLOAD_LIMIT:
         raise ValueError("Warp BVH node indices exceed the 31-bit packed payload")
 

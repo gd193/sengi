@@ -212,7 +212,7 @@ def _make_knn(primitive, k, metric, *, predicate=None,
                                  device=knn, abi=TRAVERSAL_ABI,
                                  ops=ops, k=k, result_policy=result_policy,
                                  components=components,
-                                 native_providers=(*metric_native_providers(ops), metric, predicate, result_policy),
+                                 native_providers=(*metric_native_providers(ops, metric, predicate), result_policy),
                                  native_requirements=native_requirements)
 
     inputs = [("queries", wp.array(dtype=Query)), ("caps", wp.array(dtype=wp.float32))]
@@ -223,5 +223,5 @@ def _make_knn(primitive, k, metric, *, predicate=None,
     return bind_query(KnnQuery, "knn_kernel", primitive, inputs, outputs, body, {"knn": knn},
                       block_dim, abi=TRAVERSAL_ABI, device=knn, _check_batch=partial(validate_batch_size, k=k),
                       ops=ops, k=k, return_points=return_points, components=components,
-                      native_providers=(*metric_native_providers(ops), metric, predicate),
+                      native_providers=metric_native_providers(ops, metric, predicate),
                       native_requirements=native_requirements)

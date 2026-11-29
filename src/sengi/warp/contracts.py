@@ -11,6 +11,8 @@ import jax
 import numpy as np
 import warp as wp
 
+from sengi.warp.native import NativeHeaderProvider
+
 P = ParamSpec("P")
 R = TypeVar("R", covariant=True)
 HostDataT = TypeVar("HostDataT")
@@ -26,8 +28,6 @@ ReferenceT = TypeVar("ReferenceT")
 # Preserve the value's fields/signature for static checking while passing the
 # actual reference descriptor to Warp's compiler at runtime.
 if TYPE_CHECKING:
-    from sengi.warp.native import NativeHeaders
-
     WarpRef: TypeAlias = ReferenceT
 else:
     WarpRef = wp.ref
@@ -180,7 +180,7 @@ class PreparedRayBox(Generic[SlabsT]):
         return binder.prepared(self)
 
 
-class SpaceSpec(Protocol[PointT]):
+class SpaceSpec(NativeHeaderProvider, Protocol[PointT]):
     """Coordinate representation and geometry of a statically bound space."""
 
     @property
@@ -215,14 +215,11 @@ class SpaceSpec(Protocol[PointT]):
     def box_distance_sq(self) -> WarpFunction[[PointT, wp.vec3, wp.vec3], float]: ...
     @property
     def positive_x_ray_overlaps_box(self) -> WarpFunction[[PointT, wp.vec3, wp.vec3], bool]: ...
-    @property
-    def native(self) -> "NativeHeaders | None": ...
-
     def embed_points_np(self, points: np.ndarray) -> np.ndarray: ...
     def sah_measure_for(self, lower: np.ndarray, upper: np.ndarray) -> tuple[float, BoxMeasure]: ...
 
 
-class DevicePrimitiveSpec(Protocol[DeviceDataT, ItemT, PointT]):
+class DevicePrimitiveSpec(NativeHeaderProvider, Protocol[DeviceDataT, ItemT, PointT]):
     """Shared contract for built-in and external primitives; no registration."""
 
     @property

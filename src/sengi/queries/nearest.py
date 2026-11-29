@@ -170,7 +170,7 @@ def _make_nearest(primitive, metric, *, predicate=None,
                                  device=selected, abi=TRAVERSAL_ABI,
                                  ops=ops, result_policy=result_policy,
                                  components=(*components, ("output", "custom_struct")),
-                                 native_providers=(*metric_native_providers(ops), metric, predicate, result_policy))
+                                 native_providers=(*metric_native_providers(ops, metric, predicate), result_policy))
 
     @wp.func
     def nearest(query: Query, cap: float, tree: DeviceTree, geometry: Geometry):
@@ -204,4 +204,4 @@ def _make_nearest(primitive, metric, *, predicate=None,
     return bind_query(NearestQuery, "nearest_kernel", primitive, inputs, outputs, body, {"nearest": nearest},
                        block_dim, abi=TRAVERSAL_ABI,
                        device=nearest, ops=ops, components=(*components, ("output", "coordinates")),
-                       native_providers=(*metric_native_providers(ops), metric, predicate))
+                       native_providers=metric_native_providers(ops, metric, predicate))

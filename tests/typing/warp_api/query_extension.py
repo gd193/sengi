@@ -166,6 +166,7 @@ def feature_closest(query: wp.vec3, item: ExternalItem) -> wp.vec3:
 
 @dataclass(frozen=True)
 class ExternalFeatures:
+    native: None = None
     space: Space3 = Space3()
     data_type: WarpType[FeatureData] = FeatureData
     load: WarpFunction[[FeatureData, int], ExternalItem] = feature_load
@@ -222,6 +223,8 @@ HostT = TypeVar("HostT")
 @dataclass(frozen=True)
 class ExternalRobinMetric:
     """An external metric opts into Robin queries through the same capability."""
+
+    native: None = None
 
     def bind_robin(self, primitive: PrimitiveSpec[HostT, ExternalData, ExternalItem, wp.vec3]
                    ) -> RobinOps[wp.vec3, ExternalData, ExternalItem, BoundaryCore, SilhouetteMeta]:

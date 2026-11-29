@@ -220,6 +220,8 @@ def test_custom_result_failure_clears_written_slots():
 
     @dataclass(frozen=True)
     class Conversion:
+        native: None = None
+
         def bind(self, primitive):
             return replace(Euclidean().bind(primitive), to_distance=invalid_conversion)
 

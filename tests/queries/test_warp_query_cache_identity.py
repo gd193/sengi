@@ -67,6 +67,8 @@ def test_boundary_resolved_defaults_and_host_markers():
                                       core_host_type=object, feature_host_type=tuple)
     assert robin is not bind_robin_radius(bvh.IndexSpec(primitive), block_dim=128)
     class BoundPolicy:
+        native: None = None
+
         def bind(self, primitive, metric):
             return robin.ops
 

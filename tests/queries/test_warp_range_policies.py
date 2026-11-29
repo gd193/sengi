@@ -20,6 +20,7 @@ from sengi.bvh.device_tree import DeviceTree
 from sengi.metrics.nearest import Euclidean, NearestCallbacks
 from sengi.queries.radius import RadiusAccumulator
 from sengi.queries.radius import bind as bind_radius
+from sengi.queries.results import ResultPolicy
 from sengi.bvh.traversal.policy import make_traversal, make_traversal_state
 from tests.support._warp_device import device_payload, run_kernel
 
@@ -126,6 +127,28 @@ def walk_visit(ctx: WalkContext, tree: DeviceTree, node: int, begin: int,
         return
 
 
+def test_radius_and_result_policies_validate_warp_inputs():
+    class StructLookalike:
+        vars = AccumState.vars
+        ctype = AccumState.ctype
+
+    spec = bvh.IndexSpec(Points())
+    with pytest.raises(TypeError, match="evaluate and lower_bound must be decorated Warp functions"):
+        bind_radius(spec, evaluate=lambda q, item: (q, 0.0), lower_bound=bound)
+    with pytest.raises(TypeError, match="predicate must be a decorated Warp function or implement"):
+        bind_radius(spec, predicate=lambda q, item: True)
+    with pytest.raises(TypeError, match="accumulator must be a RadiusAccumulator"):
+        bind_radius(spec, mode="accumulate", accumulator=accept)
+    with pytest.raises(TypeError, match="accumulator state_type must be a decorated Warp struct"):
+        RadiusAccumulator(StructLookalike, accum_init, accum_update, accum_finish)
+    with pytest.raises(TypeError, match="'matched' boolean field"):
+        RadiusAccumulator(WalkState, accum_init, accum_update, accum_finish)
+    with pytest.raises(TypeError, match="traversal state must be a decorated Warp struct"):
+        make_traversal(WalkContext, StructLookalike, walk_bound, walk_visit)
+    with pytest.raises(TypeError, match="result_type must be a decorated Warp struct"):
+        ResultPolicy(StructLookalike, accum_finish)
+
+
 def test_direct_device_accumulation_and_public_walk():
     primitive = Points()
     tree, data = bvh.build(primitive, primitive.data([[0., 1., 0.], [0., -1., 0.],
@@ -190,6 +213,7 @@ def external_closest(query: wp.vec3, item: wp.vec3):
 
 @dataclass(frozen=True)
 class ExternalPoints:
+    native: None = None
     space: Space3 = Space3()
     data_type: object = ExternalData
     load: object = external_load

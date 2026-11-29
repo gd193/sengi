@@ -2,16 +2,15 @@
 from __future__ import annotations
 
 from sengi import bvh
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from sengi.bvh.tree import _validate_tree
+from sengi.bvh.tree import BVHPayload, _validate_tree
 
 
 def _tree():
-    return SimpleNamespace(
+    return BVHPayload(
         root=np.array(0, dtype=np.int32), prim_ids=np.array([0, 1], dtype=np.int32),
         node_lower=np.array([[0, 0, 0], [0, 0, 0], [1, 0, 0]], dtype=np.float32),
         node_upper=np.array([[2, 1, 0], [1, 1, 0], [2, 1, 0]], dtype=np.float32),

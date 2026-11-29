@@ -55,6 +55,8 @@ def invalid_second_distance(score: float):
 
 @dataclass(frozen=True)
 class InvalidConversion:
+    native: None = None
+
     def bind(self, primitive):
         return replace(Euclidean().bind(primitive), to_distance=invalid_second_distance)
 

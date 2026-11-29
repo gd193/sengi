@@ -1,5 +1,5 @@
 """Typed Robin radius queries and policies."""
-from typing import Any, Generic, Protocol, TypeVar, overload
+from typing import Any, Generic, Protocol, TypeVar, overload, runtime_checkable
 
 import jax
 from jax.typing import ArrayLike
@@ -11,6 +11,7 @@ from sengi.bvh.index import IndexSpec
 from sengi.metrics.nearest import Euclidean, Metric
 from sengi.warp.contracts import PrimitiveSpec, WarpFunction
 from sengi.warp.launch import ArrayQuery
+from sengi.warp.native import NativeHeaderProvider
 
 
 H = TypeVar("H")
@@ -25,10 +26,12 @@ FD = TypeVar("FD")
 FI = TypeVar("FI")
 
 
-class RobinPolicy(Protocol[D, ItemT, P, Q, CD, FD]):
+@runtime_checkable
+class RobinPolicy(NativeHeaderProvider, Protocol[D, ItemT, P, Q, CD, FD]):
     def bind(self, primitive: PrimitiveSpec[H, D, ItemT, P], metric: Metric[PrimitiveSpec[H, D, ItemT, P], Q, D, ItemT, Any, P]) -> RobinOps[Q, D, ItemT, CD, FD]: ...
 
-class RobinMetric(Protocol[D, ItemT, P, Q, CD, FD]):
+@runtime_checkable
+class RobinMetric(NativeHeaderProvider, Protocol[D, ItemT, P, Q, CD, FD]):
     def bind_robin(self, primitive: PrimitiveSpec[H, D, ItemT, P]) -> RobinOps[Q, D, ItemT, CD, FD]: ...
 
 

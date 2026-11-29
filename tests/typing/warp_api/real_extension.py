@@ -1,5 +1,5 @@
 """Real third-party Warp extension, shared by strict fixtures and CPU tests."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, NamedTuple, Protocol
 import jax
 import numpy as np
@@ -58,6 +58,8 @@ class ExternalArrays(NamedTuple):
 @dataclass(frozen=True)
 class ExternalPoints:
     """No inheritance, built-in item layout, or private imports required."""
+
+    native: None = field(default=None, init=False)
     space: Space3 = Space3()
     data_type: WarpType[ExternalData] = ExternalData
     item_type: WarpType[ExternalItem] = ExternalItem

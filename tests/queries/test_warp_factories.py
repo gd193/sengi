@@ -1,7 +1,7 @@
 """Factory specialization against independent geometry and metric oracles."""
 from sengi import bvh
 from collections import namedtuple
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import jax
@@ -28,6 +28,7 @@ from tests.support.warp_callbacks import Balls, BallArrays, ball_evaluate, ball_
 
 @dataclass(frozen=True)
 class WeightedMetric:
+    native: None = field(default=None, init=False)
     weights: tuple = (1., 25., .2)
 
     def bind(self, primitive):
@@ -131,6 +132,7 @@ def _point_closest(query: wp.vec3, item: wp.vec3):
 
 @dataclass(frozen=True)
 class IndexedPoints:
+    native: None = None
     space: Space3 = Space3()
     data_type: object = IndexedData
     load: object = _indexed_load
@@ -413,6 +415,8 @@ def test_warp_factory_numeric_and_stack_failures():
     assert int(limited(large.data, jnp.zeros(3))[3]) == -1
     @dataclass(frozen=True)
     class InvalidCandidate:
+        native: None = None
+
         def bind(self, primitive):
             @wp.func
             def evaluate_item(query: wp.vec3, item: Any, limit: float):
@@ -439,6 +443,8 @@ def test_warp_factory_negative_infinite_bound_disables_pruning():
 
     @dataclass(frozen=True)
     class Unpruned:
+        native: None = None
+
         def bind(self, primitive):
             return replace(Euclidean().bind(primitive), node_bound=bound)
 
@@ -496,6 +502,8 @@ def test_warp_factory_metric_uses_dynamic_node_data(cache_bounds):
 
     @dataclass(frozen=True)
     class MaskedMetric:
+        native: None = None
+
         def bind(self, primitive):
             base = Euclidean().bind(primitive)
 
@@ -528,6 +536,8 @@ def test_warp_factory_metric_uses_dynamic_node_data(cache_bounds):
 def test_warp_factory_scalar_query_type():
     @dataclass(frozen=True)
     class AxisQuery:
+        native: None = None
+
         def bind(self, primitive):
             base = Euclidean().bind(primitive)
 

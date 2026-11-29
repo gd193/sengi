@@ -236,6 +236,8 @@ def test_custom_scalar_query_policy(return_points):
 
     @dataclass(frozen=True)
     class AxisPolicy:
+        native: None = None
+
         def bind(self, primitive):
             base = Euclidean().bind(primitive)
 

@@ -77,6 +77,7 @@ class BallArrays(NamedTuple):
 
 @dataclass(frozen=True)
 class Balls:
+    native: None = None
     space: Space3 = Space3()
     data_type: Any = BallData
     item_type = Ball

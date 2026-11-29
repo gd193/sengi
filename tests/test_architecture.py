@@ -30,19 +30,6 @@ VIOLATION_BASELINE: dict[tuple[str, str, str], int] = {
     ("src/sengi/metrics/nearest.py", "attribute-probe", "getattr(primitive, 'segment_endpoints')"): 1,
     ("src/sengi/queries/rays.py", "attribute-probe", "getattr(primitive, 'intersect')"): 1,
     ("src/sengi/queries/region.py", "attribute-probe", "getattr(primitive, 'region_policy')"): 1,
-    ("src/sengi/warp/launch.py", "attribute-probe", "getattr(self.primitive, 'name')"): 1,
-    # Native providers, policy inputs and Warp structs.
-    ("src/sengi/warp/native.py", "attribute-probe", "getattr(provider, 'native')"): 1,
-    ("src/sengi/queries/robin_radius.py", "attribute-probe", "getattr(metric, 'bind_robin')"): 1,
-    ("src/sengi/queries/robin_radius.py", "attribute-probe", "hasattr(ops, 'bind')"): 1,
-    ("src/sengi/bvh/traversal/policy.py", "attribute-probe", "getattr(State, 'vars')"): 1,
-    ("src/sengi/queries/radius.py", "attribute-probe", "getattr(State, 'vars')"): 1,
-    ("src/sengi/queries/results.py", "attribute-probe", "hasattr(self.result_type, 'ctype')"): 1,
-    ("src/sengi/queries/results.py", "attribute-probe", "hasattr(self.result_type, 'vars')"): 1,
-    ("src/sengi/bvh/tree.py", "attribute-probe", "getattr(tree, 'root')"): 1,
-    # Declared indexed connectivity for boundary packing.
-    ("src/sengi/boundary/indexed.py", "attribute-probe", "getattr(data, 'indices')"): 1,
-    ("src/sengi/boundary/indexed.py", "attribute-probe", "hasattr(geometry, 'indices')"): 1,
 }
 
 CYCLE_EDGE_BASELINE: frozenset[tuple[str, str]] = frozenset()
@@ -271,7 +258,8 @@ def _violations(path: Path, tree: ast.Module):
         for op, left, right in zip(node.ops, operands, operands[1:]):
             pair = (left, right)
             if (generic and isinstance(op, (ast.Eq, ast.NotEq, ast.In, ast.NotIn))
-                    and any(isinstance(side, ast.Attribute) and side.attr == "name" for side in pair)
+                    and any(isinstance(side, ast.Attribute) and side.attr in ("name", "__name__")
+                            for side in pair)
                     and any(map(_string_operand, pair))):
                 yield "name-dispatch", ast.unparse(node)
             if (isinstance(op, (ast.Is, ast.IsNot)) and not any(map(_is_none, pair))
@@ -419,13 +407,15 @@ def test_rules_detect_known_patterns():
         "from sengi.geometry.boxes import boxes_overlap\n"
         "flag = getattr(primitive, 'traversal_hints', False)\n"
         "if primitive.name == 'triangles': pass\n"
+        "if type(primitive).__name__ in ('Triangles',): pass\n"
+        "description = type(primitive).__name__\n"
         "fast = ops.intersect is getattr(primitive, 'intersect', None)\n"
         "ok = primitive.intersect is None\n"
         "values = [getattr(tree, field) for field in fields]\n"
     )
     found = Counter(rule for rule, _ in _violations(path, tree))
     assert found == Counter({"provider-import": 3, "attribute-probe": 2,
-                             "name-dispatch": 1, "identity-check": 1})
+                             "name-dispatch": 2, "identity-check": 1})
     provider = SOURCE / PROVIDER_PACKAGE / "example.py"
     assert [rule for rule, _ in _violations(provider, tree)] == ["identity-check"]
 

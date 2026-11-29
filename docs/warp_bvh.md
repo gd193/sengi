@@ -161,8 +161,12 @@ original triangle vertices through `a`, `b` and `c`. The
 
 For callbacks implemented with `@wp.func_native`, ship the C++ headers in your
 wheel and attach a `NativeHeaders` declaration to your primitive's `native`
-attribute or the `native=` field of its `Primitive` descriptor. Use an ordinary
-filesystem installation so Warp can read the headers directly.
+attribute or the `native=` field of its `Primitive` descriptor. Each provider
+must declare `native: NativeHeaders | None` to satisfy the
+`NativeHeaderProvider` protocol. Set `native = None` when a provider has no
+headers. Binding raises `TypeError` for a missing declaration or a value of
+the wrong type. Use an ordinary filesystem installation so Warp can read the
+headers directly.
 
 ```python
 from pathlib import Path
@@ -202,6 +206,13 @@ traversal policies before launching a caller-owned Warp kernel. The module
 refreshes its compiled code and registers each shared native dependency once.
 
 ### Query policies
+
+Metric and predicate policies provide a host-side `bind` method. Direct
+evaluation, lower-bound and predicate callbacks must be decorated Warp
+functions. A predicate policy also returns a decorated Warp function from
+`bind`. Robin accepts a `RobinOps` record or a `RobinPolicy` that binds to one.
+Custom selected-result policies and radius accumulators use decorated Warp
+structs for their result and state types, respectively.
 
 A metric binds a primitive to `MetricOps[Query, Geometry, Item, Candidate,
 Point]` from `sengi.metrics.nearest`. Its `evaluate(query, geometry, slot,

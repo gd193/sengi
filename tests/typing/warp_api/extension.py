@@ -6,6 +6,7 @@ from sengi.geometry.space import Space3
 from sengi.metrics.nearest import Euclidean, MetricOps, projected_euclidean
 from sengi.primitives.spec import Primitive
 from sengi.warp.contracts import PrimitiveSpec, warp_func
+from sengi.warp.native import NativeHeaderProvider, NativeHeaders, resolve_native_headers
 from sengi.queries.nearest import bind as bind_nearest
 from tests.typing.warp_api.valid import Device, Host, Item, callbacks
 
@@ -19,6 +20,10 @@ def closest(query: wp.vec3, item: Item) -> wp.vec3:
 
 external = ExternalPoints()
 structural: PrimitiveSpec[Host, Device, Item, wp.vec3] = external
+native_provider: NativeHeaderProvider = structural.space
+assert_type(resolve_native_headers(native_provider), NativeHeaders | None)
+metric_provider: NativeHeaderProvider = Euclidean()
+assert_type(resolve_native_headers(metric_provider), NativeHeaders | None)
 bounds = external.bounds
 pack = external.pack
 descriptor: Primitive[Host, Device, Item, wp.vec3] = Primitive(

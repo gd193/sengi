@@ -287,6 +287,8 @@ def test_equivalent_static_policies_reuse_kernel(case):
     from sengi.boundary.data import resolve_boundary_adapter
 
     class DelegatingMetric:
+        native: None = None
+
         def bind(self, primitive):
             return metric.bind(primitive)
 

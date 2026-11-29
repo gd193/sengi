@@ -26,9 +26,12 @@ class OverlapQuery(ArrayQuery, Generic[HostDataT]):
         return hit.astype(bool), status
 
 
-@cache_query
 def bind(spec, *, stack_capacity=STACK_CAPACITY, block_dim=256):
-    primitive = spec.primitive
+    return _make_overlap(spec.primitive, stack_capacity, block_dim)
+
+
+@cache_query
+def _make_overlap(primitive, stack_capacity, block_dim):
     if not 1 <= stack_capacity <= STACK_CAPACITY or not 1 <= block_dim <= 1024:
         raise ValueError("invalid stack capacity or block dimension")
     Vec, Geometry = primitive.space.point_type, primitive.data_type

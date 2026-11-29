@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import Generic, TypeVar
 
 import warp as wp
+from warp.types import type_is_struct
 
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
@@ -40,6 +41,11 @@ class RadiusAccumulator(Generic[QueryT, ItemT, PointT, StateT, ResultT]):
     native: NativeHeaders | None = None
 
     def __post_init__(self):
+        if not type_is_struct(self.state_type):
+            raise TypeError("accumulator state_type must be a decorated Warp struct")
+        matched = self.state_type.vars.get("matched")
+        if matched is None or matched.type != wp.bool:
+            raise TypeError("accumulator state requires 'matched' boolean field")
         for callback in (self.initialize, self.update, self.finish):
             if not isinstance(callback, wp.Function):
                 raise TypeError("accumulator callbacks must be decorated Warp functions")
@@ -75,6 +81,8 @@ def bind(spec, metric=None, *, evaluate=None, lower_bound=None,
         raise ValueError("mode must be 'any', 'count' or 'accumulate'")
     if (mode == "accumulate") != (accumulator is not None):
         raise TypeError("accumulator is required only for mode='accumulate'")
+    if accumulator is not None and not isinstance(accumulator, RadiusAccumulator):
+        raise TypeError("accumulator must be a RadiusAccumulator")
     hints = resolve_traversal_hints(primitive)
     if cache_bounds is None:
         cache_bounds = "radius" in hints.cached_bounds_for
@@ -96,9 +104,6 @@ def _make_radius(primitive, metric, predicate, mode, accumulator, stack_capacity
                                            "initial": wp.float32})
     if mode == "accumulate":
         State = accumulator.state_type
-        if ("matched" not in getattr(State, "vars", {})
-                or State.vars["matched"].type != wp.bool):
-            raise TypeError("accumulator state requires 'matched' boolean field")
     else:
         State = make_traversal_state("RadiusState", {"value": wp.int32})
     functions = metric_functions(primitive, ops, predicate, Context, State)
@@ -194,11 +199,11 @@ def _make_radius(primitive, metric, predicate, mode, accumulator, stack_capacity
                   ("scheduling", "grouped" if group_leaves else "flat"),
                   ("deferred", "cached_bound" if cache_bounds else "recomputed_bound"),
                   ("selection", mode))
-    native_providers = (*metric_native_providers(ops), metric, predicate, accumulator)
+    native_providers = metric_native_providers(ops, metric, predicate)
     if mode == "accumulate":
         return bind_device_query(RadiusReduction, primitive, block_dim,
                                  device=radius, abi=TRAVERSAL_ABI, ops=ops, mode=mode,
-                                 components=components, native_providers=native_providers)
+                                 components=components, native_providers=(*native_providers, accumulator))
     inputs = [("queries", wp.array(dtype=Query)), ("caps", wp.array(dtype=wp.float32))]
     outputs = [("out_value", wp.array(dtype=wp.int32)),
                ("out_status", wp.array(dtype=wp.int32))]

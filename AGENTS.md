@@ -99,6 +99,11 @@ before editing it.
   `primitives/triangles/`. Triangle crossings and fused projection live in
   `primitives/triangles/`.
 
+  Phase 8 validates native header declarations, policy inputs and Warp
+  structs during host binding. It also makes the packed tree's implicit root
+  and indexed boundary connectivity explicit. The remaining capability
+  lookups belong to phase 7.
+
 Dependencies point from primitives to generic code to contracts. Generic code
 never imports, names, or detects a concrete primitive. The package graph is
 acyclic. The checker enforces this for Python source, typing stubs, and native

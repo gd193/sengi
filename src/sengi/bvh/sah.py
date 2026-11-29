@@ -31,14 +31,11 @@ _ISECT_COST = np.float32(1.0)
 
 
 class _BuildState:
-    """Growing storage for nodes + flat prim-id permutation. The FCPW
-    builder is in-place on a `primitives[]` vector; we mirror that with a
-    `prim_perm` integer array that holds the permuted primitive index
-    sequence (no duplication — FCPW BVH does object-only splits).
-    """
+    """Preallocated node arrays for object splits without duplicate references."""
 
     def __init__(self, n_prims: int, sah_measure_for: SahMeasure):
         self.sah_measure_for = sah_measure_for
+        # Disjoint nonempty leaves give at most n_prims leaves and 2n - 1 nodes.
         cap = max(8, 2 * n_prims + 1)
         self.node_lower = np.zeros((cap, 3), dtype=np.float32)
         self.node_upper = np.zeros((cap, 3), dtype=np.float32)
@@ -49,26 +46,9 @@ class _BuildState:
         self.next_free = 0
 
     def alloc(self) -> int:
-        if self.next_free >= self.node_lower.shape[0]:
-            self._grow(self.node_lower.shape[0] * 2)
         idx = self.next_free
         self.next_free += 1
         return idx
-
-    def _grow(self, new_cap: int) -> None:
-        for name in ("node_left", "node_right",
-                     "node_leaf_offset", "node_leaf_count"):
-            arr = getattr(self, name)
-            new_arr = np.zeros((new_cap,), dtype=arr.dtype)
-            if name in ("node_left", "node_right"):
-                new_arr.fill(-1)
-            new_arr[:arr.shape[0]] = arr
-            setattr(self, name, new_arr)
-        for name in ("node_lower", "node_upper"):
-            arr = getattr(self, name)
-            new_arr = np.zeros((new_cap, 3), dtype=arr.dtype)
-            new_arr[:arr.shape[0]] = arr
-            setattr(self, name, new_arr)
 
 
 def _compute_object_split(node_lo: np.ndarray, node_hi: np.ndarray,

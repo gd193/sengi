@@ -1,5 +1,5 @@
 """Statically bound metric operations in a common float32 score domain."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Generic, Protocol, TypeVar, runtime_checkable
 
 import warp as wp
@@ -7,7 +7,7 @@ import warp as wp
 from sengi.warp.contracts import (
     DevicePrimitiveSpec, PrimitiveSpec, WarpFunction, WarpType, PointPair, SpaceSpec,
 )
-from sengi.warp.native import NativeHeaders
+from sengi.warp.native import NativeHeaderProvider, NativeHeaders
 
 from sengi.bvh.device_tree import DeviceTree
 
@@ -73,11 +73,13 @@ class MetricOps(Generic[QueryT, DeviceDataT, ItemT, CandidateT, PointT]):
     native: NativeHeaders | None = None
 
 
-class Metric(Protocol[PrimitiveIn, QueryT, DeviceDataT, ItemT, CandidateT, PointT]):
+@runtime_checkable
+class Metric(NativeHeaderProvider, Protocol[PrimitiveIn, QueryT, DeviceDataT, ItemT, CandidateT, PointT]):
     def bind(self, primitive: PrimitiveIn) -> MetricOps[QueryT, DeviceDataT, ItemT, CandidateT, PointT]: ...
 
 
-class Predicate(Protocol[PrimitiveIn, QueryT, ItemT]):
+@runtime_checkable
+class Predicate(NativeHeaderProvider, Protocol[PrimitiveIn, QueryT, ItemT]):
     def bind(self, primitive: PrimitiveIn, context: PredicateContext[QueryT]) -> WarpFunction[[QueryT, ItemT], bool]: ...
 
 
@@ -117,14 +119,20 @@ class NearestCallbacks(Generic[ItemT, PointT]):
 
 @dataclass(frozen=True)
 class Euclidean:
+    native: NativeHeaders | None = field(default=None, init=False)
+
     def bind(self, primitive: EuclideanPrimitive[DeviceDataT, ItemT, CandidateT, PointT]) -> MetricOps[PointT, DeviceDataT, ItemT, CandidateT, PointT]: ...
 
 @dataclass(frozen=True)
 class Angular:
+    native: NativeHeaders | None = field(default=None, init=False)
+
     def bind(self, primitive: DevicePrimitiveSpec[DeviceDataT, ItemT, PointT]) -> MetricOps[PointPair, DeviceDataT, ItemT, PointT, PointT]: ...
 
 @dataclass(frozen=True)
 class Silhouette:
+    native: NativeHeaders | None = field(default=None, init=False)
+
     def bind(self, primitive: DevicePrimitiveSpec[DeviceDataT, ItemT, PointT],
              context: PredicateContext[QueryT]) -> WarpFunction[[QueryT, ItemT], bool]: ...
 

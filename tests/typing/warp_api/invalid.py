@@ -7,6 +7,7 @@ from sengi.metrics.nearest import Euclidean, NearestCallbacks, Metric
 from sengi.primitives.points import Points
 from sengi.primitives.segments.types import SegmentsArrays3
 from sengi.warp.contracts import DevicePrimitiveSpec, PrimitiveSpec, warp_func
+from sengi.warp.native import NativeHeaderProvider, resolve_native_headers
 from sengi.queries.nearest import bind as bind_nearest
 from sengi.queries.radius import bind as bind_radius
 from tests.typing.warp_api.valid import Device, Host, Item, OtherItem, evaluate, lower_bound
@@ -32,6 +33,21 @@ bad_item: NearestCallbacks[Item, wp.vec3] = NearestCallbacks[Item, wp.vec3](wron
 bad_query: NearestCallbacks[Item, wp.vec3] = NearestCallbacks[Item, wp.vec3](wrong_query, lower_bound)  # expect: reportArgumentType
 bad_return: NearestCallbacks[Item, wp.vec3] = NearestCallbacks[Item, wp.vec3](wrong_return, lower_bound)  # expect: reportArgumentType
 bad_bound: NearestCallbacks[Item, wp.vec3] = NearestCallbacks[Item, wp.vec3](evaluate, wrong_bound)  # expect: reportArgumentType
+
+
+class InvalidNative:
+    native = "quad.h"
+
+
+bad_native: NativeHeaderProvider = InvalidNative()  # expect: reportAssignmentType
+
+
+class MisspelledNative:
+    naitve: None = None
+
+
+resolve_native_headers(MisspelledNative())  # expect: reportArgumentType
+
 
 def mismatches(primitive: PrimitiveSpec[Host, Device, Item, wp.vec3],
                other: PrimitiveSpec[Host, Device, OtherItem, wp.vec3],

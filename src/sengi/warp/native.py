@@ -1,6 +1,7 @@
 """Declarations for headers used by native Warp callbacks."""
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Protocol, runtime_checkable
 
 import warp as wp
 
@@ -54,6 +55,14 @@ class NativeHeaders:
                               (*self._entries, *self.dependencies))
 
 
+@runtime_checkable
+class NativeHeaderProvider(Protocol):
+    """An object that declares its native header requirements."""
+
+    @property
+    def native(self) -> NativeHeaders | None: ...
+
+
 def native_options(include_dirs=(), preamble="", dependencies=()):
     return wp.ModuleBuildOptions(
         extra_cpu_include_dirs=include_dirs, extra_cuda_include_dirs=include_dirs,
@@ -88,15 +97,17 @@ def merge_native_options(build, *requirements):
     return build
 
 
-def resolve_native_headers(provider: object) -> NativeHeaders | None:
-    """Read and validate a provider's optional native header declaration."""
-    declaration = getattr(provider, "native", None)
+def resolve_native_headers(provider: NativeHeaderProvider) -> NativeHeaders | None:
+    """Read and validate a provider's required native attribute."""
+    if not isinstance(provider, NativeHeaderProvider):
+        raise TypeError(f"{type(provider).__name__} must declare a native attribute")
+    declaration = provider.native
     if declaration is not None and not isinstance(declaration, NativeHeaders):
         raise TypeError("native must be a NativeHeaders declaration")
     return declaration
 
 
-def query_build_options(*providers: object, base: wp.ModuleBuildOptions,
+def query_build_options(*providers: NativeHeaderProvider, base: wp.ModuleBuildOptions,
                         requirements: tuple[wp.ModuleBuildOptions, ...] = ()) -> wp.ModuleBuildOptions:
     """Combine the caller's native base, provider headers and additional requirements."""
     build = base

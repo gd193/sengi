@@ -5,14 +5,22 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+import warp as wp
 
-from sengi.queries.domain import RayOps
+from dataclasses import replace
+
+from sengi.bvh.device_tree import STACK_CAPACITY
 from sengi.primitives.segments import Segments
+from sengi.primitives.triangles import Triangles
 from sengi.queries.classification import bind as bind_classification
+from sengi.queries.domain import RayOps
+from sengi.queries.nearest import bind as bind_nearest
 from sengi.queries.overlap import bind as bind_overlap
 from sengi.queries.rays import bind as bind_rays
-from sengi.primitives.triangles import Triangles
+from sengi.queries.robin_radius import bind as bind_robin
+from sengi.queries.silhouette import bind as bind_silhouette
 from sengi.warp.contracts import TraversalHints, resolve_traversal_hints
+from sengi.warp.launch import struct_arguments
 from tests.typing.warp_api.query_extension import Cursor, next_hit
 from tests.typing.warp_api.real_extension import ExternalArrays, ExternalPoints
 
@@ -86,5 +94,104 @@ def test_stateful_all_capacity_and_exclusion():
 
 def test_small_query_composition_descriptions():
     primitive = Segments(2)
-    assert bind_overlap(bvh.IndexSpec(primitive)).describe()["components"] == {"intersection": "primitive_aabb"}
+    spec = bvh.IndexSpec(primitive)
+    overlap = bind_overlap(spec)
+    assert overlap.describe()["primitive"] == type(primitive).__name__
+    assert overlap.describe()["components"] == {"intersection": "primitive_aabb"}
+    assert overlap is bind_overlap(spec, block_dim=256, stack_capacity=STACK_CAPACITY)
+    assert overlap is bind_overlap(spec, stack_capacity=STACK_CAPACITY, block_dim=256)
+    assert overlap is not bind_overlap(spec, block_dim=128)
     assert bind_classification(bvh.IndexSpec(primitive)).describe()["components"] == {"event": "policy"}
+
+
+def test_native_header_provider_validates_declarations():
+    class InvalidNative(ExternalPoints):
+        native = "quad.h"
+
+    with pytest.raises(TypeError, match="native must be a NativeHeaders declaration"):
+        bind_overlap(bvh.IndexSpec(InvalidNative()))
+
+
+def test_bind_rejects_misspelled_native_provider():
+    class MisspelledNative:
+        naitve = None
+        space = ExternalPoints.space
+        data_type = ExternalPoints.data_type
+        load = ExternalPoints.load
+        bounds_of_item = ExternalPoints.bounds_of_item
+
+    with pytest.raises(TypeError, match="MisspelledNative must declare a native attribute"):
+        bind_overlap(bvh.IndexSpec(MisspelledNative()))
+
+
+@pytest.mark.parametrize("bind", [bind_nearest, bind_silhouette])
+def test_metric_bind_requires_metric_ops(bind):
+    class InvalidOperations:
+        native = None
+
+        def bind(self, primitive):
+            return object()
+
+    with pytest.raises(TypeError, match="Metric.bind must return MetricOps"):
+        bind(bvh.IndexSpec(Segments(2)), InvalidOperations())
+
+
+def test_silhouette_validates_metric_before_binding():
+    class InvalidMetric:
+        native = None
+        bind = 1
+
+    spec = bvh.IndexSpec(Segments(2))
+    for metric in (object(), InvalidMetric()):
+        with pytest.raises(TypeError, match="silhouette.bind metric must implement Metric.bind"):
+            bind_silhouette(spec, metric=metric)
+
+
+def test_struct_arguments_requires_decorated_array_payload():
+    class StructLookalike:
+        vars = ExternalPoints.data_type.vars
+        ctype = ExternalPoints.data_type.ctype
+
+    @wp.struct
+    class ScalarPayload:
+        count: int
+
+    with pytest.raises(TypeError, match="geometry payload type must be a decorated Warp struct"):
+        struct_arguments("geometry", StructLookalike)
+    with pytest.raises(TypeError, match="payload struct fields must be Warp arrays"):
+        struct_arguments("geometry", ScalarPayload)
+
+
+def test_robin_policy_validation():
+    class InvalidPolicy:
+        native = None
+        bind = 1
+
+    class InvalidOperations:
+        native = None
+
+        def bind(self, primitive, metric):
+            return object()
+
+    spec = bvh.IndexSpec(Segments(2))
+    with pytest.raises(TypeError, match="policy must be RobinOps or implement RobinPolicy.bind"):
+        bind_robin(spec, InvalidPolicy())
+    with pytest.raises(TypeError, match="must return RobinOps"):
+        bind_robin(spec, InvalidOperations())
+
+
+@pytest.mark.parametrize("field", ["core_type", "feature_type"])
+def test_robin_metadata_requires_decorated_structs(field):
+    from sengi.boundary.data import BoundaryCore, SilhouetteMeta
+
+    schema = BoundaryCore if field == "core_type" else SilhouetteMeta
+
+    class StructLookalike:
+        vars = schema.vars
+        ctype = schema.ctype
+
+    spec = bvh.IndexSpec(Segments(2))
+    ops = bind_robin(spec).ops
+    for invalid in (StructLookalike, False):
+        with pytest.raises(TypeError, match="Robin core and feature types must be decorated Warp structs"):
+            bind_robin(spec, replace(ops, **{field: invalid}))

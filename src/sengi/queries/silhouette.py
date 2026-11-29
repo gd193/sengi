@@ -1,12 +1,13 @@
 """Bounded closest silhouette with box-support cone pruning."""
 from dataclasses import dataclass, replace
 from functools import lru_cache
-from typing import Generic, TypeVar
+from typing import Any, Generic, TypeVar
 
 import jax.numpy as jnp
 import warp as wp
 
-from sengi.metrics.nearest import NodeFilter
+from sengi.metrics.nearest import Metric, NodeFilter
+from sengi.metrics.specialization import bind_metric, resolve_metric
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY, _IndexSchema
 from sengi.bvh.index import IndexData, IndexSpec
 from sengi.warp.launch import BoundQuery, cache_query
@@ -27,7 +28,7 @@ FI = TypeVar("FI")
 
 @dataclass(frozen=True)
 class _SilhouetteMetric:
-    metric: object
+    metric: Metric[Any, Any, Any, Any, Any, Any]
     visibility: object
 
     @property
@@ -36,7 +37,7 @@ class _SilhouetteMetric:
 
     @lru_cache(maxsize=None)
     def bind(self, primitive):
-        ops = self.metric.bind(primitive)
+        ops = bind_metric(primitive, self.metric)
         visibility = self.visibility
         if visibility is None:
             return replace(ops, item_cull=())
@@ -71,9 +72,8 @@ class SilhouetteQuery(BoundQuery, Generic[H, D, ItemT, P, Q, CH, CD, FH, FD, FI]
 def bind(spec, metric=None, *, adapter=None, stack_capacity=STACK_CAPACITY, block_dim=64):
     primitive = spec.primitive
     from sengi.boundary.data import resolve_boundary_adapter
-    from sengi.metrics.nearest import Euclidean
 
-    metric = Euclidean() if metric is None else metric
+    metric = resolve_metric(metric, None, None, "silhouette.bind")
     adapter = resolve_boundary_adapter(primitive, adapter)
     return _make_silhouette(primitive, metric, adapter, stack_capacity, block_dim)
 

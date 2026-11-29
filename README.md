@@ -39,6 +39,9 @@ bound queries and traversal policies. See the
 [BVH query guide](docs/warp_bvh.md) for boundary preparation, custom metrics
 and calls from Warp kernels.
 
+Call `describe()` on a bound query to inspect its primitive class and bound
+components before compilation.
+
 ## Source layout
 
 ```text

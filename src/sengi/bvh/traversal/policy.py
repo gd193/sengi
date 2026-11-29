@@ -4,6 +4,7 @@ from functools import lru_cache
 from typing import Any
 
 import warp as wp
+from warp.types import type_is_struct
 
 from sengi.bvh.device_tree import STACK_CAPACITY
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
@@ -44,7 +45,9 @@ def make_traversal(Context, State, bounds, visit, *, stack_capacity=STACK_CAPACI
     Scores and ``limit`` share units; bounds must conservatively underbound
     eligible primitives. A bound equal to limit remains eligible.
     """
-    fields = getattr(State, "vars", {})
+    if not type_is_struct(State):
+        raise TypeError("traversal state must be a decorated Warp struct")
+    fields = State.vars
     for name, dtype in (("limit", wp.float32), ("failed", wp.bool), ("stop", wp.bool)):
         if name not in fields or fields[name].type != dtype:
             raise TypeError(f"traversal state requires {name!r} with dtype {dtype}")

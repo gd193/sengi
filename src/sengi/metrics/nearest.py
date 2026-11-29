@@ -1,5 +1,5 @@
 """Statically bound metric operations in a common float32 score domain."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar, runtime_checkable
 
@@ -8,7 +8,7 @@ import warp as wp
 from sengi.warp.contracts import (
     DevicePrimitiveSpec, PrimitiveSpec, WarpFunction, WarpType, resolve_capability,
 )
-from sengi.warp.native import NativeHeaders, package_headers
+from sengi.warp.native import NativeHeaderProvider, NativeHeaders, package_headers
 
 if TYPE_CHECKING:
     from sengi.bvh.device_tree import DeviceTree
@@ -75,11 +75,13 @@ class MetricOps(Generic[QueryT, DeviceDataT, ItemT, CandidateT, PointT]):
     native: NativeHeaders | None = None
 
 
-class Metric(Protocol[PrimitiveIn, QueryT, DeviceDataT, ItemT, CandidateT, PointT]):
+@runtime_checkable
+class Metric(NativeHeaderProvider, Protocol[PrimitiveIn, QueryT, DeviceDataT, ItemT, CandidateT, PointT]):
     def bind(self, primitive: PrimitiveIn) -> MetricOps[QueryT, DeviceDataT, ItemT, CandidateT, PointT]: ...
 
 
-class Predicate(Protocol[PrimitiveIn, QueryT, ItemT]):
+@runtime_checkable
+class Predicate(NativeHeaderProvider, Protocol[PrimitiveIn, QueryT, ItemT]):
     def bind(self, primitive: PrimitiveIn, context: PredicateContext[QueryT]) -> WarpFunction[[QueryT, ItemT], bool]: ...
 
 
@@ -185,6 +187,10 @@ class NearestCallbacks(Generic[ItemT, PointT]):
     lower_bound: WarpFunction[[PointT, wp.vec3, wp.vec3], float]
     native: NativeHeaders | None = None
 
+    def __post_init__(self):
+        if not isinstance(self.evaluate, wp.Function) or not isinstance(self.lower_bound, wp.Function):
+            raise TypeError("evaluate and lower_bound must be decorated Warp functions")
+
     @lru_cache(maxsize=None)
     def bind(self, primitive: DevicePrimitiveSpec[DeviceDataT, ItemT, PointT]):
         space = primitive.space
@@ -205,6 +211,8 @@ class NearestCallbacks(Generic[ItemT, PointT]):
 
 @dataclass(frozen=True)
 class Euclidean:
+    native: NativeHeaders | None = field(default=None, init=False)
+
     @lru_cache(maxsize=None)
     def bind(self, primitive: EuclideanPrimitive[DeviceDataT, ItemT, CandidateT, PointT]):
         ops = resolve_capability(primitive, EuclideanPrimitive, lambda provider: provider.euclidean,
@@ -224,6 +232,8 @@ def _angular_segment(origin: wp.vec3, direction: wp.vec3, a: wp.vec3, b: wp.vec3
 
 @dataclass(frozen=True)
 class Angular:
+    native: NativeHeaders | None = field(default=None, init=False)
+
     @lru_cache(maxsize=None)
     def bind(self, primitive):
         endpoints = getattr(primitive, "segment_endpoints", None)
@@ -270,6 +280,8 @@ class Angular:
 
 @dataclass(frozen=True)
 class Silhouette:
+    native: NativeHeaders | None = field(default=None, init=False)
+
     def bind(self, primitive, context):
         normal_sides = getattr(primitive, "normal_sides", None)
         if normal_sides is None or not context.viewpoint:

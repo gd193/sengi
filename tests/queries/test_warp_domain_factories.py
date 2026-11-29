@@ -48,6 +48,7 @@ def _sphere_bounds(item: wp.vec4):
 
 @dataclass(frozen=True)
 class Spheres:
+    native: None = None
     space: Space3 = Space3()
     data_type: object = SphereData
     item_type = wp.vec4

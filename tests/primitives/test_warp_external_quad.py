@@ -1,5 +1,5 @@
 """An indexed convex quad supplies its own primitive and boundary operations."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import shutil
 from typing import NamedTuple
@@ -72,6 +72,7 @@ class QuadArrays(NamedTuple):
 
 @dataclass(frozen=True)
 class PlanarQuads:
+    native: NativeHeaders | None = None
     space = Space3()
     data_type = QuadData
     item_type = Quad
@@ -172,7 +173,7 @@ def closest_native(query: wp.vec3, item: Quad) -> wp.vec3: ...
 
 @dataclass(frozen=True)
 class NativeQuads(PlanarQuads):
-    native: NativeHeaders
+    native: NativeHeaders = field()
     euclidean = projected_euclidean(Space3(), QuadData, load_quad, closest_native)
 
 

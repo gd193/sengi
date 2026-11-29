@@ -1,17 +1,30 @@
 """Shared operations for indexed boundaries with vertex or edge silhouettes."""
 from dataclasses import dataclass
 from functools import lru_cache
+from typing import Protocol
 
 import jax.numpy as jnp
+from jax.typing import ArrayLike
 import numpy as np
 import warp as wp
 
 from sengi.boundary.data import BoundaryCore, BoundaryCoreData, SilhouetteData, SilhouetteMeta
 from sengi.warp.arrays import load_array
 from sengi.warp.native import NativeHeaders, package_headers
+from sengi.bvh.device_tree import TreeData
 
 
-def indexed_facets(data, count, dimension, arity):
+class IndexedBoundaryArrays(Protocol):
+    """Host vertices and connectivity used to prepare indexed boundary metadata."""
+
+    @property
+    def vertices(self) -> ArrayLike: ...
+
+    @property
+    def indices(self) -> ArrayLike: ...
+
+
+def indexed_facets(data: IndexedBoundaryArrays, count, dimension, arity):
     vertices, indices = np.asarray(data.vertices), np.asarray(data.indices)
     if count and not len(indices):
         raise ValueError("boundary queries require source geometry with indexed connectivity")
@@ -173,12 +186,11 @@ def feature_primitive(space, edge_feature):
     return _FeaturePrimitive(space, SilhouetteMeta, load, bounds, Feature, projected_euclidean(space, SilhouetteMeta, load, closest), endpoints, sides)
 
 
-def pack_core(core, data, tree, geometry):
+def pack_core(core: BoundaryCoreData, data: IndexedBoundaryArrays, tree: TreeData,
+              geometry: IndexedBoundaryArrays) -> BoundaryCoreData:
+    """Pack prepared core arrays in leaf order, reusing indexed arrays when shared."""
     ids = tree.prim_ids
-    # Reuse packed connectivity only when the adapter retained the source array.
-    shared = (core.indices is getattr(data, "indices", None)
-              and hasattr(geometry, "indices"))
-    indices = geometry.indices if shared else jnp.asarray(core.indices)[ids]
+    indices = geometry.indices if core.indices is data.indices else jnp.asarray(core.indices)[ids]
     vertices = geometry.vertices if core.vertices is data.vertices else jnp.asarray(core.vertices)
     return BoundaryCoreData(vertices, indices, jnp.asarray(core.closed),
                             jnp.asarray(core.primitive_normal)[ids],

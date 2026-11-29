@@ -4,6 +4,7 @@ from functools import lru_cache
 from typing import Generic, Protocol, TypeVar
 
 import warp as wp
+from warp.types import type_is_struct
 
 from sengi.warp.native import NativeHeaders
 from sengi.warp.contracts import WarpFunction, WarpType, make_struct
@@ -39,7 +40,7 @@ class ResultPolicy(Generic[QueryT, ItemT, PointT, ResultT]):
     def __post_init__(self):
         if not isinstance(self.build, wp.Function):
             raise TypeError("result build must be a decorated Warp function")
-        if not hasattr(self.result_type, "vars") or not hasattr(self.result_type, "ctype"):
+        if not type_is_struct(self.result_type):
             raise TypeError("result_type must be a decorated Warp struct")
 
 

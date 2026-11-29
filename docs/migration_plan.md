@@ -523,16 +523,39 @@ Implementation:
 
 ### 8. Probe cleanup and remaining pre-existing violations
 
-- Add a protocol for objects that declare native headers.
-- Validate policy inputs explicitly: a Warp function versus a policy
-  object.
-- Validate Warp structs (`vars`, `ctype`) explicitly.
-- Read `root` from `BVHPayload` and `TreeData` through their declared
-  schemas. `TreeData` has no `root`.
-- `BoundQuery.describe()` uses the primitive class name.
-- Extend the checker's name-dispatch rule to `__name__`.
-- `overlap.bind` normalizes defaults and calls a cached factory, instead of
-  caching `bind` directly.
+Implemented after phase 6.
+
+- Native header collection requires the structural `NativeHeaderProvider`
+  protocol. Each provider declares `native` explicitly and supplies
+  `NativeHeaders` or `None`. Declarations reach the shared build-option
+  merger and `cache_query` fingerprinting.
+- Metric, predicate and Robin inputs use their declared policy protocols.
+  Metric binders require `MetricOps` results, including for silhouette
+  queries. Device callbacks are checked as Warp functions. Launch payloads,
+  traversal states, selected results, radius states and Robin metadata use
+  Warp's struct-type check. Robin metadata defaults apply only to `None`.
+- Tree validation reads the builder's `BVHPayload.root` directly and uses
+  the packed `TreeData` layout's implicit root zero. Indexed boundary
+  packing reads its declared host connectivity and reuses shared packed
+  arrays. Removed the SAH growth path because its preallocation covers the
+  maximum of `2n - 1` nodes for `n` references without duplication.
+- `BoundQuery.describe()` reports the primitive class name. The architecture
+  checker covers comparisons on `__name__`. `overlap.bind` passes normalized
+  arguments to its cached factory.
+
+Primitive capability probes and the boundary adapter policy lookup remain
+part of phase 7.
+
+Verification on GPU 0 passed with 782 tests and two Warp ctypes deprecation
+warnings. The architecture checker passed all 10 tests with 11 baseline
+entries removed. Pyright reported zero valid-contract diagnostics and all
+132 expected negative diagnostics.
+
+The kernel comparison against `phase6/final/report.json` matched all 82
+compiled cases across 80 unique entries. Normalized CUDA and PTX, fixture
+statuses, compiler options and resource counts matched. The 45 unsupported
+bindings produced identical errors. The reports are under
+`sengi-assets/kernel-inspect/phase8/final/`.
 
 ### 9. Private cross-package access
 

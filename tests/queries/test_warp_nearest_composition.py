@@ -39,6 +39,8 @@ def zero_bound(query: Any, lo: wp.vec3, hi: wp.vec3):
 
 @dataclass(frozen=True)
 class CandidateScoreMetric:
+    native: None = None
+
     def bind(self, primitive):
         base = Euclidean().bind(primitive)
         Point = primitive.space.point_type

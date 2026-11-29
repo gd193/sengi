@@ -11,9 +11,11 @@ from itertools import count
 from typing import Any, Callable
 
 import warp as wp
+from warp.types import type_is_struct
 
 from sengi.jax.ffi import batched_kernel
-from sengi.warp.native import query_build_options
+from sengi.warp.contracts import DevicePrimitiveSpec
+from sengi.warp.native import NativeHeaderProvider, query_build_options
 from sengi.warp.arrays import load_array, store_array
 
 
@@ -47,7 +49,7 @@ class BoundQuery:
         """Describe the selected host-side composition without compiling it."""
         return {
             "query": type(self).__name__,
-            "primitive": getattr(self.primitive, "name", type(self.primitive).__name__),
+            "primitive": type(self.primitive).__name__,
             "block_dim": self.block_dim,
             "components": dict(self.components),
         }
@@ -92,6 +94,8 @@ def array_kernel(name, arguments, body, bindings, *, build):
 
 
 def struct_arguments(prefix, struct_type):
+    if not type_is_struct(struct_type):
+        raise TypeError(f"{prefix} payload type must be a decorated Warp struct")
     if any(not isinstance(var.type, wp.array) for var in struct_type.vars.values()):
         raise TypeError("payload struct fields must be Warp arrays")
     return [(f"{prefix}_{name}", var.type) for name, var in struct_type.vars.items()]
@@ -106,8 +110,10 @@ def struct_arrays(value, struct_type):
     return tuple(getattr(value, name) for name in struct_type.vars)
 
 
-def bind_query(query_type, name, primitive, inputs, outputs, body, bindings, block_dim, *,
-               device, abi: TraversalABI, groups=(), native_providers=(), native_requirements=(),
+def bind_query(query_type, name, primitive: DevicePrimitiveSpec[Any, Any, Any],
+               inputs, outputs, body, bindings, block_dim, *,
+               device, abi: TraversalABI, groups=(), native_providers: tuple[NativeHeaderProvider, ...] = (),
+               native_requirements=(),
                **options):
     """Bind an array kernel using the supplied traversal ABI."""
     schemas = (("tree", abi.tree_type), ("geometry", primitive.data_type), *groups)
@@ -123,8 +129,9 @@ def bind_query(query_type, name, primitive, inputs, outputs, body, bindings, blo
                       group_types=tuple(schema for _, schema in groups), **options)
 
 
-def bind_device_query(query_type, primitive, block_dim, *, device, abi: TraversalABI,
-                      native_providers=(), native_requirements=(), **options):
+def bind_device_query(query_type, primitive: DevicePrimitiveSpec[Any, Any, Any], block_dim, *,
+                      device, abi: TraversalABI, native_providers: tuple[NativeHeaderProvider, ...] = (),
+                      native_requirements=(), **options):
     """Bind a device call and register its build requirements on the query."""
     build = query_build_options(primitive, primitive.space, *native_providers, base=abi.build_options,
                                 requirements=native_requirements)

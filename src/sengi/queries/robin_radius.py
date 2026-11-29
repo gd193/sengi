@@ -1,13 +1,14 @@
 """Robin radius traversal and conservative callback policies."""
 from dataclasses import dataclass
-from typing import Generic, Protocol, TypeVar
+from typing import Generic, Protocol, TypeVar, runtime_checkable
 
 import jax.numpy as jnp
 import warp as wp
+from warp.types import type_is_struct
 
-from sengi.warp.native import resolve_native_headers
+from sengi.warp.native import NativeHeaderProvider, resolve_native_headers
 from sengi.boundary.data import _adapter_policy, _check_functions
-from sengi.boundary.robin import CoefficientMeta
+from sengi.boundary.robin import CoefficientMeta, RobinOps
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 from sengi.bvh.traversal.scheduling import make_walk
@@ -38,13 +39,15 @@ class _RobinHandlers:
     resume: wp.Function
 
 
-class RobinPolicy(Protocol[D, ItemT, P, Q, CD, FD]):
+@runtime_checkable
+class RobinPolicy(NativeHeaderProvider, Protocol[D, ItemT, P, Q, CD, FD]):
     """Static Robin policy binding, shared by external and builtin callers."""
 
     def bind(self, primitive, metric): ...
 
 
-class RobinMetric(Protocol[D, ItemT, P, Q, CD, FD]):
+@runtime_checkable
+class RobinMetric(NativeHeaderProvider, Protocol[D, ItemT, P, Q, CD, FD]):
     """Optional static metric capability for conservative Robin policies."""
 
     def bind_robin(self, primitive): ...
@@ -72,18 +75,24 @@ def bind(spec, policy=None, metric=None, *, adapter=None, core_host_type=None,
     if policy is None and (adapter is not None or type(metric) is Euclidean):
         ops = _adapter_policy(primitive, "robin", adapter)
     elif policy is None:
-        bind_robin = getattr(metric, "bind_robin", None)
-        if bind_robin is None:
-            raise TypeError("this metric requires explicit conservative RobinOps or bind_robin")
-        ops = bind_robin(primitive)
-    else:
+        if not isinstance(metric, RobinMetric) or not callable(metric.bind_robin):
+            raise TypeError("this metric requires explicit conservative RobinOps or bind_robin "
+                            "with a native declaration")
+        ops = metric.bind_robin(primitive)
+    elif isinstance(policy, RobinOps):
         ops = policy
-    if hasattr(ops, "bind"):
-        ops = ops.bind(primitive, metric)
+    elif isinstance(policy, RobinPolicy) and callable(policy.bind):
+        ops = policy.bind(primitive, metric)
+    else:
+        raise TypeError("policy must be RobinOps or implement RobinPolicy.bind and declare a native attribute")
+    if not isinstance(ops, RobinOps):
+        raise TypeError("Robin policy or metric must return RobinOps")
     # Equivalent calls that resolve to the same ops share a key unless a provider adds headers.
     declarations = {None, resolve_native_headers(ops)}
     native_providers = []
     for provider in (metric, policy):
+        if provider is None:
+            continue
         declaration = resolve_native_headers(provider)
         if declaration not in declarations:
             declarations.add(declaration)
@@ -100,14 +109,17 @@ def _make_robin_radius(primitive, ops, native_providers, stack_capacity, block_d
     required = (ops.valid, ops.leaf_bound_with_data or ops.primitive_bound,
                 ops.node_visit or ops.node_bound_with_data or ops.node_bound,
                 ops.feature_bound_with_data or ops.feature_bound)
-    if not all(callable(operation) for operation in required):
+    if any(operation is None for operation in required):
         raise TypeError("RobinOps requires validity, primitive, node and feature callbacks")
     _check_functions(ops.valid, ops.node_bound, ops.primitive_bound, ops.feature_bound,
                      ops.node_bound_with_data, ops.feature_bound_with_data, ops.to_score,
                      ops.to_distance, ops.leaf_bound_with_data, ops.node_visit)
     if (ops.to_score is None) != (ops.to_distance is None):
         raise TypeError("RobinOps score conversions must be supplied together")
-    Core, Feature = ops.core_type or BoundaryCore, ops.feature_type or SilhouetteMeta
+    Core = BoundaryCore if ops.core_type is None else ops.core_type
+    Feature = SilhouetteMeta if ops.feature_type is None else ops.feature_type
+    if not type_is_struct(Core) or not type_is_struct(Feature):
+        raise TypeError("Robin core and feature types must be decorated Warp structs")
     for name in ("feature_refs", "node_feature_offset", "node_feature_count"):
         field = Feature.vars.get(name)
         if field is None or not isinstance(field.type, wp.array) or field.type.dtype is not wp.int32 or field.type.ndim != 1:
