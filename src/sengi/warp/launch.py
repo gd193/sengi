@@ -78,7 +78,7 @@ class ArrayQuery(BoundQuery):
         return tuple(v.reshape(shape+v.shape[1:]) for v in values)
 
 
-def array_kernel(name, arguments, body, bindings, *, build, kernel_options=None):
+def array_kernel(name, arguments, body, bindings, *, build):
     """Materialize only the flat FFI signature; algorithms stay Warp functions."""
     declarations = ", ".join(f"{key}: T{i}" for i, (key, _) in enumerate(arguments))
     source = f"def {name}({declarations}):\n" + "\n".join("    " + line for line in body) + "\n"
@@ -87,8 +87,8 @@ def array_kernel(name, arguments, body, bindings, *, build, kernel_options=None)
     namespace = {"__name__": __name__, "wp": wp, "load_array": load_array, "store_array": store_array, **bindings}
     namespace.update({f"T{i}": value for i, (_, value) in enumerate(arguments)})
     exec(compile(source, filename, "exec"), namespace)
-    return wp.kernel(module="unique", enable_backward=False, module_options={"extra_build_options": build},
-                     **(kernel_options or {}))(namespace[name])
+    return wp.kernel(module="unique", enable_backward=False,
+                     module_options={"extra_build_options": build})(namespace[name])
 
 
 def struct_arguments(prefix, struct_type):
@@ -108,7 +108,7 @@ def struct_arrays(value, struct_type):
 
 def bind_query(query_type, name, primitive, inputs, outputs, body, bindings, block_dim, *,
                device, abi: TraversalABI, groups=(), native_providers=(), native_requirements=(),
-               kernel_options=None, **options):
+               **options):
     """Bind an array kernel using the supplied traversal ABI."""
     schemas = (("tree", abi.tree_type), ("geometry", primitive.data_type), *groups)
     arguments = [*inputs, *(arg for prefix, schema in schemas for arg in struct_arguments(prefix, schema)), *outputs]
@@ -117,7 +117,7 @@ def bind_query(query_type, name, primitive, inputs, outputs, body, bindings, blo
     build = query_build_options(primitive, *native_providers, base=abi.build_options,
                                 requirements=native_requirements)
     kernel = array_kernel(name, arguments, ["i = wp.tid()", *body], bindings,
-                          build=build, kernel_options=kernel_options)
+                          build=build)
     return query_type(primitive, block_dim, kernel, len(inputs), len(outputs),
                       device=device, build_options=build, tree_type=abi.tree_type,
                       group_types=tuple(schema for _, schema in groups), **options)

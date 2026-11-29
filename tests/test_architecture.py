@@ -28,7 +28,7 @@ VIOLATION_BASELINE: dict[tuple[str, str, str], int] = {
     ("src/sengi/boundary/data.py", "attribute-probe", "getattr(primitive, 'boundary_adapter')"): 1,
     ("src/sengi/metrics/nearest.py", "attribute-probe", "getattr(primitive, 'normal_sides')"): 1,
     ("src/sengi/metrics/nearest.py", "attribute-probe", "getattr(primitive, 'segment_endpoints')"): 1,
-    ("src/sengi/queries/rays.py", "attribute-probe", "getattr(primitive, 'intersect')"): 2,
+    ("src/sengi/queries/rays.py", "attribute-probe", "getattr(primitive, 'intersect')"): 1,
     ("src/sengi/queries/region.py", "attribute-probe", "getattr(primitive, 'region_policy')"): 1,
     ("src/sengi/warp/launch.py", "attribute-probe", "getattr(self.primitive, 'name')"): 1,
     # Non-capability probes: NearestOps fields, native providers, policy inputs, Warp structs.
@@ -68,8 +68,6 @@ VIOLATION_BASELINE: dict[tuple[str, str, str], int] = {
     ("src/sengi/metrics/nearest.py", "attribute-probe", "getattr(primitive, 'group_leaves')"): 1,
     ("src/sengi/metrics/nearest.py", "attribute-probe", "getattr(primitive, 'point_bounds')"): 2,
     ("src/sengi/queries/rays.py", "attribute-probe", "getattr(primitive, 'group_leaves')"): 1,
-    # Benchmark-backed ray spilling rule.
-    ("src/sengi/queries/rays.py", "identity-check", "ops.intersect is getattr(primitive, 'intersect', None)"): 1,
     # Declared indexed connectivity for boundary packing.
     ("src/sengi/boundary/indexed.py", "attribute-probe", "getattr(data, 'indices')"): 1,
     ("src/sengi/boundary/indexed.py", "attribute-probe", "hasattr(geometry, 'indices')"): 1,

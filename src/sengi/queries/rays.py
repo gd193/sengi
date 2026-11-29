@@ -293,13 +293,9 @@ def _make_ray_query(primitive, mode, ops, exclude, stack_capacity, block_dim):
     excluded = "load_array(excluded, i)" if exclusion else "-1"
     body = [f"wp.static(ray_query)(i, load_array(origins, i), load_array(directions, i), load_array(minimum, i), load_array(maximum, i), {excluded}, "
             f"tree, geometry, {times}, {faces}, out_count, out_status)"]
-    kernel_options = {}
-    if (group_leaves and forward_3d and block_dim == 128 and not exclusion
-            and ops.intersect is getattr(primitive, "intersect", None) and not multiple):
-        kernel_options = {"enable_cuda_smem_spilling": True}
     return bind_query(RayQuery, "ray_kernel", primitive, inputs, outputs, body,
                       {"ray_query": ray_query}, block_dim, abi=TRAVERSAL_ABI, device=device, mode=mode, exclusion=exclusion,
-                      kernel_options=kernel_options, native_providers=(ops,),
+                      native_providers=(ops,),
                       native_requirements=(_RAY_HEADERS.to_build_options(),),
                       components=(("mode", mode),
                                   ("hit_evaluation", "stateful" if multiple else "single"),

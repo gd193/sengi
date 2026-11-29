@@ -14,6 +14,7 @@ from sengi.queries.robin_radius import bind as bind_robin_radius  # noqa: E402
 from sengi.metrics.nearest import Euclidean
 from sengi.queries.domain import RayOps
 from sengi.primitives.segments import Segments
+from sengi.primitives.triangles import Triangles
 from sengi.queries.rays import bind as bind_rays
 from sengi.queries.silhouette import bind as bind_silhouette
 from sengi.queries.star_radius import bind as bind_star_radius
@@ -29,6 +30,14 @@ def test_ray_resolved_defaults_and_options(mode):
     assert query is not bind_rays(bvh.IndexSpec(primitive), mode, block_dim=64)
     assert bind_rays(bvh.IndexSpec(primitive), mode, block_dim=64).block_dim == 64
     assert query is not bind_rays(bvh.IndexSpec(primitive), mode, exclude=True)
+
+
+@pytest.mark.parametrize("block_dim", [64, 128])
+@pytest.mark.parametrize("exclude", [False, True])
+@pytest.mark.parametrize("mode", ["first", "any", "count", "all"])
+def test_ray_kernel_uses_default_spilling(mode, exclude, block_dim):
+    query = bind_rays(bvh.IndexSpec(Triangles()), mode, exclude=exclude, block_dim=block_dim)
+    assert "enable_cuda_smem_spilling" not in query.kernel.options
 
 
 def test_ray_callback_identity():

@@ -221,12 +221,22 @@ Run the baseline defined above with 3 independent runs.
 - The checker requires an acyclic package graph across Python source, typing
   stubs, and native includes. `CYCLE_EDGE_BASELINE` is empty.
 
-### 4. Ray spilling rule
+### 4. Ray spilling rule (implemented)
 
-Benchmark `enable_cuda_smem_spilling` on and off for each ray mode on the
-real meshes. Replace the `block_dim == 128` and `is` gate with the simplest
-declared rule the data supports. Report the option, its condition, and the
-evidence to the owner.
+All ray modes use Warp's default, with `enable_cuda_smem_spilling`
+disabled. This removes the compiler gate based on launch dimensions and
+intersection callback identity, and the now unused `kernel_options`
+forwarding in `array_kernel` and `bind_query`. None of the ray kernels spill
+registers on sm_86 with CUDA 13.4: the SASS of every ray mode is
+byte-identical with and without the option, so the pragma had no effect.
+Register, stack, and spill counts are unchanged (triangle first-hit: 70
+registers, 512 bytes of stack, no spills).
+
+Three interleaved ON/OFF pairs on an RTX 3090 covered first, any, count, and all
+hits on both Bunny and Armadillo at 328k and 1.3m triangles. None of the 16
+cases exceeded max(2 × MAD, 3% of the OFF median) in the same direction in
+all three pairs. Count and all exercised the exclusion-enabled kernels with
+the no-exclusion sentinel.
 
 ### 5. Space records
 
