@@ -4,7 +4,7 @@ from typing import Generic, TypeVar
 import warp as wp
 
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query
-from sengi.primitives.geometry import boxes_overlap
+from sengi.geometry.boxes import boxes_overlap
 from sengi.jax.ffi import _flatten_vec_queries
 from sengi.warp.contracts import make_struct
 from sengi.bvh.traversal.scheduling import make_walk

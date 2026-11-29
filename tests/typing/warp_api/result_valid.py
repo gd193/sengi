@@ -8,7 +8,7 @@ from sengi.bvh.device_tree import DeviceTree
 from sengi.metrics.nearest import Euclidean
 from sengi.queries.results import IdPoint, IdPointResult, ResultPolicy
 from sengi.primitives.points import Points
-from sengi.primitives.data import PointsData3
+from sengi.primitives.points.types import PointsData3
 from sengi.queries.knn import bind as bind_knn
 from sengi.queries.nearest import bind as bind_nearest
 from tests.typing.warp_api.real_extension import (

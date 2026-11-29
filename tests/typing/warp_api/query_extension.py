@@ -19,7 +19,7 @@ from sengi.bvh.device_tree import TreeData
 from tests.typing.warp_api.real_extension import (
     ExternalArrays, VectorArray, external_bounds,
 )
-from sengi.primitives.data import PointsData3
+from sengi.primitives.points.types import PointsData3
 
 @warp_struct
 class Cursor:

@@ -5,7 +5,8 @@ from sengi.warp.contracts import DeviceArray, DeviceArray2D
 from sengi.bvh.device_tree import DeviceTree
 from sengi.metrics.nearest import Euclidean
 from sengi.primitives.points import Points
-from sengi.primitives.data import PointsData3, TrianglesData3, PointsArrays3, TrianglesArrays3
+from sengi.primitives.points.types import PointsData3, PointsArrays3
+from sengi.primitives.triangles.types import TrianglesData3, TrianglesArrays3
 from sengi.primitives.triangles import Triangles
 from sengi.boundary.data import BoundaryCore, SilhouetteMeta, BoundaryCoreData, SilhouetteData
 from sengi.queries.nearest import bind as bind_nearest
@@ -14,7 +15,8 @@ from sengi.queries.rays import bind as bind_rays
 from sengi.queries.classification import bind as bind_classification
 from sengi.queries.star_radius import bind as bind_star_radius
 from sengi.queries.star_radius import StarRadiusQuery
-from sengi.primitives.items import TriangleItem3, SilhouetteItem3
+from sengi.primitives.triangles.types import TriangleItem3
+from sengi.primitives.silhouette_edges.types import SilhouetteItem3
 
 
 def invalid(tree: DeviceTree, geometry: PointsData3, triangles: TrianglesData3,

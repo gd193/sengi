@@ -137,12 +137,13 @@ baselines.
 
 Run the baseline defined above with 3 independent runs.
 
-### 2. Shared geometry infrastructure into `geometry/`
+### 2. Shared geometry infrastructure into `geometry/` (implemented)
 
 - Create `geometry/` with public modules:
   - primitive-neutral host validation and packing from
     `primitives/packing.py`
   - box math from `primitives/geometry.py` (`boxes_overlap`)
+  - coordinate embedding in `geometry/vectors.py`
   - `geometry/native/` for math headers shared by more than one package or
     primitive: `segment_distance.h`, `determinant.h`, the rounding header,
     and the box-distance header
@@ -152,6 +153,12 @@ Run the baseline defined above with 3 independent runs.
   - the concrete types from `primitives/data.py` and `items.py`
   - the per-primitive region tests from `primitives/region.py`, which
     otherwise create circular imports
+  - crossing and frame packing code in `primitives/triangles/crossings.py`
+    and `primitives/triangles/triangle_frames.py`
+  - boundary operations in `primitives/segments/boundary.py` and
+    `primitives/triangles/boundary.py`
+  - primitive-owned headers in `primitives/segments/native/` and
+    `primitives/triangles/native/`
 - Dissolve `primitives/device.py`'s `item_functions(kind: str, ...)`. Each
   primitive defines its own `load` and `bounds_of_item`.
 - Move `boundary/silhouette_edges.py` and its types into `primitives/`.
@@ -162,9 +169,18 @@ Run the baseline defined above with 3 independent runs.
   - generic code may import `geometry/`
   - add a rule that `#include` paths in `native/` headers follow the
     package dependency rules
-- Migrate `benchmarks/adapters/sah_cache.py`, which imports
-  `primitives.packing`.
-- Re-measure: this phase changes item loads.
+- Migrate `benchmarks/adapters/sah_cache.py`, which imported
+  `primitives.packing` and now fingerprints `geometry/packing.py` and the
+  owning primitive's modules.
+- The shared modules are `geometry/packing.py`, `geometry/boxes.py`, and
+  `geometry/vectors.py`.
+  Each of the four built-in primitives owns a `types.py` with its strictly
+  checked host payload, device data, and item declarations. Its region
+  tests and load and bounds operations live with its constructor. The
+  SAH builder version hashes the shared packing, the corresponding primitive
+  and its types, and the triangle frame packing code for triangle builds.
+- Re-measure the affected benchmark rows against the phase 1 baseline after
+  review. This phase relocates the item loads with the same device operations.
 
 ### 3. Remove package import cycles
 

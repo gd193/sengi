@@ -1,5 +1,5 @@
 #pragma once
-#include "../../primitives/native/segment_distance.h"
+#include "../../geometry/native/segment_distance.h"
 
 namespace bvh {
 

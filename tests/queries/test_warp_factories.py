@@ -17,7 +17,7 @@ from sengi.bvh import Config  # noqa: E402
 from sengi.metrics.nearest import Angular, Euclidean, Silhouette
 from sengi.primitives.points import Points
 from sengi.primitives.segments import Segments
-from sengi.boundary.silhouette_edges import SilhouetteEdges
+from sengi.primitives.silhouette_edges import SilhouetteEdges
 from sengi.primitives.triangles import Triangles
 from sengi.queries.nearest import bind as bind_nearest
 from sengi.queries.rays import bind as bind_rays

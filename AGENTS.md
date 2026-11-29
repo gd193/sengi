@@ -55,15 +55,14 @@ before editing it.
   (`configure_query_kernel`), `warp/arrays.py`, `jax/`, the BVH layout in
   `bvh/index.py` and `bvh/device_tree.py`, and query domain types in
   `queries/domain.py`. Shared geometry infrastructure lives in `geometry/`.
-  It holds the `Space2` and `Space3` records, box math, and the public host
-  packing helpers. `primitives/` contains only primitives. Each primitive
-  module owns its device data, item, and host array types. The migration is
-  in progress. Today the shared helpers are still in
-  `primitives/packing.py` and `primitives/geometry.py`. The concrete types
-  are still in `primitives/data.py` and `primitives/items.py`. `primitives/device.py` still selects
-  item functions by a primitive-name string, which is a pre-existing
-  violation. `primitives/spec.py` holds the descriptor hierarchy that is
-  being removed.
+  It holds box math in `geometry/boxes.py`, host packing helpers in
+  `geometry/packing.py`, coordinate embedding in `geometry/vectors.py`,
+  and shared math headers in `geometry/native/`. The `Space2` and `Space3`
+  records are planned for phase 5.
+  `primitives/` contains only primitives except for `primitives/spec.py`,
+  which holds the descriptor hierarchy that is being removed. Each primitive
+  owns its device data, item, and host array types and declares its own device
+  load and bounds operations.
 - **Generic algorithms** work for any primitive that supplies the operations
   they require. They include the traversal engine in `bvh/traversal/`
   (`make_walk`, `make_traversal`, node access, stack, deferred restore), the
@@ -95,7 +94,10 @@ before editing it.
   The migration is in progress. Today the constructors are
   `Points(dimension)`, `Segments(dimension)`, and `Triangles()`. The planar
   quad lives in `tests/primitives/test_warp_external_quad.py`, and
-  `SilhouetteEdges` lives in `boundary/silhouette_edges.py`.
+  `SilhouetteEdges` lives in `primitives/silhouette_edges/`. Boundary
+  operations and native headers live in `primitives/segments/` and
+  `primitives/triangles/`. Triangle crossings and frame packing live in
+  `primitives/triangles/`.
 
 Dependencies point from primitives to generic code to contracts. Generic code
 never imports, names, or detects a concrete primitive. The package graph is
@@ -435,11 +437,10 @@ boundary cases, including ties and values exactly at the cap.
   sufficient. It does not see `isinstance` dispatch, `try/except
   AttributeError`, `getattr` with a computed name, struct field probing,
   assumptions about item layout, or a violation moved within the same
-  baseline key. Review these by hand, together with C++ `#include` paths
-  until the checker covers them. Until phase 2 of the migration, register a
-  new primitive module and its exported type prefixes in the checker. After
-  phase 2, every module under `primitives/` is checked as a primitive
-  automatically. Do not add baseline entries or weaken rules to make a change
+  baseline key. Review these by hand. The checker recognizes every module under
+  `primitives/` except `spec.py` as a primitive module and checks native
+  includes for primitive dependencies and package cycles. Do not add baseline
+  entries or weaken rules to make a change
   pass. When you remove a baselined violation, delete its entry. The test
   fails on stale entries.
 

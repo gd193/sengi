@@ -21,7 +21,7 @@ from sengi.queries.classification import bind as bind_classification
 from sengi.queries.robin_radius import bind as bind_robin_radius
 from tests.typing.warp_api.query_extension import FeatureArrays, robin_valid, robin_node, robin_feature
 from sengi.primitives.points import Points
-from sengi.primitives.data import PointsData3
+from sengi.primitives.points.types import PointsData3
 from tests.typing.warp_api.query_extension import builtin_intersect
 from sengi.primitives.spec import Primitive
 from sengi.bvh.device_tree import DeviceTree

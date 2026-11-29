@@ -12,7 +12,7 @@ import pytest
 import warp as wp
 
 from sengi.primitives.points import Points
-from sengi.primitives.items import PointItem3
+from sengi.primitives.points.types import PointItem3
 from sengi.bvh import Config
 from sengi.bvh.device_tree import DeviceTree
 from sengi.metrics.nearest import Euclidean, NearestCallbacks

@@ -73,7 +73,9 @@ def candidate_functions(k: int, track_slots: bool = False) -> CandidateFunctions
     return CandidateFunctions(storage, insert, add, limit, sort, score, item_id, count, slot)
 
 
-_CANDIDATE_HEADERS = package_headers("queries", "knn_candidates.h")
+_CANDIDATE_HEADERS = package_headers(
+    "queries", "knn_candidates.h", dependencies=("bvh/traversal/native/traversal.h",),
+)
 
 
 def candidate_build_options(candidates: CandidateFunctions, k: int, track_slots: bool):

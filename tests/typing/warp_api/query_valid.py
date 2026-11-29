@@ -28,7 +28,7 @@ from sengi.metrics.nearest import NearestCallbacks
 from tests.typing.warp_api.query_extension import external_adapter, FeatureArrays
 from tests.typing.warp_api.real_extension import external_bound, external_evaluate
 from sengi.primitives.points import Points
-from sengi.primitives.data import PointsData3
+from sengi.primitives.points.types import PointsData3
 from tests.typing.warp_api.query_extension import builtin_intersect
 from sengi.boundary.data import BoundaryCoreData, SilhouetteData
 from sengi.boundary.robin import RobinData

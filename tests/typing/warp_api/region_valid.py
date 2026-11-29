@@ -5,7 +5,7 @@ import warp as wp
 from sengi.queries.domain import ClassificationOps
 from sengi.bvh.device_tree import DeviceTree
 from sengi.primitives.points import Points
-from sengi.primitives.data import PointsData3
+from sengi.primitives.points.types import PointsData3
 from sengi.queries.region import RegionIntersectionPolicy, bind as bind_region
 from sengi.queries.region_classify import bind as bind_region_classify
 from sengi.warp.contracts import warp_func

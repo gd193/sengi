@@ -8,7 +8,7 @@ import pytest
 
 wp = pytest.importorskip("warp")
 from sengi.metrics.nearest import Euclidean, NearestCallbacks
-from sengi.primitives.items import PointItem3
+from sengi.primitives.points.types import PointItem3
 from sengi.primitives.points import Points
 from sengi.primitives.segments import Segments
 from sengi.queries.knn import bind as bind_knn

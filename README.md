@@ -39,7 +39,8 @@ and calls from Warp kernels.
 
 ```text
 src/sengi/
-├── primitives/      Primitive bounds, packing and per-item geometry operations
+├── primitives/      Concrete primitive types, packing and device operations
+├── geometry/        Shared host packing, box operations and native math
 ├── bvh/             SAH and Morton builders, binary index and device tree
 │   └── traversal/   Binary node access, visit order and stack
 ├── kd/              Host k-d tree builders
@@ -51,11 +52,12 @@ src/sengi/
 └── warp/            Warp compilation, array access and kernel launch
 ```
 
-Native headers live in the owning module's `native/` directory. For example,
-triangle projection lives in `primitives/native/triangle_distance.h`, Robin
-radius evaluation for triangles in `primitives/native/triangle_robin.h`, and the binary traversal stack
-in `bvh/traversal/native/traversal.h`. SAH and LBVH produce the same binary
-layout, so a bound query can run on either tree.
+Native headers live in their owning package's `native/` directory. Shared
+math such as segment projection and conservative box distance lives in
+`geometry/native/`. Triangle projection and Robin radius evaluation live in
+`primitives/triangles/native/`, and the binary traversal stack lives in
+`bvh/traversal/native/traversal.h`. SAH and LBVH produce the same binary layout,
+so a bound query can run on either tree.
 
 ## Conda installation
 

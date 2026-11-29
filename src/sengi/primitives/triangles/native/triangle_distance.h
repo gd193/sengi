@@ -1,6 +1,6 @@
 #pragma once
-#include "determinant.h"
-#include "../../metrics/native/rounding.h"
+#include "../../../geometry/native/determinant.h"
+#include "../../../geometry/native/rounding.h"
 
 namespace bvh {
 

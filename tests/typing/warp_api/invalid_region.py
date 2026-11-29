@@ -4,7 +4,7 @@ from sengi.boundary.data import BoundaryData
 import warp as wp
 from sengi.bvh.device_tree import DeviceTree, TreeData
 from sengi.primitives.points import Points
-from sengi.primitives.data import PointsData3
+from sengi.primitives.points.types import PointsData3
 from sengi.queries.region import bind as bind_region
 from sengi.primitives.triangles import Triangles
 from tests.typing.warp_api.real_extension import ExternalArrays, ExternalData

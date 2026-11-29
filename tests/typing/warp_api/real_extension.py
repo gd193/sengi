@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, NamedTuple, Protocol
 import jax
 import numpy as np
 import warp as wp
-from sengi.primitives.items import PointItem3
+from sengi.primitives.points.types import PointItem3
 from sengi.warp.contracts import WarpFunction, WarpType, warp_func, warp_struct
 from tests.typing.warp_api.native_math import squared_distance
 

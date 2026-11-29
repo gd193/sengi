@@ -17,8 +17,8 @@ from sengi.boundary.robin import prepare_robin
 from sengi.bvh.traversal.policy import make_traversal_state
 from sengi.bvh.device_tree import DeviceTree
 from sengi.metrics.nearest import Euclidean
-from sengi.primitives.data import PointsData3
-from sengi.primitives.items import PointItem3
+from sengi.primitives.points.types import PointsData3
+from sengi.primitives.points.types import PointItem3
 from sengi.primitives.points import Points
 from sengi.primitives.segments import Segments
 from sengi.primitives.triangles import Triangles
@@ -56,9 +56,9 @@ def test_builtin_native_requirements_follow_owners():
     }
     triangles = bind_nearest(bvh.IndexSpec(Triangles()))
     triangle_headers = set(map(Path, triangles.build_options.extra_build_dependencies))
-    assert root / "primitives/native/triangle_nearest.h" in triangle_headers
-    assert root / "primitives/native/triangle_distance.h" in triangle_headers
-    assert root / "primitives/native/triangle_robin.h" not in triangle_headers
+    assert root / "primitives/triangles/native/triangle_nearest.h" in triangle_headers
+    assert root / "primitives/triangles/native/triangle_distance.h" in triangle_headers
+    assert root / "primitives/triangles/native/triangle_robin.h" not in triangle_headers
 
 
 def test_configure_query_kernel_replaces_registered_requirements(tmp_path):
@@ -441,7 +441,7 @@ def test_native_radius_reduction_reloads_transitive_header(tmp_path, primitive_n
     headers = (metric_helper, ops_helper, predicate_helper, accumulator_helper)
     assert {path for helper in headers for path in (helper, helper.with_name("entry.h"))} <= dependencies
     if primitive_name == "triangles":
-        native = files("sengi") / "primitives/native"
+        native = files("sengi") / "primitives/triangles/native"
         assert {native / "triangle_nearest.h", native / "triangle_distance.h"} <= dependencies
 
     reduce = reduction.device

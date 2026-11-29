@@ -9,7 +9,7 @@ from sengi.warp.native import NativeHeaders
 from sengi.warp.contracts import WarpFunction, make_struct
 from sengi.jax.ffi import _flatten_vec_queries
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query
-from sengi.primitives.geometry import boxes_overlap
+from sengi.geometry.boxes import boxes_overlap
 from sengi.bvh.traversal.policy import make_traversal
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 

@@ -3,7 +3,7 @@ from sengi import bvh
 from typing import Callable, assert_type
 import warp as wp
 from sengi.metrics.nearest import NearestCallbacks, NearestOps, NearestPolicy
-from sengi.primitives.items import PointItem3
+from sengi.primitives.points.types import PointItem3
 from sengi.primitives.points import Points
 from sengi.warp.contracts import PrimitiveSpec, WarpFunction, as_warp_function, warp_func
 from sengi.queries.nearest import bind as bind_nearest

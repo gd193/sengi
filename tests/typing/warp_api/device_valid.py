@@ -7,7 +7,8 @@ from sengi.warp.device import configure_query_kernel
 from sengi.bvh.device_tree import DeviceTree
 from sengi.metrics.nearest import Euclidean
 from sengi.primitives.points import Points
-from sengi.primitives.data import PointsData3, TrianglesData3
+from sengi.primitives.points.types import PointsData3
+from sengi.primitives.triangles.types import TrianglesData3
 from sengi.primitives.triangles import Triangles
 from sengi.boundary.data import BoundaryCore, SilhouetteMeta
 from sengi.boundary.sampling import SamplingMeta

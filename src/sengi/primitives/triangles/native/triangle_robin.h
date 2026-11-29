@@ -1,7 +1,7 @@
 #pragma once
 #include "triangle_distance.h"
-#include "../../metrics/native/box_distance.h"
-#include "../../bvh/traversal/native/traversal.h"
+#include "../../../geometry/native/box_distance.h"
+#include "../../../bvh/traversal/native/traversal.h"
 
 namespace bvh {
 

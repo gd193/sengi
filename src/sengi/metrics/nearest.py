@@ -59,7 +59,7 @@ class NearestPredicate(Protocol[DeviceDataT, ItemT, PointT, QueryT]):
 
 
 _BOX_HEADERS = package_headers(
-    "metrics", "box_distance.h", dependencies=("metrics/native/rounding.h",),
+    "geometry", "box_distance.h", dependencies=("geometry/native/rounding.h",),
 )
 _ANGULAR_HEADERS = package_headers("metrics", "angular.h")
 

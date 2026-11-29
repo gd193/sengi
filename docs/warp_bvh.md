@@ -135,9 +135,11 @@ A custom primitive implements the typed
 device data type, and device callbacks for loading items and accessing item
 bounds. The immutable `Primitive` descriptor from `sengi.primitives.spec`
 accepts these operations directly. Add a geometric callback only when a
-query needs it. Use the concrete item types in `sengi.primitives.items` for
-extensions to built-in primitives. Triangle items expose their original
-vertices through `a`, `b` and `c`.
+query needs it. Each built-in primitive defines its concrete host payload,
+device data, and item types in its `types` module. For example, use
+`sengi.primitives.triangles.types.TriangleItem3` for callbacks that access
+original triangle vertices through `a`, `b` and `c`. The
+`sengi.geometry.packing` module provides shared host validation and packing.
 
 ### Native provider headers
 
@@ -188,7 +190,7 @@ import warp as wp
 
 from sengi import bvh, queries
 from sengi.metrics.nearest import NearestCallbacks
-from sengi.primitives.items import PointItem3
+from sengi.primitives.points.types import PointItem3
 from sengi.primitives.points import Points
 from sengi.warp.contracts import warp_func
 

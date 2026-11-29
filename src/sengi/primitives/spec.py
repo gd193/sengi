@@ -43,7 +43,6 @@ class Primitive(Generic[HostDataT, DeviceDataT, ItemT, PointT]):
     region_policy: "RegionIntersectionPolicy[DeviceDataT] | None" = None
     point_bounds: bool = False
     name: str = "primitive"
-    payload_type: Any = None
     prepare_indexed: Callable[[Any, Any], HostDataT] | None = None
 
     score_euclidean_at: WarpFunction[[PointT, DeviceDataT, int], wp.float64] | None = None

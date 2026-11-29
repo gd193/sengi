@@ -11,7 +11,7 @@ from benchmarks.adapters.sengi import prepare, prepare_boundary  # noqa: E402
 from benchmarks.workloads import builtin_geometry  # noqa: E402
 from sengi.bvh.device_tree import DeviceTree
 from sengi.metrics.nearest import Euclidean
-from sengi.primitives.items import PointItem3
+from sengi.primitives.points.types import PointItem3
 from sengi.primitives.points import Points
 from sengi.warp.device import configure_query_kernel
 from sengi.queries.boundary_sample import bind as bind_boundary_sample

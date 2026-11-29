@@ -1,5 +1,5 @@
 #pragma once
-#include "determinant.h"
+#include "../../../geometry/native/determinant.h"
 
 namespace bvh {
 

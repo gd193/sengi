@@ -104,7 +104,7 @@ def indexed_silhouette(core, tree, feature_keys):
 
 _SILHOUETTE_HEADERS = package_headers(
     "boundary", "silhouette.h",
-    dependencies=("primitives/native/segment_distance.h",),
+    dependencies=("geometry/native/segment_distance.h",),
 )
 
 

@@ -4,12 +4,34 @@ from typing import Any, Literal, overload
 
 import warp as wp
 
-from sengi.primitives.data import PointsArrays2, PointsArrays3, PointsData2, PointsData3
-from sengi.primitives.device import item_functions
-from sengi.primitives.items import PointItem2, PointItem3
-from sengi.primitives.packing import _array_bounds, _array_data, _array_pack
+from sengi.geometry.packing import array_bounds, array_data, array_pack
+from sengi.geometry.vectors import vec3_embedding
+from sengi.primitives.points.types import PointsData2, PointsData3, PointsArrays2, PointsArrays3, PointItem2, PointItem3
 from sengi.primitives.spec import ArrayPrimitive
+from sengi.warp.arrays import load_array
 from sengi.warp.contracts import as_warp_function
+
+
+@wp.func
+def _inside(p: wp.vec3, lo: wp.vec3, hi: wp.vec3) -> bool:
+    return (lo[0] <= p[0] and p[0] <= hi[0] and
+            lo[1] <= p[1] and p[1] <= hi[1] and
+            lo[2] <= p[2] and p[2] <= hi[2])
+
+
+@wp.func
+def point2_intersects(data: PointsData2, slot: int, lo: wp.vec3, hi: wp.vec3) -> bool:
+    a = load_array(data.a, slot)
+    return _inside(wp.vec3(a[0], a[1], 0.0), lo, hi)
+
+
+@wp.func
+def point3_intersects(data: PointsData3, slot: int, lo: wp.vec3, hi: wp.vec3) -> bool:
+    return _inside(load_array(data.a, slot), lo, hi)
+
+
+def _point_bounds(data: PointsArrays2 | PointsArrays3):
+    return array_bounds(data.a)
 
 
 @overload
@@ -32,9 +54,19 @@ def _points(dimension: int) -> ArrayPrimitive[Any, Any, Any, Any]:
         else (PointsData3, PointsArrays3, PointItem3)
     )
     from sengi.queries.region import RegionIntersectionPolicy
-    from sengi.primitives.region import point2_intersects, point3_intersects
 
-    functions = item_functions("points", dimension, Data, Item)
+    embed = vec3_embedding(dimension)
+
+    @wp.func
+    def load(data: Data, index: int):
+        value = Item()
+        value.a = load_array(data.a, index)
+        return value
+
+    @wp.func
+    def bounds_of_item(item: Item):
+        point = embed(item.a)
+        return point, point
 
     @wp.func
     def endpoints(item: Any):
@@ -47,9 +79,9 @@ def _points(dimension: int) -> ArrayPrimitive[Any, Any, Any, Any]:
     return ArrayPrimitive(
         dimension=dimension, point_type=Vec, data_type=Data, item_type=Item,
         region_policy=RegionIntersectionPolicy(as_warp_function(point2_intersects if dimension == 2 else point3_intersects)),
-        load=functions.load, bounds_of_item=functions.bounds,
-        host_bounds=_array_bounds, host_pack=_array_pack,
+        load=as_warp_function(load), bounds_of_item=as_warp_function(bounds_of_item),
+        host_bounds=_point_bounds, host_pack=array_pack,
         closest_euclidean=as_warp_function(closest), segment_endpoints=as_warp_function(endpoints),
-        point_bounds=True, name="points", payload_type=Payload,
-        prepare_data=_array_data(Payload, dimension, 1, "points"),
+        point_bounds=True, name="points",
+        prepare_data=array_data(Payload, dimension, 1, "points"),
     )

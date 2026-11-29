@@ -12,7 +12,7 @@ from dataclasses import replace
 
 from sengi import bvh
 from sengi.bvh.device_tree import DeviceTree
-from sengi.primitives.data import PointsData3
+from sengi.primitives.points.types import PointsData3
 from sengi.primitives.points import Points
 from sengi.primitives.segments import Segments
 from sengi.primitives.triangles import Triangles

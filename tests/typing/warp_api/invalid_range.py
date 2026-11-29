@@ -4,7 +4,7 @@ import warp as wp
 from sengi.bvh.device_tree import DeviceTree
 from sengi.metrics.nearest import Euclidean
 from sengi.primitives.points import Points
-from sengi.primitives.data import PointsData3
+from sengi.primitives.points.types import PointsData3
 from sengi.primitives.triangles import Triangles
 from sengi.warp.contracts import WarpRef, warp_struct
 from sengi.warp.device import configure_query_kernel

@@ -56,8 +56,8 @@ def classification(primitive):
     @wp.func_native("return bvh::classify_triangle(point, meta, slot);")
     def event(point: wp.vec3, geometry: Geometry, slot: int, original: int, meta: BoundaryCore) -> int: ...
 
-    headers = package_headers("primitives", "triangle_classification.h",
-                              dependencies=("primitives/native/triangle_crossing.h", "primitives/native/determinant.h",))
+    headers = package_headers("primitives/triangles", "triangle_classification.h",
+                              dependencies=("primitives/triangles/native/triangle_crossing.h", "geometry/native/determinant.h",))
     return ClassificationOps(BoundaryCore, closed, event, native=headers)
 
 
@@ -80,11 +80,11 @@ def measure(primitive):
 
 
 _ROBIN_HEADERS = package_headers(
-    "primitives", "triangle_robin.h", "silhouette.h",
+    "primitives/triangles", "triangle_robin.h", "silhouette.h",
     include_owners=("boundary",),
-    dependencies=("primitives/native/triangle_distance.h", "primitives/native/determinant.h",
-                  "metrics/native/box_distance.h", "metrics/native/rounding.h",
-                  "primitives/native/segment_distance.h"),
+    dependencies=("primitives/triangles/native/triangle_distance.h", "geometry/native/determinant.h",
+                  "geometry/native/box_distance.h", "geometry/native/rounding.h",
+                  "geometry/native/segment_distance.h", "bvh/traversal/native/traversal.h"),
 )
 
 

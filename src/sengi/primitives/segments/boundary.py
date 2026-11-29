@@ -41,8 +41,8 @@ def classification(primitive):
     @wp.func_native("return bvh::classify_segment(point, meta, slot);")
     def event(point: wp.vec2, geometry: Geometry, slot: int, original: int, meta: BoundaryCore) -> int: ...
 
-    headers = package_headers("primitives", "segment_classification.h",
-                              dependencies=("primitives/native/determinant.h",))
+    headers = package_headers("primitives/segments", "segment_classification.h",
+                              dependencies=("geometry/native/determinant.h",))
     return ClassificationOps(BoundaryCore, closed, event, native=headers)
 
 
@@ -59,7 +59,7 @@ def measure(primitive):
 
 _ROBIN_HEADERS = package_headers(
     "boundary", "silhouette.h",
-    dependencies=("primitives/native/segment_distance.h",),
+    dependencies=("geometry/native/segment_distance.h",),
 )
 
 

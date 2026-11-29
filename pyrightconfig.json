@@ -1,7 +1,10 @@
 {
   "include": [
     "src/sengi/warp/contracts.py",
-    "src/sengi/primitives/items.py",
+    "src/sengi/primitives/points/types.py",
+    "src/sengi/primitives/segments/types.py",
+    "src/sengi/primitives/triangles/types.py",
+    "src/sengi/primitives/silhouette_edges/types.py",
     "src/sengi/metrics/nearest.pyi",
     "src/sengi/queries/nearest.pyi",
     "src/sengi/queries/overlap.pyi",
@@ -16,7 +19,8 @@
     "src/sengi/boundary/robin.pyi",
     "src/sengi/queries/classification.pyi",
     "src/sengi/boundary/data.pyi",
-    "src/sengi/primitives/data.py",
+    "src/sengi/geometry/packing.py",
+    "src/sengi/geometry/vectors.py",
     "src/sengi/bvh/device_tree.pyi",
     "src/sengi/bvh/index.py",
     "src/sengi/queries/knn.pyi",

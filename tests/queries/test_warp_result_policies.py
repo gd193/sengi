@@ -10,7 +10,8 @@ wp = pytest.importorskip("warp")
 
 from sengi.bvh.device_tree import DeviceTree
 from sengi.metrics.nearest import Euclidean
-from sengi.primitives.items import PointItem3, TriangleItem3
+from sengi.primitives.points.types import PointItem3
+from sengi.primitives.triangles.types import TriangleItem3
 from sengi.primitives.points import Points
 from sengi.primitives.triangles import Triangles
 from sengi.queries.results import IdPoint

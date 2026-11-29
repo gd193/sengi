@@ -4,9 +4,9 @@ from typing import assert_type
 import warp as wp
 from sengi.bvh.device_tree import DeviceTree
 from sengi.metrics.nearest import Euclidean
-from sengi.primitives.items import PointItem3
+from sengi.primitives.points.types import PointItem3
 from sengi.primitives.points import Points
-from sengi.primitives.data import PointsData3
+from sengi.primitives.points.types import PointsData3
 from sengi.queries.radius import RadiusAccumulator
 from sengi.warp.contracts import WarpRef, warp_func, warp_struct
 from sengi.warp.device import configure_query_kernel

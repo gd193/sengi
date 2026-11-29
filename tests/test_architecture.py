@@ -1,14 +1,15 @@
 """Static checks for the architecture rules in AGENTS.md.
 
 Generic code (everything under ``src/sengi`` outside ``primitives/``) must
-not depend on, detect, or probe concrete primitive providers, and packages
-must not form new import cycles. Fix a failure in the owning layer; do not
-extend the baselines below. Baseline entries are known violations scheduled
-for removal and must be deleted as soon as they are fixed.
+not depend on, detect, or probe concrete primitive providers, and Python imports
+and native includes must not form new package cycles. Fix a failure in the
+owning layer; do not extend the baselines below. Baseline entries are known
+violations scheduled for removal and must be deleted as soon as they are fixed.
 """
 from __future__ import annotations
 
 import ast
+import re
 from collections import Counter
 from functools import cache
 from pathlib import Path
@@ -16,16 +17,6 @@ from pathlib import Path
 SOURCE = Path(__file__).resolve().parents[1] / "src" / "sengi"
 PROVIDER_PACKAGE = "primitives"
 
-# Built-in provider modules. Shared primitive infrastructure (spec, device,
-# packing, geometry, data, items) stays importable from generic code.
-PROVIDER_MODULES = frozenset({
-    "sengi.primitives.points", "sengi.primitives.segments", "sengi.primitives.triangles",
-    "sengi.primitives.segment_boundary", "sengi.primitives.triangle_boundary",
-    "sengi.primitives.triangle_frames", "sengi.primitives.crossings", "sengi.primitives.region",
-})
-# Concrete built-in types exported from shared primitive modules.
-PROVIDER_NAME_PREFIXES = ("Point", "Segment", "Triangle")
-SHARED_TYPE_MODULES = frozenset({"sengi.primitives", "sengi.primitives.data", "sengi.primitives.items"})
 # Names that refer to a provider or its bound operations in generic code.
 PROVIDER_ROOTS = frozenset({"primitive", "ops"})
 
@@ -61,16 +52,16 @@ VIOLATION_BASELINE: dict[tuple[str, str, str], int] = {
     ("src/sengi/metrics/nearest.py", "attribute-probe", "getattr(primitive, 'closest_euclidean_at')"): 1,
     ("src/sengi/metrics/nearest.py", "attribute-probe", "getattr(primitive, 'score_euclidean_at')"): 1,
     ("src/sengi/queries/nearest.py", "attribute-probe", "getattr(ops, 'bind_fused')"): 1,
-    ("src/sengi/primitives/triangles.py", "identity-check", "primitive.bounds_of_item is item_bounds"): 1,
-    ("src/sengi/primitives/triangles.py", "identity-check", "primitive.closest_euclidean is closest"): 1,
-    ("src/sengi/primitives/triangles.py", "identity-check", "primitive.closest_euclidean_at is closest_at"): 1,
-    ("src/sengi/primitives/triangles.py", "identity-check", "primitive.data_type is Data"): 1,
-    ("src/sengi/primitives/triangles.py", "identity-check", "primitive.host_bounds is host_bounds"): 1,
-    ("src/sengi/primitives/triangles.py", "identity-check", "primitive.host_pack is host_pack"): 1,
-    ("src/sengi/primitives/triangles.py", "identity-check", "primitive.item_type is Item"): 1,
-    ("src/sengi/primitives/triangles.py", "identity-check", "primitive.load is load"): 1,
-    ("src/sengi/primitives/triangles.py", "identity-check", "primitive.point_type is Vec"): 1,
-    ("src/sengi/primitives/triangles.py", "identity-check", "primitive.score_euclidean_at is score_at"): 1,
+    ("src/sengi/primitives/triangles/__init__.py", "identity-check", "primitive.bounds_of_item is item_bounds"): 1,
+    ("src/sengi/primitives/triangles/__init__.py", "identity-check", "primitive.closest_euclidean is closest"): 1,
+    ("src/sengi/primitives/triangles/__init__.py", "identity-check", "primitive.closest_euclidean_at is closest_at"): 1,
+    ("src/sengi/primitives/triangles/__init__.py", "identity-check", "primitive.data_type is Data"): 1,
+    ("src/sengi/primitives/triangles/__init__.py", "identity-check", "primitive.host_bounds is host_bounds"): 1,
+    ("src/sengi/primitives/triangles/__init__.py", "identity-check", "primitive.host_pack is host_pack"): 1,
+    ("src/sengi/primitives/triangles/__init__.py", "identity-check", "primitive.item_type is Item"): 1,
+    ("src/sengi/primitives/triangles/__init__.py", "identity-check", "primitive.load is load"): 1,
+    ("src/sengi/primitives/triangles/__init__.py", "identity-check", "primitive.point_type is Vec"): 1,
+    ("src/sengi/primitives/triangles/__init__.py", "identity-check", "primitive.score_euclidean_at is score_at"): 1,
     # One hint record replaces point_bounds, group_leaves, and cache_nearest_bounds.
     ("src/sengi/metrics/nearest.py", "attribute-probe", "getattr(primitive, 'cache_nearest_bounds')"): 1,
     ("src/sengi/metrics/nearest.py", "attribute-probe", "getattr(primitive, 'group_leaves')"): 1,
@@ -85,13 +76,9 @@ VIOLATION_BASELINE: dict[tuple[str, str, str], int] = {
 
 # Cross-package import edges that already lie on an import cycle.
 CYCLE_EDGE_BASELINE: frozenset[tuple[str, str]] = frozenset({
-    ("boundary", "bvh"), ("boundary", "metrics"), ("boundary", "primitives"), ("boundary", "warp"),
+    ("boundary", "bvh"), ("boundary", "metrics"), ("boundary", "warp"),
     ("bvh", "boundary"), ("bvh", "warp"),
     ("metrics", "bvh"), ("metrics", "warp"),
-    ("primitives", "boundary"), ("primitives", "bvh"), ("primitives", "metrics"),
-    ("primitives", "queries"), ("primitives", "warp"),
-    ("queries", "boundary"), ("queries", "bvh"), ("queries", "metrics"),
-    ("queries", "primitives"), ("queries", "warp"),
     ("warp", "bvh"),
 })
 
@@ -120,6 +107,13 @@ def _sources() -> tuple[tuple[Path, ast.Module], ...]:
 def _package(path: Path) -> str | None:
     parts = path.relative_to(SOURCE).parts
     return parts[0] if len(parts) > 1 else None
+
+
+def _provider_module(module: str) -> bool:
+    package = f"sengi.{PROVIDER_PACKAGE}"
+    spec = f"{package}.spec"
+    return ((module == package or module.startswith(f"{package}."))
+            and module != spec and not module.startswith(f"{spec}."))
 
 
 def _imports(path: Path, tree: ast.Module):
@@ -155,13 +149,12 @@ def _string_operand(node: ast.expr) -> bool:
 
 
 def _violations(path: Path, tree: ast.Module):
-    generic = _package(path) != PROVIDER_PACKAGE
+    generic = not _provider_module(_module_name(path))
     if generic:
         for module, name in _imports(path, tree):
-            if module in PROVIDER_MODULES or f"{module}.{name}" in PROVIDER_MODULES:
-                yield "provider-import", module if name is None else f"{module}.{name}"
-            elif module in SHARED_TYPE_MODULES and name and name.startswith(PROVIDER_NAME_PREFIXES):
-                yield "provider-import", f"{module}.{name}"
+            imported = module if name is None else f"{module}.{name}"
+            if _provider_module(imported):
+                yield "provider-import", imported
     for node in ast.walk(tree):
         if (generic and isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                 and node.func.id in ("getattr", "hasattr") and len(node.args) >= 2
@@ -201,8 +194,57 @@ def package_edges() -> set[tuple[str, str]]:
     return edges
 
 
-def cycle_edges() -> set[tuple[str, str]]:
-    edges = package_edges()
+_CPP_TOKENS = re.compile(
+    r'(?P<comment>//[^\n]*|/\*.*?\*/)'
+    r'|(?P<raw_string>R"(?P<delimiter>[^\s()\\]{0,16})\(.*?\)(?P=delimiter)")'
+    r'|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'',
+    re.DOTALL,
+)
+_INCLUDE = re.compile(r'^[^\S\n]*#[^\S\n]*include[^\S\n]*(?:"([^"\n]+)"|<([^>\n]+)>)', re.MULTILINE)
+
+
+def _included_headers(path: Path, text: str, include_dirs: tuple[Path, ...]):
+    # C++ splices physical lines before replacing comments with whitespace.
+    text = re.sub(r"\\\r?\n", "", text)
+    text = _CPP_TOKENS.sub(
+        lambda token: " " if token["comment"] else '""' if token["raw_string"] else token[0],
+        text,
+    )
+    for quoted, angled in _INCLUDE.findall(text):
+        name = quoted or angled
+        local = (path.parent / name).resolve()
+        if quoted and local.is_relative_to(SOURCE) and local.is_file():
+            yield local
+            continue
+        # Cross-package includes can also be relative to the source or a
+        # native include directory. External headers have no package edge.
+        for directory in include_dirs:
+            target = (directory / name).resolve()
+            if target.is_relative_to(SOURCE) and target.is_file():
+                yield target
+
+
+def _native_dependencies():
+    native_dirs = tuple(path for path in SOURCE.rglob("native") if path.is_dir())
+    include_dirs = (SOURCE, *native_dirs)
+    for directory in native_dirs:
+        for path in directory.rglob("*"):
+            if path.suffix not in {".h", ".hh", ".hpp", ".hxx", ".cuh", ".inl"} or not path.is_file():
+                continue
+            for target in _included_headers(path, path.read_text(), include_dirs):
+                yield path, target
+
+
+def _native_provider_include(source: Path, target: Path) -> bool:
+    return _package(source) != PROVIDER_PACKAGE and _package(target) == PROVIDER_PACKAGE
+
+
+def _native_package_edges(dependencies) -> set[tuple[str, str]]:
+    return {(a, b) for source, target in dependencies
+            if (a := _package(source)) and (b := _package(target)) and a != b}
+
+
+def cycle_edges(edges: set[tuple[str, str]]) -> set[tuple[str, str]]:
     graph: dict[str, set[str]] = {}
     for a, b in edges:
         graph.setdefault(a, set()).add(b)
@@ -240,13 +282,22 @@ def test_generic_code_does_not_depend_on_providers():
 
 def test_no_new_package_import_cycles():
     """AGENTS.md: dependencies point from providers to generic code to contracts."""
-    actual = cycle_edges()
+    actual = cycle_edges(package_edges() | _native_package_edges(_native_dependencies()))
     new = actual - CYCLE_EDGE_BASELINE
     fixed = CYCLE_EDGE_BASELINE - actual
-    assert not new, ("new cross-package imports that close an import cycle; depend on a "
+    assert not new, ("new cross-package dependencies that close a package cycle; depend on a "
                      "lower layer or move the shared type down:\n" + _format(new))
     assert not fixed, ("cycle edges removed; delete them from CYCLE_EDGE_BASELINE:\n"
                        + _format(fixed))
+
+
+def test_native_header_dependencies_follow_package_rules():
+    dependencies = tuple(_native_dependencies())
+    forbidden = [(source.relative_to(SOURCE), target.relative_to(SOURCE))
+                 for source, target in dependencies if _native_provider_include(source, target)]
+    assert not forbidden, "generic headers include primitive headers:\n" + _format(forbidden)
+    cycles = cycle_edges(_native_package_edges(dependencies))
+    assert not cycles, "native includes close a package cycle:\n" + _format(cycles)
 
 
 def test_rules_detect_known_patterns():
@@ -255,7 +306,9 @@ def test_rules_detect_known_patterns():
     tree = ast.parse(
         "from sengi.primitives.triangles import Triangles\n"
         "from sengi.primitives import Points\n"
-        "from ..primitives.items import TriangleItem3\n"
+        "from ..primitives.arbitrary_provider import ArbitraryItem\n"
+        "from sengi.primitives.spec import Primitive\n"
+        "from sengi.geometry.boxes import boxes_overlap\n"
         "flag = getattr(primitive, 'group_leaves', False)\n"
         "if primitive.name == 'triangles': pass\n"
         "fast = ops.intersect is getattr(primitive, 'intersect', None)\n"
@@ -267,3 +320,40 @@ def test_rules_detect_known_patterns():
                              "name-dispatch": 1, "identity-check": 1})
     provider = SOURCE / PROVIDER_PACKAGE / "example.py"
     assert [rule for rule, _ in _violations(provider, tree)] == ["identity-check"]
+
+
+def test_native_rules_detect_primitive_includes_and_package_cycles():
+    source = SOURCE / "geometry/native/example.h"
+    primitive = SOURCE / "primitives/triangles/native/triangle_distance.h"
+    targets = list(_included_headers(
+        source, '#include "builtin.h"\n# include "../../primitives/triangles/native/triangle_distance.h"\n',
+        (SOURCE,),
+    ))
+    assert targets == [primitive]
+    assert _native_provider_include(source, primitive)
+    assert not _native_provider_include(primitive, source)
+    edges = _native_package_edges([(source, primitive), (primitive, source)])
+    assert edges == {("geometry", "primitives"), ("primitives", "geometry")}
+    assert cycle_edges(edges) == edges
+
+
+def test_native_include_directives_respect_comments_and_continuations():
+    source = SOURCE / "geometry/native/example.h"
+    primitive = SOURCE / "primitives/triangles/native/triangle_distance.h"
+    directories = (SOURCE, primitive.parent)
+    commented_out = (
+        '// #include "triangle_distance.h"\n'
+        '/*\n#include "triangle_distance.h"\n*/\n'
+        '// continued comment \\\n#include "triangle_distance.h"\n'
+        'auto example = R"cpp(\n#include "triangle_distance.h"\n)cpp";\n'
+    )
+    assert list(_included_headers(source, commented_out, directories)) == []
+
+    inline_comment = (
+        'auto example = "escaped quote \\" /*";\n'
+        '#inc\\\nlude /* owner\n*/ "../../primitives/triangles/native/triangle_distance.h"\n'
+    )
+    assert list(_included_headers(source, inline_comment, directories)) == [primitive]
+
+    for directive in ('#include "triangle_distance.h"', '#include <triangle_distance.h>'):
+        assert list(_included_headers(source, directive, directories)) == [primitive]

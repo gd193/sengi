@@ -10,7 +10,7 @@ wp = pytest.importorskip("warp")
 
 from sengi.metrics.nearest import Euclidean
 from sengi.primitives.points import Points
-from sengi.primitives.items import TriangleItem3
+from sengi.primitives.triangles.types import TriangleItem3
 from sengi.primitives.triangles import Triangles
 from sengi.queries.knn import bind as bind_knn
 from sengi.queries.nearest import bind as bind_nearest

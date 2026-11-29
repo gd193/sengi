@@ -12,12 +12,12 @@ from benchmarks.cases import CATALOG
 from sengi import bvh
 from sengi.boundary.robin import prepare_robin
 from sengi.boundary.sampling import prepare_boundary_sample
-from sengi.boundary.silhouette_edges import SilhouetteEdges
+from sengi.primitives.silhouette_edges import SilhouetteEdges
 from sengi.bvh import Config
 from sengi.bvh.device_tree import DeviceTree
 from sengi.bvh.traversal.policy import make_traversal_state
 from sengi.metrics.nearest import Angular, Euclidean
-from sengi.primitives.items import TriangleItem3
+from sengi.primitives.triangles.types import TriangleItem3
 from sengi.primitives.points import Points
 from sengi.primitives.segments import Segments
 from sengi.primitives.triangles import Triangles
