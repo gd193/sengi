@@ -1,55 +1,112 @@
-"""Static nearest-query policies; bounds and minimizers share score units."""
+"""Statically bound metric operations in a common float32 score domain."""
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, Callable, Generic, Protocol, TypeVar
-
-from sengi.warp.native import NativeHeaders, package_headers
-from sengi.warp.contracts import FusedNearestOps, PrimitiveSpec, WarpFunction, WarpType
+from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar, runtime_checkable
 
 import warp as wp
 
+from sengi.warp.contracts import (
+    DevicePrimitiveSpec, PrimitiveSpec, WarpFunction, WarpType, resolve_capability,
+)
+from sengi.warp.native import NativeHeaders, package_headers
+
+if TYPE_CHECKING:
+    from sengi.bvh.device_tree import DeviceTree
 
 QueryT = TypeVar("QueryT")
 ItemT = TypeVar("ItemT")
 PointT = TypeVar("PointT")
-DeviceDataT = TypeVar("DeviceDataT")
 HostDataT = TypeVar("HostDataT")
+DeviceDataT = TypeVar("DeviceDataT")
+CandidateT = TypeVar("CandidateT")
+PrimitiveIn = TypeVar("PrimitiveIn", contravariant=True)
 
 
 @dataclass(frozen=True)
-class NearestOps(Generic[QueryT, ItemT, PointT]):
-    query_type: WarpType[QueryT]
-    query_shape: tuple[int, ...]
-    valid: WarpFunction[[QueryT], bool]
-    node_bound: WarpFunction[[QueryT, wp.vec3, wp.vec3], float]
-    closest: WarpFunction[[QueryT, ItemT], tuple[PointT, float]]
-    to_score: WarpFunction[[float], float]
-    to_distance: WarpFunction[[float], float]
-    cull_limit: WarpFunction[[QueryT, float], float]
-    node_bound_with_data: WarpFunction[..., float] | None = None
-    viewpoint: WarpFunction[[QueryT], wp.vec3] | None = None
-    cull_items: bool = True
-    node_filter: WarpFunction[..., bool] | None = None
-    group_leaves: bool = False
-    cache_nearest_bounds: bool = True
-    # Slot-based evaluation keeps coordinate reconstruction out of selection.
-    score_at: WarpFunction[[QueryT, Any, int], float] | None = None
-    point_at: WarpFunction[[QueryT, Any, int], PointT] | None = None
-    # Single-nearest resolves this optional capability before generating its walker.
-    bind_fused: Callable[
-        ["NearestOps[QueryT, ItemT, PointT]"], FusedNearestOps[QueryT, Any, ItemT, PointT] | None,
-    ] | None = None
-
+class NodeFilter(Generic[QueryT, DeviceDataT]):
+    accepts: WarpFunction[[QueryT, "DeviceTree", DeviceDataT, int], bool]
     native: NativeHeaders | None = None
 
 
-class NearestPolicy(Protocol[DeviceDataT, ItemT, PointT, QueryT]):
-    def bind(self, primitive: PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT]) -> NearestOps[QueryT, ItemT, PointT]: ...
+@dataclass(frozen=True)
+class NodeRefinement(Generic[QueryT, DeviceDataT]):
+    bound: WarpFunction[[QueryT, "DeviceTree", DeviceDataT, int], float]
+    native: NativeHeaders | None = None
 
 
-class NearestPredicate(Protocol[DeviceDataT, ItemT, PointT, QueryT]):
-    def bind(self, primitive: PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT],
-             ops: NearestOps[QueryT, ItemT, PointT]) -> WarpFunction[[QueryT, ItemT], bool]: ...
+@dataclass(frozen=True)
+class ItemCull(Generic[QueryT]):
+    limit: WarpFunction[[QueryT, float], float]
+
+
+@dataclass(frozen=True)
+class Viewpoint(Generic[QueryT]):
+    project: WarpFunction[[QueryT], wp.vec3]
+
+
+@dataclass(frozen=True)
+class PredicateContext(Generic[QueryT]):
+    query_type: WarpType[QueryT]
+    viewpoint: tuple[Viewpoint[QueryT]] | tuple[()] = ()
+
+
+@dataclass(frozen=True)
+class MetricOps(Generic[QueryT, DeviceDataT, ItemT, CandidateT, PointT]):
+    """Both evaluate forms return a candidate and score without rescoring winners.
+
+    Finite negative scores reject, nonfinite scores fail, and scores equal to
+    the current limit remain eligible. Finalize receives only accepted candidates.
+    """
+
+    query_type: WarpType[QueryT]
+    query_shape: tuple[int, ...]
+    candidate_type: WarpType[CandidateT]
+    valid: WarpFunction[[QueryT], bool]
+    node_bound: WarpFunction[[QueryT, wp.vec3, wp.vec3], float]
+    evaluate: WarpFunction[[QueryT, DeviceDataT, int, float], tuple[CandidateT, float]]
+    evaluate_item: WarpFunction[[QueryT, ItemT, float], tuple[CandidateT, float]]
+    finalize: WarpFunction[[QueryT, DeviceDataT, CandidateT], PointT]
+    to_score: WarpFunction[[float], float]
+    to_distance: WarpFunction[[float], float]
+    node_filters: tuple[NodeFilter[QueryT, DeviceDataT], ...] = ()
+    node_refinements: tuple[NodeRefinement[QueryT, DeviceDataT], ...] = ()
+    item_cull: tuple[ItemCull[QueryT]] | tuple[()] = ()
+    viewpoint: tuple[Viewpoint[QueryT]] | tuple[()] = ()
+    native: NativeHeaders | None = None
+
+
+class Metric(Protocol[PrimitiveIn, QueryT, DeviceDataT, ItemT, CandidateT, PointT]):
+    def bind(self, primitive: PrimitiveIn) -> MetricOps[QueryT, DeviceDataT, ItemT, CandidateT, PointT]: ...
+
+
+class Predicate(Protocol[PrimitiveIn, QueryT, ItemT]):
+    def bind(self, primitive: PrimitiveIn, context: PredicateContext[QueryT]) -> WarpFunction[[QueryT, ItemT], bool]: ...
+
+
+@dataclass(frozen=True)
+class EuclideanOps(Generic[DeviceDataT, ItemT, CandidateT, PointT]):
+    """Primitive geometry and admissible box arithmetic for squared distance."""
+
+    candidate_type: WarpType[CandidateT]
+    node_bound: WarpFunction[[PointT, wp.vec3, wp.vec3], float]
+    evaluate: WarpFunction[[PointT, DeviceDataT, int, float], tuple[CandidateT, float]]
+    evaluate_item: WarpFunction[[PointT, ItemT, float], tuple[CandidateT, float]]
+    finalize: WarpFunction[[PointT, DeviceDataT, CandidateT], PointT]
+    item_cull: tuple[ItemCull[PointT]] | tuple[()] = ()
+    native: NativeHeaders | None = None
+
+
+@runtime_checkable
+class EuclideanPrimitive(DevicePrimitiveSpec[DeviceDataT, ItemT, PointT],
+                         Protocol[DeviceDataT, ItemT, CandidateT, PointT]):
+    @property
+    def euclidean(self) -> EuclideanOps[DeviceDataT, ItemT, CandidateT, PointT]: ...
+
+
+class EuclideanPrimitiveSpec(PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT],
+                             EuclideanPrimitive[DeviceDataT, ItemT, CandidateT, PointT],
+                             Protocol[HostDataT, DeviceDataT, ItemT, CandidateT, PointT]):
+    """A host-packable primitive with Euclidean distance operations."""
 
 
 _ANGULAR_HEADERS = package_headers("metrics", "angular.h")
@@ -65,94 +122,98 @@ def _euclidean_distance(score: float):
     return wp.sqrt(score)
 
 
+@wp.func
+def _square(distance: float):
+    return distance * distance
+
+
+@wp.func
+def _finite(query: Any):
+    return wp.isfinite(query)
+
+
+@wp.func
+def _unchanged_limit(query: Any, score: float):
+    return score
+
+
+@wp.func
+def _euclidean_cull_limit(query: Any, score: float):
+    return score * 1.000002 + 1.e-12 * wp.dot(query, query)
+
+
+@lru_cache(maxsize=None)
+def point_finalizer(Query, Geometry, Point):
+    """Bind identity finalization for metrics that retain their reported point."""
+    @wp.func
+    def finalize(query: Query, geometry: Geometry, candidate: Point):
+        return candidate
+    return finalize
+
+
+@lru_cache(maxsize=None)
+def slot_evaluator(Query, Geometry, load, evaluate_item):
+    """Bind slot evaluation through a primitive load and an item evaluator."""
+    @wp.func
+    def evaluate(query: Query, geometry: Geometry, slot: int, limit: float):
+        return wp.static(evaluate_item)(query, wp.static(load)(geometry, slot), limit)
+    return evaluate
+
+
+@lru_cache(maxsize=None)
+def projected_euclidean(space, Geometry, load, closest):
+    """Adapt a point projection to the ordinary Euclidean score sequence."""
+    Point = space.point_type
+
+    @wp.func
+    def evaluate_item(query: Point, item: Any, limit: float):
+        point = wp.static(closest)(query, item)
+        delta = query - point
+        score = wp.dot(delta, delta)
+        return point, wp.where(score < wp.inf, score, wp.nan)
+
+    return EuclideanOps(Point, space.box_score, slot_evaluator(Point, Geometry, load, evaluate_item),
+                        evaluate_item, point_finalizer(Point, Geometry, Point),
+                        item_cull=(ItemCull(_euclidean_cull_limit),), native=space.native)
+
+
 @dataclass(frozen=True)
 class NearestCallbacks(Generic[ItemT, PointT]):
-    """Immutable nearest policy; scores and distance caps use callback units."""
+    """Item callbacks with finite nonnegative scores in public cap units."""
+
     evaluate: WarpFunction[[PointT, ItemT], tuple[PointT, float]]
     lower_bound: WarpFunction[[PointT, wp.vec3, wp.vec3], float]
     native: NativeHeaders | None = None
 
     @lru_cache(maxsize=None)
-    def bind(self, primitive: PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT]) -> NearestOps[PointT, ItemT, PointT]:
+    def bind(self, primitive: DevicePrimitiveSpec[DeviceDataT, ItemT, PointT]):
         space = primitive.space
         Vec = space.point_type
         evaluate = self.evaluate
 
         @wp.func
-        def valid(query: Vec):
-            return wp.isfinite(query)
-
-        @wp.func
-        def closest(query: Vec, item: Any):
+        def evaluate_item(query: Vec, item: Any, limit: float):
             point, score = wp.static(evaluate)(query, item)
             return point, wp.where(wp.isfinite(score) and score >= 0.0, score, wp.nan)
 
-        @wp.func
-        def cull_limit(query: Vec, score: float):
-            return score
-
-        return NearestOps(Vec, space.point_shape, valid, self.lower_bound, closest,
-                          _identity_score, _identity_score, cull_limit,
-                          group_leaves=getattr(primitive, "point_bounds", False), native=self.native)
+        return MetricOps(Vec, space.point_shape, Vec, _finite, self.lower_bound,
+                         slot_evaluator(Vec, primitive.data_type, primitive.load, evaluate_item),
+                         evaluate_item, point_finalizer(Vec, primitive.data_type, Vec),
+                         _identity_score, _identity_score, item_cull=(ItemCull(_unchanged_limit),),
+                         native=self.native)
 
 
 @dataclass(frozen=True)
 class Euclidean:
     @lru_cache(maxsize=None)
-    def bind(self, primitive: PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT]) -> NearestOps[PointT, ItemT, PointT]:
-        closest_primitive = getattr(primitive, "closest_euclidean", None)
-        if closest_primitive is None:
-            raise TypeError("primitive has no Euclidean minimizer")
+    def bind(self, primitive: EuclideanPrimitive[DeviceDataT, ItemT, CandidateT, PointT]):
+        ops = resolve_capability(primitive, EuclideanPrimitive, lambda provider: provider.euclidean,
+                                 EuclideanOps)
         space = primitive.space
-        Vec = space.point_type
-        score_primitive = getattr(primitive, "score_euclidean_at", None)
-        point_primitive = getattr(primitive, "closest_euclidean_at", None)
-
-        @wp.func
-        def valid(query: Vec):
-            return wp.isfinite(query)
-
-        @wp.func
-        def closest(query: Vec, item: Any):
-            point = wp.static(closest_primitive)(query, item)
-            delta = query-point
-            score = wp.dot(delta, delta)
-            return point, wp.where(score < wp.inf, score, wp.nan)
-
-        @wp.func
-        def to_score(distance: float):
-            return distance*distance
-
-        @wp.func
-        def cull_limit(query: Vec, score: float):
-            return score*1.000002 + 1.e-12*wp.dot(query, query)
-
-        group_leaves = getattr(primitive, "point_bounds", False) or getattr(primitive, "group_leaves", False)
-        score_at = point_at = None
-        if score_primitive is not None and point_primitive is not None:
-            Geometry = primitive.data_type
-            point_at = point_primitive
-
-            @wp.func
-            def score_at(query: Vec, geometry: Geometry, slot: int):
-                score = wp.float32(wp.static(score_primitive)(query, geometry, slot))
-                return wp.where(score < wp.inf, score, wp.nan)
-
-        node_bound = space.conservative_box_score if score_at is not None else space.box_score
-        bind_primitive_fused = getattr(primitive, "bind_fused_euclidean", None)
-
-        def bind_fused(ops):
-            # Custom metrics may derive their operations from Euclidean.
-            # The primitive's fast path requires the original score policy.
-            return bind_primitive_fused(primitive) if ops == bound else None
-
-        bound = NearestOps(Vec, space.point_shape, valid, node_bound, closest, to_score, _euclidean_distance,
-                           cull_limit, viewpoint=space.embed_point, group_leaves=group_leaves,
-                           cache_nearest_bounds=getattr(primitive, "cache_nearest_bounds", True),
-                           score_at=score_at, point_at=point_at,
-                           bind_fused=bind_fused if bind_primitive_fused is not None else None,
-                           native=space.native)
-        return bound
+        return MetricOps(space.point_type, space.point_shape, ops.candidate_type, _finite,
+                         ops.node_bound, ops.evaluate, ops.evaluate_item, ops.finalize,
+                         _square, _euclidean_distance, item_cull=ops.item_cull,
+                         viewpoint=(Viewpoint(space.embed_point),), native=ops.native)
 
 
 @wp.func_native("return bvh::angular_bound(origin, direction, lower, upper);")
@@ -190,7 +251,7 @@ class Angular:
             return _angular_bound(viewpoint(query), direction(query), lower, upper)
 
         @wp.func
-        def closest(query: Query, item: Any):
+        def evaluate_item(query: Query, item: Any, limit: float):
             a, b = wp.static(endpoints)(item)
             result = _angular_segment(viewpoint(query), direction(query),
                              wp.static(embed_point)(a), wp.static(embed_point)(b))
@@ -200,17 +261,20 @@ class Angular:
         def cull_limit(query: Query, score: float):
             return score + 4.e-7
 
-        return NearestOps(Query, space.point_pair_shape, valid, bound, closest,
-                          _identity_score, _identity_score, cull_limit, viewpoint=viewpoint, native=_ANGULAR_HEADERS)
+        return MetricOps(Query, space.point_pair_shape, space.point_type, valid, bound,
+                         slot_evaluator(Query, primitive.data_type, primitive.load, evaluate_item),
+                         evaluate_item, point_finalizer(Query, primitive.data_type, space.point_type),
+                         _identity_score, _identity_score, item_cull=(ItemCull(cull_limit),),
+                         viewpoint=(Viewpoint(viewpoint),), native=_ANGULAR_HEADERS)
 
 
 @dataclass(frozen=True)
 class Silhouette:
-    def bind(self, primitive, ops):
+    def bind(self, primitive, context):
         normal_sides = getattr(primitive, "normal_sides", None)
-        if normal_sides is None or ops.viewpoint is None:
+        if normal_sides is None or not context.viewpoint:
             raise TypeError("Silhouette requires adjacent normals and a metric viewpoint")
-        Query, viewpoint = ops.query_type, ops.viewpoint
+        Query, viewpoint = context.query_type, context.viewpoint[0].project
 
         @wp.func
         def accepts(query: Query, item: Any):

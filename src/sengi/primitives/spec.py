@@ -6,8 +6,9 @@ import jax
 import numpy as np
 import warp as wp
 
-from sengi.warp.contracts import FusedNearestOps, PrimitiveSpec, Ray, SpaceSpec, WarpFunction, WarpType
+from sengi.warp.contracts import Ray, SpaceSpec, TraversalHints, WarpFunction, WarpType
 from sengi.warp.native import NativeHeaders
+from sengi.metrics.nearest import EuclideanOps
 
 if TYPE_CHECKING:
     from sengi.boundary.data import BoundaryAdapter
@@ -33,24 +34,15 @@ class Primitive(Generic[HostDataT, DeviceDataT, ItemT, PointT]):
     bounds_of_item: WarpFunction[[ItemT], tuple[wp.vec3, wp.vec3]]
     host_bounds: Callable[[HostDataT], tuple[np.ndarray, np.ndarray]]
     host_pack: Callable[[HostDataT, np.ndarray | jax.Array], HostDataT]
-    item_type: WarpType[ItemT] | None = None
-    closest_euclidean: WarpFunction[[PointT, ItemT], PointT] | None = None
+    item_type: WarpType[ItemT]
+    euclidean: EuclideanOps[DeviceDataT, ItemT, PointT, PointT]
     intersect: WarpFunction[[Ray, float, float, DeviceDataT, int, bool, bool], wp.vec2] | None = None
     segment_endpoints: WarpFunction[[ItemT], tuple[PointT, PointT]] | None = None
     normal_sides: WarpFunction[[ItemT], tuple[PointT, wp.vec3, wp.vec3]] | None = None
     region_policy: "RegionIntersectionPolicy[DeviceDataT] | None" = None
-    point_bounds: bool = False
+    traversal_hints: TraversalHints = TraversalHints()
     name: str = "primitive"
     prepare_indexed: Callable[[Any, Any], HostDataT] | None = None
-
-    score_euclidean_at: WarpFunction[[PointT, DeviceDataT, int], wp.float64] | None = None
-    closest_euclidean_at: WarpFunction[[PointT, DeviceDataT, int], PointT] | None = None
-    group_leaves: bool = False
-    cache_nearest_bounds: bool = True
-    bind_fused_euclidean: Callable[
-        [PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT]],
-        FusedNearestOps[PointT, DeviceDataT, ItemT, PointT] | None,
-    ] | None = None
 
     native: NativeHeaders | None = None
 

@@ -137,13 +137,15 @@ bad_robin_metadata: RobinOps[wp.vec3, ExternalData, ExternalItem, BoundaryCore, 
 
 
 def descriptor_capabilities() -> None:
+    from tests.typing.warp_api.extension import descriptor
+    external_euclidean = descriptor.euclidean
     host = ExternalPoints()
-    Primitive[ExternalArrays, ExternalData, ExternalItem, wp.vec3](space=Space3(), data_type=ExternalData, load=external_load,
+    Primitive[ExternalArrays, ExternalData, ExternalItem, wp.vec3](space=Space3(), data_type=ExternalData, item_type=ExternalItem, load=external_load,
         bounds_of_item=external_bounds, host_bounds=host.bounds, host_pack=host.pack,
-        closest_euclidean=wrong_closest)  # expect: reportArgumentType
-    Primitive[ExternalArrays, ExternalData, ExternalItem, wp.vec3](space=Space3(), data_type=ExternalData, load=external_load,
+        euclidean=wrong_closest)  # expect: reportArgumentType
+    Primitive[ExternalArrays, ExternalData, ExternalItem, wp.vec3](space=Space3(), data_type=ExternalData, item_type=ExternalItem, load=external_load,
         bounds_of_item=external_bounds, host_bounds=host.bounds, host_pack=host.pack,
-        intersect=wrong_intersect)  # expect: reportArgumentType
+        euclidean=external_euclidean, intersect=wrong_intersect)  # expect: reportArgumentType
 
 
 def feature_payloads(tree: TreeData, array: jax.Array, wrong: OtherData,

@@ -79,6 +79,7 @@ class BallArrays(NamedTuple):
 class Balls:
     space: Space3 = Space3()
     data_type: Any = BallData
+    item_type = Ball
     load: Any = ball_load
     bounds_of_item: Any = ball_bounds
 

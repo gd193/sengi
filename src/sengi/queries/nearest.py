@@ -8,13 +8,13 @@ import warp as wp
 from sengi.warp.launch import ArrayQuery, BoundQuery, bind_device_query, bind_query, cache_query
 from sengi.warp.arrays import load_array
 from sengi.bvh.traversal.scheduling import make_walk
-from sengi.warp.contracts import make_struct
+from sengi.warp.contracts import make_struct, resolve_traversal_hints
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 from sengi.metrics.specialization import (
-    bind_nearest, nearest_functions, resolve_metric,
+    bind_metric, metric_functions, metric_native_providers, resolve_metric,
 )
-from sengi.queries.results import resolve_result
+from sengi.queries.results import ResolvedResultBuilder, resolve_result
 
 
 def prepare_nearest(ops, queries, max_distance):
@@ -49,7 +49,7 @@ class NearestQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, Qu
 class SelectedNearestQuery(BoundQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, QueryT, ResultT]):
     """Device-only query with a statically typed caller-owned result."""
     ops: object
-    result_policy: object
+    result_policy: ResolvedResultBuilder[QueryT, ItemT, PointT, ResultT]
 
 
 def bind(spec, metric=None, *, evaluate=None, lower_bound=None, predicate=None,
@@ -65,13 +65,13 @@ def bind(spec, metric=None, *, evaluate=None, lower_bound=None, predicate=None,
     """
     primitive = spec.primitive
     metric = resolve_metric(metric, evaluate, lower_bound, "nearest.bind")
-    ops = bind_nearest(primitive, metric)
+    hints = resolve_traversal_hints(primitive)
     if cache_bounds is None:
-        cache_bounds = ops.cache_nearest_bounds
+        cache_bounds = "nearest" in hints.cached_bounds_for
     if group_leaves is None:
-        group_leaves = ops.group_leaves
+        group_leaves = hints.grouped_leaves
     if result_policy is not None:
-        result_policy = resolve_result(result_policy, primitive, ops.query_type)
+        result_policy = resolve_result(result_policy, primitive)
     return _make_nearest(primitive, metric, predicate=predicate,
                          stack_capacity=stack_capacity, block_dim=block_dim,
                          cache_bounds=cache_bounds, packed_nodes=packed_nodes,
@@ -84,81 +84,46 @@ def _make_nearest(primitive, metric, *, predicate=None,
                   packed_nodes=True, group_leaves=False, result_policy=None):
     if not 1 <= stack_capacity <= STACK_CAPACITY or not 1 <= block_dim <= 1024:
         raise ValueError("invalid stack capacity or block dimension")
-    ops = bind_nearest(primitive, metric)
-    score_at = getattr(ops, "score_at", None)
-    point_at = getattr(ops, "point_at", None)
-    bind_fused = getattr(ops, "bind_fused", None)
-    fused = None if bind_fused is None else bind_fused(ops)
-    defer_point = fused is None and score_at is not None and point_at is not None
+    ops = bind_metric(primitive, metric)
     Query, Point, Geometry = ops.query_type, primitive.space.point_type, primitive.data_type
     Context = make_struct("NearestContext", {"query": Query, "geometry": Geometry, "initial": wp.float32})
     state_fields = {"limit": wp.float32, "failed": wp.bool, "stop": wp.bool,
-                    "index": wp.int32}
-    if not defer_point:
-        state_fields["point"] = Point
-    if defer_point or (result_policy is not None and fused is None):
-        state_fields["slot"] = wp.int32
-    if fused is not None and result_policy is not None:
+                    "index": wp.int32, "candidate": ops.candidate_type}
+    retain_item = result_policy is not None and result_policy.consumes_item
+    if retain_item:
         state_fields["item"] = primitive.item_type
     State = make_struct("NearestState", state_fields)
 
-    functions = nearest_functions(primitive, metric, predicate, Context, State,
-                                  node_bound=None if fused is None else fused.node_bound)
-    accepts, bounds, resume = functions.accepts, functions.bounds, functions.resume
+    functions = metric_functions(primitive, ops, predicate, Context, State)
+    accepts, item_test = functions.accepts, functions.item_test
+    bounds, resume = functions.bounds, functions.resume
+    load_item = accepts is not None or item_test is not None or retain_item
 
     @wp.func
-    def visit_generic(ctx: Context, tree: DeviceTree, node: int, begin: int, end: int, tag: bool, state: wp.ref[State]):
+    def visit(ctx: Context, tree: DeviceTree, node: int, begin: int, end: int, tag: bool,
+              state: wp.ref[State]):
         for slot in range(begin, end):
-            if wp.static(accepts is not None or ops.cull_items or not defer_point):
+            if wp.static(load_item):
                 item = wp.static(primitive.load)(ctx.geometry, slot)
-            if wp.static(accepts is not None):
-                if not wp.static(accepts)(ctx.query, item):
-                    continue
-            if wp.static(ops.cull_items):
-                lo, hi = wp.static(primitive.bounds_of_item)(item)
-                bound = wp.static(ops.node_bound)(ctx.query, lo, hi)
-                state.failed = wp.where(bound != bound, True, state.failed)
-                if not (bound <= wp.static(ops.cull_limit)(ctx.query, state.limit)):
-                    continue
-            if wp.static(defer_point):
-                score = wp.static(score_at)(ctx.query, ctx.geometry, slot)
+                if wp.static(accepts is not None):
+                    if not wp.static(accepts)(ctx.query, item):
+                        continue
+                if wp.static(item_test is not None):
+                    admitted, failed = wp.static(item_test)(ctx.query, item, state.limit)
+                    state.failed = wp.where(failed, True, state.failed)
+                    if not admitted:
+                        continue
+                candidate, score = wp.static(ops.evaluate_item)(ctx.query, item, state.limit)
             else:
-                point, score = wp.static(ops.closest)(ctx.query, item)
+                candidate, score = wp.static(ops.evaluate)(ctx.query, ctx.geometry, slot, state.limit)
             if not wp.isfinite(score):
                 state.failed = True
             elif score >= 0.0 and (score < state.limit or (state.index < 0 and score == state.limit)):
-                if wp.static(not defer_point):
-                    state.point = point
                 state.limit = score
+                state.candidate = candidate
                 state.index = load_array(tree.prim_ids, slot)
-                if wp.static(defer_point or result_policy is not None):
-                    state.slot = slot
-        return
-
-    visit = visit_generic
-    if fused is not None:
-        candidate_at, candidate_item = fused.candidate_at, fused.candidate_item
-
-        @wp.func
-        def visit(ctx: Context, tree: DeviceTree, node: int, begin: int, end: int, tag: bool,
-                  state: wp.ref[State]):
-            for slot in range(begin, end):
-                if wp.static(accepts is not None or result_policy is not None):
-                    item = wp.static(primitive.load)(ctx.geometry, slot)
-                    if wp.static(accepts is not None):
-                        if not wp.static(accepts)(ctx.query, item):
-                            continue
-                    point, score = wp.static(candidate_item)(ctx.query, item, state.limit)
-                else:
-                    point, score = wp.static(candidate_at)(ctx.query, ctx.geometry, slot, state.limit)
-                if not wp.isfinite(score):
-                    state.failed = True
-                elif score >= 0.0 and (score < state.limit or (state.index < 0 and score == state.limit)):
-                    state.limit = score
-                    state.point = point
-                    state.index = load_array(tree.prim_ids, slot)
-                    if wp.static(result_policy is not None):
-                        state.item = item
+                if wp.static(retain_item):
+                    state.item = item
 
     walk = make_walk(Context, State, bounds, visit, stack_capacity=stack_capacity,
                      packed_nodes=packed_nodes, resume=None if cache_bounds else resume,
@@ -181,7 +146,7 @@ def _make_nearest(primitive, metric, *, predicate=None,
             ctx.query = query
             ctx.geometry = geometry
             ctx.initial = wp.static(ops.to_score)(cap)
-            if ctx.initial != ctx.initial:
+            if not (ctx.initial >= 0.0):
                 return result, -1
             state = State()
             state.limit = wp.min(ctx.initial, 3.4028234e38)
@@ -191,25 +156,21 @@ def _make_nearest(primitive, metric, *, predicate=None,
                 return result, -1
             if state.index < 0:
                 return result, 0
-            if wp.static(defer_point):
-                point = wp.static(point_at)(query, geometry, state.slot)
-            else:
-                point = state.point
+            point = wp.static(ops.finalize)(query, geometry, state.candidate)
             distance = wp.static(ops.to_distance)(state.limit)
             if not wp.isfinite(point) or not wp.isfinite(distance) or distance < 0.0:
                 return result, -1
-            if wp.static(fused is not None):
-                item = state.item
+            if wp.static(retain_item):
+                result = wp.static(build)(query, state.item, state.index, point, distance)
             else:
-                item = wp.static(primitive.load)(geometry, state.slot)
-            result = wp.static(build)(query, item, state.index, point, distance)
+                result = wp.static(build)(state.index, point)
             return result, 1
 
         return bind_device_query(SelectedNearestQuery, primitive, block_dim,
                                  device=selected, abi=TRAVERSAL_ABI,
                                  ops=ops, result_policy=result_policy,
                                  components=(*components, ("output", "custom_struct")),
-                                 native_providers=(ops, metric, predicate, result_policy, fused))
+                                 native_providers=(*metric_native_providers(ops), metric, predicate, result_policy))
 
     @wp.func
     def nearest(query: Query, cap: float, tree: DeviceTree, geometry: Geometry):
@@ -219,7 +180,7 @@ def _make_nearest(primitive, metric, *, predicate=None,
         ctx.query = query
         ctx.geometry = geometry
         ctx.initial = wp.static(ops.to_score)(cap)
-        if ctx.initial != ctx.initial:
+        if not (ctx.initial >= 0.0):
             return Point(0.0), wp.inf, -1, -1
         state = State()
         state.limit = wp.min(ctx.initial, 3.4028234e38)
@@ -229,10 +190,7 @@ def _make_nearest(primitive, metric, *, predicate=None,
             return Point(0.0), wp.inf, -1, -1
         if state.index < 0:
             return Point(0.0), wp.inf, -1, 0
-        if wp.static(defer_point):
-            point = wp.static(point_at)(query, geometry, state.slot)
-        else:
-            point = state.point
+        point = wp.static(ops.finalize)(query, geometry, state.candidate)
         distance = wp.static(ops.to_distance)(state.limit)
         if not wp.isfinite(point) or not wp.isfinite(distance) or distance < 0.0:
             return Point(0.0), wp.inf, -1, -1
@@ -246,4 +204,4 @@ def _make_nearest(primitive, metric, *, predicate=None,
     return bind_query(NearestQuery, "nearest_kernel", primitive, inputs, outputs, body, {"nearest": nearest},
                        block_dim, abi=TRAVERSAL_ABI,
                        device=nearest, ops=ops, components=(*components, ("output", "coordinates")),
-                       native_providers=(ops, metric, predicate, fused))
+                       native_providers=(*metric_native_providers(ops), metric, predicate))

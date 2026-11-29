@@ -29,6 +29,8 @@ point, distance, primitive_id, status = closest(index.data, jnp.asarray([0.25, 0
 The `sengi.primitives.segments` and `sengi.primitives.triangles` modules provide
 the segment and triangle specifications. Each primitive exposes a `space`
 record that supplies its coordinate types, embedding, and box operations.
+Nearest, kNN, and radius share a fused metric interface with one evaluation
+per tested item. Triangle distance queries use float32 scores.
 Query families in `sengi.queries` include nearest, kNN, ray intersections,
 and boundary queries. Use
 `sengi.boundary.prepare.prepare_boundary(index, source)` to prepare boundary

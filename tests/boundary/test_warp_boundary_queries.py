@@ -217,7 +217,7 @@ def test_warp_custom_robin_policy_uses_conservative_closest_surface_ball():
 
     @wp.func
     def leaf(query: wp.vec3, item: Any, coefficient: float):
-        point, score = wp.static(nearest.closest)(query, item)
+        point, score = wp.static(nearest.evaluate_item)(query, item, wp.inf)
         return wp.sqrt(score)
 
     @wp.func

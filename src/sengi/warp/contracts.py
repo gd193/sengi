@@ -5,7 +5,7 @@ Function markers to static checking. They return the actual Warp descriptors;
 they never wrap a device callable.
 """
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, Generic, Literal, ParamSpec, Protocol, TypeAlias, TypeVar, cast, overload
+from typing import TYPE_CHECKING, Any, Callable, Generic, Literal, ParamSpec, Protocol, TypeAlias, TypeVar, cast, overload, runtime_checkable
 
 import jax
 import numpy as np
@@ -17,8 +17,6 @@ HostDataT = TypeVar("HostDataT")
 DeviceDataT = TypeVar("DeviceDataT")
 ItemT = TypeVar("ItemT")
 PointT = TypeVar("PointT")
-FusedPointT = TypeVar("FusedPointT", covariant=True)
-QueryT = TypeVar("QueryT")
 T_co = TypeVar("T_co", covariant=True)
 StructT = TypeVar("StructT")
 ElementT = TypeVar("ElementT")
@@ -117,23 +115,6 @@ def as_warp_function(function: Callable[P, R]) -> WarpFunction[P, R]:
     if not isinstance(function, wp.Function):
         raise TypeError("expected a decorated Warp Function")
     return cast(WarpFunction[P, R], function)
-
-
-@dataclass(frozen=True)
-class FusedNearestOps(Generic[QueryT, DeviceDataT, ItemT, FusedPointT]):
-    """Optional evaluators and matching bound for single-nearest selection.
-
-    Both candidate functions return the closest point and score in the
-    bound metric's score units. They can return a finite negative score for
-    a candidate beyond the supplied limit, or a nonfinite score on failure.
-    The node bound must be conservative for the same score computation.
-    Equal scores retain the first candidate in traversal order.
-    """
-
-    candidate_at: WarpFunction[[QueryT, DeviceDataT, int, float], tuple[FusedPointT, float]]
-    candidate_item: WarpFunction[[QueryT, ItemT, float], tuple[FusedPointT, float]]
-    node_bound: WarpFunction[[QueryT, wp.vec3, wp.vec3], float]
-    native: "NativeHeaders | None" = None
 
 
 @warp_struct
@@ -241,7 +222,7 @@ class SpaceSpec(Protocol[PointT]):
     def sah_measure_for(self, lower: np.ndarray, upper: np.ndarray) -> tuple[float, BoxMeasure]: ...
 
 
-class PrimitiveSpec(Protocol[HostDataT, DeviceDataT, ItemT, PointT]):
+class DevicePrimitiveSpec(Protocol[DeviceDataT, ItemT, PointT]):
     """Shared contract for built-in and external primitives; no registration."""
 
     @property
@@ -249,12 +230,60 @@ class PrimitiveSpec(Protocol[HostDataT, DeviceDataT, ItemT, PointT]):
     @property
     def data_type(self) -> WarpType[DeviceDataT]: ...
     @property
+    def item_type(self) -> WarpType[ItemT]: ...
+    @property
     def load(self) -> WarpFunction[[DeviceDataT, int], ItemT]: ...
     @property
     def bounds_of_item(self) -> WarpFunction[[ItemT], tuple[wp.vec3, wp.vec3]]: ...
 
+
+class PrimitiveSpec(DevicePrimitiveSpec[DeviceDataT, ItemT, PointT], Protocol[HostDataT, DeviceDataT, ItemT, PointT]):
+    """A device primitive with host bounds and packing for BVH construction."""
+
     def bounds(self, data: HostDataT) -> tuple[np.ndarray, np.ndarray]: ...
     def pack(self, data: HostDataT, ids: np.ndarray | jax.Array) -> HostDataT: ...
+
+
+ScoreQueryFamily = Literal["nearest", "knn", "radius"]
+
+
+@dataclass(frozen=True)
+class TraversalHints:
+    """Primitive scheduling defaults for bind-time specialization."""
+
+    grouped_leaves: bool = False
+    cached_bounds_for: frozenset[ScoreQueryFamily] = frozenset(("nearest", "knn"))
+
+
+@runtime_checkable
+class HasTraversalHints(Protocol):
+    @property
+    def traversal_hints(self) -> object: ...
+
+
+def resolve_traversal_hints(primitive: object) -> TraversalHints:
+    if not isinstance(primitive, HasTraversalHints):
+        return TraversalHints()
+    hints = primitive.traversal_hints
+    if not isinstance(hints, TraversalHints):
+        raise TypeError("traversal_hints must be a TraversalHints record")
+    return hints
+
+
+CapabilityT = TypeVar("CapabilityT")
+ProviderT = TypeVar("ProviderT")
+
+
+def resolve_capability(primitive: object, provider_type: type[ProviderT],
+                       read: Callable[[ProviderT], CapabilityT],
+                       record_type: type[CapabilityT]) -> CapabilityT:
+    """Resolve a structural capability against its required instance type."""
+    if not isinstance(primitive, provider_type):
+        raise TypeError(f"primitive requires the {record_type.__name__} capability")
+    record = read(primitive)
+    if not isinstance(record, record_type):
+        raise TypeError(f"primitive capability must be a {record_type.__name__} record")
+    return record
 
 
 def make_struct(name: str, fields: dict[str, Any]) -> WarpType[Any]:

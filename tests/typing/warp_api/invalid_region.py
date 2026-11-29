@@ -16,7 +16,7 @@ def invalid(tree: DeviceTree, points: PointsData3, data: ExternalData,
             host_tree: TreeData, host: ExternalArrays, metadata: ExternalMetadata, p: wp.vec3) -> None:
     wrong = Triangles().region_policy
     assert wrong is not None
-    bind_region(bvh.IndexSpec(Points()), wrong)  # expect: reportArgumentType
+    bind_region(bvh.IndexSpec(Points()), wrong)  # expect: reportArgumentType # expect: reportCallIssue
     external.device(p, p, tree, points)  # expect: reportArgumentType
     external.device(wp.vec2(), p, tree, data)  # expect: reportArgumentType
     classified.device(p, p, tree, data, points)  # expect: reportArgumentType

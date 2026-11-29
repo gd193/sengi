@@ -2,7 +2,7 @@
 from sengi import bvh
 from typing import assert_type
 import warp as wp
-from sengi.warp.contracts import DeviceArray2D, warp_func, warp_struct
+from sengi.warp.contracts import DeviceArray2D, WarpType, warp_func, warp_struct
 from sengi.warp.device import configure_query_kernel
 from sengi.bvh.device_tree import DeviceTree
 from sengi.metrics.nearest import Euclidean
@@ -57,5 +57,9 @@ def signatures(tree: DeviceTree, data: ExternalData, points: PointsData3, query:
 
     default_nearest = bind_nearest(bvh.IndexSpec(Points()), result_policy=IdPoint())
     assert_type(default_nearest.device(query, 2.0, tree, points), tuple[IdPointResult[wp.vec3], int])
+    assert_type(default_nearest.result_policy.result_type, WarpType[IdPointResult[wp.vec3]])
+    assert_type(default_nearest.result_policy.consumes_item, bool)
     default_knn = bind_knn(bvh.IndexSpec(Points()), 4, result_policy=IdPoint())
     assert_type(default_knn.device(query, 2.0, tree, points, scores, id_points, 0), tuple[int, int])
+    assert_type(default_knn.result_policy.result_type, WarpType[IdPointResult[wp.vec3]])
+    assert_type(default_knn.result_policy.consumes_item, bool)

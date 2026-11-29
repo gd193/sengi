@@ -1,19 +1,17 @@
-"""Host-resolved nearest callbacks and common traversal operations."""
+"""Host specialization of metric evaluation and traversal callbacks."""
 from dataclasses import dataclass
 from functools import lru_cache
 
 import warp as wp
 
-from sengi.metrics.nearest import Euclidean, NearestCallbacks, NearestOps
+from sengi.metrics.nearest import Euclidean, NearestCallbacks, PredicateContext
 from sengi.bvh.device_tree import DeviceTree
-from sengi.warp.contracts import WarpFunction
 
 
 @dataclass(frozen=True)
-class NearestFunctions:
-    ops: "NearestOps"
-    accepts: WarpFunction[..., bool] | None
-    node_test: wp.Function
+class MetricFunctions:
+    accepts: wp.Function | None
+    item_test: wp.Function | None
     bounds: wp.Function
     resume: wp.Function
 
@@ -31,68 +29,78 @@ def resolve_metric(metric, evaluate, lower_bound, query_name):
 
 
 @lru_cache(maxsize=None)
-def bind_nearest(primitive, metric):
+def bind_metric(primitive, metric):
     return metric.bind(primitive)
 
 
-@lru_cache(maxsize=None)
-def nearest_functions(primitive, metric, predicate, Context, State, *, node_bound=None):
-    ops = bind_nearest(primitive, metric)
-    accepts = predicate.bind(primitive, ops) if hasattr(predicate, "bind") else predicate
-    if node_bound is None:
-        node_bound = ops.node_bound
+def metric_native_providers(ops):
+    return (ops, *ops.node_filters, *ops.node_refinements)
 
-    # Select the callback combination on the host. The resulting device
-    # function contains only the calls needed by this particular policy.
-    if ops.node_filter is None and ops.node_bound_with_data is None:
-        @wp.func
-        def node_test(ctx: Context, tree: DeviceTree, node: int, lower: wp.vec3,
-                      upper: wp.vec3, state: wp.ref[State]):
-            score = wp.static(node_bound)(ctx.query, lower, upper)
-            return score, score <= state.limit
-    elif ops.node_filter is not None and ops.node_bound_with_data is None:
-        @wp.func
-        def node_test(ctx: Context, tree: DeviceTree, node: int, lower: wp.vec3,
-                      upper: wp.vec3, state: wp.ref[State]):
-            score = wp.static(node_bound)(ctx.query, lower, upper)
-            eligible = score <= state.limit
-            if eligible:
-                eligible = wp.static(ops.node_filter)(ctx.query, tree, ctx.geometry, node)
-            return score, eligible
-    elif ops.node_filter is None:
-        @wp.func
-        def node_test(ctx: Context, tree: DeviceTree, node: int, lower: wp.vec3,
-                      upper: wp.vec3, state: wp.ref[State]):
-            score = wp.static(node_bound)(ctx.query, lower, upper)
-            eligible = score <= state.limit
-            if eligible:
-                score = wp.static(ops.node_bound_with_data)(ctx.query, tree, ctx.geometry, node)
-                eligible = score <= state.limit
-            return score, eligible
-    else:
-        @wp.func
-        def node_test(ctx: Context, tree: DeviceTree, node: int, lower: wp.vec3,
-                      upper: wp.vec3, state: wp.ref[State]):
-            score = wp.static(node_bound)(ctx.query, lower, upper)
-            eligible = score <= state.limit
-            if eligible:
-                eligible = wp.static(ops.node_filter)(ctx.query, tree, ctx.geometry, node)
-            if eligible:
-                score = wp.static(ops.node_bound_with_data)(ctx.query, tree, ctx.geometry, node)
-                eligible = score <= state.limit
-            return score, eligible
+
+def _node_stage(Query, Geometry, previous, test, refine):
+    # Each callback has a direct static reference so Warp fingerprints it
+    # even when two compositions have the same number of stages.
+    @wp.func
+    def test_node(query: Query, tree: DeviceTree, geometry: Geometry, node: int,
+                  limit: float, coarse: float):
+        score = coarse
+        eligible = True
+        if wp.static(previous is not None):
+            score, eligible = wp.static(previous)(query, tree, geometry, node, limit, coarse)
+        if eligible:
+            if wp.static(refine):
+                refined = wp.static(test)(query, tree, geometry, node)
+                score = wp.where(refined != refined, refined, wp.max(score, refined))
+                eligible = score <= limit
+            else:
+                eligible = wp.static(test)(query, tree, geometry, node)
+        return score, eligible
+
+    return test_node
+
+
+@lru_cache(maxsize=None)
+def metric_functions(primitive, ops, predicate, Context, State):
+    accepts = predicate
+    if predicate is not None and not isinstance(predicate, wp.Function):
+        accepts = predicate.bind(primitive, PredicateContext(ops.query_type, ops.viewpoint))
+
+    node_bound = ops.node_bound
+    Query, Geometry = ops.query_type, primitive.data_type
+    node_test = None
+    for stage in ops.node_filters:
+        node_test = _node_stage(Query, Geometry, node_test, stage.accepts, False)
+    for stage in ops.node_refinements:
+        node_test = _node_stage(Query, Geometry, node_test, stage.bound, True)
 
     @wp.func
     def bounds(ctx: Context, tree: DeviceTree, node: int, lower: wp.vec3,
                upper: wp.vec3, state: wp.ref[State]):
-        score, eligible = wp.static(node_test)(ctx, tree, node, lower, upper, state)
-        if wp.static(ops.node_filter is None and ops.node_bound_with_data is None):
+        score = wp.static(node_bound)(ctx.query, lower, upper)
+        eligible = score <= state.limit
+        if wp.static(node_test is None):
             if node == 0 and score == wp.inf and ctx.initial > state.limit:
                 state.failed = True
+        else:
+            if eligible:
+                score, eligible = wp.static(node_test)(ctx.query, tree, ctx.geometry, node, state.limit, score)
         return score, eligible, False
 
     @wp.func
     def resume(ctx: Context, tree: DeviceTree, node: int, lower: wp.vec3, upper: wp.vec3):
         return wp.static(node_bound)(ctx.query, lower, upper)
 
-    return NearestFunctions(ops, accepts, node_test, bounds, resume)
+    item_test = None
+    if ops.item_cull:
+        cull_limit = ops.item_cull[0].limit
+        Item = primitive.item_type
+
+        @wp.func
+        def test_item(query: Query, item: Item, limit: float):
+            lo, hi = wp.static(primitive.bounds_of_item)(item)
+            bound = wp.static(node_bound)(query, lo, hi)
+            return bound <= wp.static(cull_limit)(query, limit), bound != bound
+
+        item_test = test_item
+
+    return MetricFunctions(accepts, item_test, bounds, resume)

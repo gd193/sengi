@@ -60,6 +60,7 @@ class ExternalPoints:
     """No inheritance, built-in item layout, or private imports required."""
     space: Space3 = Space3()
     data_type: WarpType[ExternalData] = ExternalData
+    item_type: WarpType[ExternalItem] = ExternalItem
     load: WarpFunction[[ExternalData, int], ExternalItem] = external_load
     bounds_of_item: WarpFunction[[ExternalItem], tuple[wp.vec3, wp.vec3]] = external_bounds
 

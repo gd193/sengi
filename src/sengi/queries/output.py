@@ -1,4 +1,4 @@
-"""Static kNN result policies; output arrays are written inside the fused query."""
+"""Device output writers for sorted kNN results."""
 from functools import lru_cache
 
 import warp as wp
@@ -7,40 +7,8 @@ from sengi.warp.arrays import store_array
 
 
 @lru_cache(maxsize=None)
-def result_writer(primitive, ops, candidates, State, k, return_points):
-    Point = primitive.space.point_type
-    Query, Geometry = ops.query_type, primitive.data_type
-    get_score, get_id, get_slot = candidates.score, candidates.item_id, candidates.slot
-    point_at = getattr(ops, "point_at", None)
-
-    @wp.func
-    def emit_points(query: Query, geometry: Geometry, state: wp.ref[State], count: int,
-                    out_score: wp.array2d(dtype=wp.float32), out_point: wp.array2d(dtype=Point), row: int):
-        for slot in range(wp.static(k)):
-            distance, point = wp.inf, Point(0.0)
-            if slot < count:
-                distance = wp.static(ops.to_distance)(wp.static(get_score)(state.candidates, slot))
-                item_slot = wp.static(get_slot)(state.candidates, slot)
-                if wp.static(point_at is not None):
-                    point = wp.static(point_at)(query, geometry, item_slot)
-                else:
-                    item = wp.static(primitive.load)(geometry, item_slot)
-                    point, score = wp.static(ops.closest)(query, item)
-                    if not wp.isfinite(score) or score < 0.0:
-                        state.failed = True
-                if not wp.isfinite(point):
-                    state.failed = True
-                if not wp.isfinite(distance) or distance < 0.0:
-                    state.failed = True
-            store_array(out_score, row*wp.static(k)+slot, distance)
-            store_array(out_point, row*wp.static(k)+slot, point)
-        if state.failed:
-            count = 0
-            for slot in range(wp.static(k)):
-                store_array(out_score, row*wp.static(k)+slot, wp.inf)
-                store_array(out_point, row*wp.static(k)+slot, Point(0.0))
-        status = wp.where(state.failed, -1, wp.where(count > 0, 1, 0))
-        return count, status
+def id_writer(ops, candidates, State, k):
+    get_score, get_id = candidates.score, candidates.item_id
 
     @wp.func
     def emit_ids(state: wp.ref[State], count: int,
@@ -69,49 +37,59 @@ def result_writer(primitive, ops, candidates, State, k, return_points):
         status = wp.where(state.failed, -1, wp.where(count > 0, 1, 0))
         return count, status
 
-    return emit_points if return_points else emit_ids
+    return emit_ids
 
 
 @lru_cache(maxsize=None)
-def custom_result_writer(primitive, ops, candidates, State, k, policy):
-    """Project final selected neighbors into a caller-defined Warp struct."""
+def selected_result_writer(primitive, ops, candidates, State, Payload, k, policy):
     Query, Geometry = ops.query_type, primitive.data_type
-    Result = policy.result_type
-    build = policy.build
-    get_score, get_id, get_slot = candidates.score, candidates.item_id, candidates.slot
-    point_at = getattr(ops, "point_at", None)
+    Result = policy.result_type if policy is not None else primitive.space.point_type
+    build = policy.build if policy is not None else None
+    retain_item = policy is not None and policy.consumes_item
+    get_score, get_id, get_payload = candidates.score, candidates.item_id, candidates.payload
 
     @wp.func
-    def emit_custom(query: Query, geometry: Geometry, state: wp.ref[State], count: int,
-                    out_score: wp.array2d(dtype=wp.float32),
-                    out_result: wp.array2d(dtype=Result), row: int):
-        for index in range(wp.static(k)):
-            value = wp.inf
-            result = Result()
-            if index < count:
-                value = wp.static(ops.to_distance)(wp.static(get_score)(state.candidates, index))
-                item_slot = wp.static(get_slot)(state.candidates, index)
-                item = wp.static(primitive.load)(geometry, item_slot)
-                if wp.static(point_at is not None):
-                    point = wp.static(point_at)(query, geometry, item_slot)
+    def emit_neighbor(query: Query, geometry: Geometry, state: wp.ref[State], count: int,
+                      out_score: wp.array2d(dtype=wp.float32),
+                      out_result: wp.array2d(dtype=Result), row: int, index: int):
+        value = wp.inf
+        result = Result()
+        if index < count:
+            value = wp.static(ops.to_distance)(wp.static(get_score)(state.candidates, index))
+            payload = Payload()
+            wp.static(get_payload)(state.candidates, index, payload)
+            point = wp.static(ops.finalize)(query, geometry, payload.candidate)
+            if not wp.isfinite(value) or value < 0.0 or not wp.isfinite(point):
+                state.failed = True
+            elif wp.static(build is None):
+                result = point
+            else:
+                original_id = wp.static(get_id)(state.candidates, index)
+                if wp.static(retain_item):
+                    result = wp.static(build)(query, payload.item, original_id, point, value)
                 else:
-                    point, score = wp.static(ops.closest)(query, item)
-                    if not wp.isfinite(score) or score < 0.0:
-                        state.failed = True
-                if not wp.isfinite(point):
-                    state.failed = True
-                if not wp.isfinite(value) or value < 0.0:
-                    state.failed = True
-                if not state.failed:
-                    result = wp.static(build)(query, item, wp.static(get_id)(state.candidates, index), point, value)
-            store_array(out_score, row*wp.static(k)+index, value)
-            store_array(out_result, row*wp.static(k)+index, result)
+                    result = wp.static(build)(original_id, point)
+        store_array(out_score, row * wp.static(k) + index, value)
+        store_array(out_result, row * wp.static(k) + index, result)
+
+    @wp.func
+    def emit(query: Query, geometry: Geometry, state: wp.ref[State], count: int,
+             out_score: wp.array2d(dtype=wp.float32), out_result: wp.array2d(dtype=Result), row: int):
+        if wp.static(candidates.small):
+            for index in range(wp.static(k)):
+                emit_neighbor(query, geometry, state, count, out_score, out_result, row, index)
+        else:
+            index = int(0)
+            while index < wp.static(k):
+                emit_neighbor(query, geometry, state, count, out_score, out_result, row, index)
+                index += 1
         if state.failed:
             count = 0
-            for index in range(wp.static(k)):
-                store_array(out_score, row*wp.static(k)+index, wp.inf)
-                store_array(out_result, row*wp.static(k)+index, Result())
-        status = wp.where(state.failed, -1, wp.where(count > 0, 1, 0))
-        return count, status
+            padding = int(0)
+            while padding < wp.static(k):
+                store_array(out_score, row * wp.static(k) + padding, wp.inf)
+                store_array(out_result, row * wp.static(k) + padding, Result())
+                padding += 1
+        return count, wp.where(state.failed, -1, wp.where(count > 0, 1, 0))
 
-    return emit_custom
+    return emit

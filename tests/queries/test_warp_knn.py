@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 wp = pytest.importorskip("warp")
+from sengi.metrics.nearest import ItemCull, point_finalizer, slot_evaluator
 from sengi.metrics.nearest import Euclidean, NearestCallbacks
 from sengi.primitives.points import Points
 from sengi.primitives.segments import Segments
@@ -247,7 +248,7 @@ def test_custom_scalar_query_policy(return_points):
                 return wp.static(base.node_bound)(wp.vec3(query, 0.0, 0.0), lo, hi)
 
             @wp.func
-            def evaluate(query: float, item: Any):
+            def evaluate_item(query: float, item: Any, limit: float):
                 delta = item.a-wp.vec3(query, 0.0, 0.0)
                 return item.a, wp.dot(delta, delta)
 
@@ -256,7 +257,10 @@ def test_custom_scalar_query_policy(return_points):
                 return score
 
             return replace(base, query_type=wp.float32, query_shape=(), valid=valid,
-                           node_bound=bound, closest=evaluate, cull_limit=cull)
+                           node_bound=bound, evaluate_item=evaluate_item,
+                           evaluate=slot_evaluator(wp.float32, primitive.data_type, primitive.load, evaluate_item),
+                           finalize=point_finalizer(wp.float32, primitive.data_type, wp.vec3),
+                           item_cull=(ItemCull(cull),), viewpoint=())
 
     primitive = Points()
     points = np.array([[4., 0, 0], [0, 0, 0], [-1, 0, 0]], np.float32)
@@ -365,8 +369,8 @@ def test_triangle_adjacent_float32_caps():
 
 
 def test_triangle_vertex_score_rounds_once_at_midpoint():
-    # Face 2 has squared distance 1 + 2^-24, which rounds to 1. The tiny
-    # positive z² terms put faces 0 and 1 above that midpoint, tied in float32.
+    # The x/y FMA rounds the midpoint to one before the z FMA, so all
+    # three scores tie at the closed cap.
     corners = np.array([[1., 2.**-12, z] for z in (2.**-50, 2.**-51, 0.)], np.float32)
     triangles = np.stack([corners, corners + [1, 0, 0], corners + [0, 1, 0]], axis=1)
     primitive, metric = Triangles(), Euclidean()
@@ -374,15 +378,17 @@ def test_triangle_vertex_score_rounds_once_at_midpoint():
     index = bvh.build(primitive, mesh, config=Config(leaf_size_threshold=1))
     args = index.data, np.zeros((2, 3), np.float32), np.array([1., np.inf], np.float32)
     point, distance, ids, status = map(np.asarray, bind_nearest(index.spec, metric)(*args))
-    # The FP32 nearest kernel can round all three vertex scores to 1.
     assert np.isin(ids, [0, 1, 2]).all()
     np.testing.assert_array_equal(point, corners[ids])
     np.testing.assert_array_equal(distance, [1., 1.])
     np.testing.assert_array_equal(status, [1, 1])
     capped, uncapped = np.asarray(bind_knn(index.spec, 3, metric)(*args)[1])
-    np.testing.assert_array_equal(capped, [2, -1, -1])
-    assert uncapped[0] == 2 and set(uncapped[1:]) == {0, 1}
-    np.testing.assert_array_equal(bind_radius(index.spec, metric, mode="count")(*args)[0], [1, 3])
+    np.testing.assert_array_equal(np.sort([capped, uncapped], axis=-1), [[0, 1, 2], [0, 1, 2]])
+    nearest_points = np.asarray(bind_knn(index.spec, 3, metric, return_points=True)(*args)[1])
+    for row in nearest_points:
+        assert set(map(tuple, row)) == set(map(tuple, corners))
+    np.testing.assert_array_equal(bind_radius(index.spec, metric, mode="any")(*args)[0], [True, True])
+    np.testing.assert_array_equal(bind_radius(index.spec, metric, mode="count")(*args)[0], [3, 3])
 
 
 @pytest.mark.parametrize("k", [1, 2, 65])

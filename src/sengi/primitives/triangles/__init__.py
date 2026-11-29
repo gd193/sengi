@@ -13,10 +13,10 @@ from sengi.geometry.space import Space3
 from sengi.geometry.packing import indexed_items, validate_finite
 from sengi.primitives.triangles.crossings import native_triangle_crossing
 from sengi.primitives.spec import IndexedBoundaryPrimitive
-from sengi.primitives.triangles.triangle_frames import pack_triangle_frames
+from sengi.metrics.nearest import EuclideanOps, point_finalizer
 from sengi.primitives.triangles.types import TriangleItem3, TrianglesArrays3, TrianglesData3
 from sengi.warp.arrays import load_array
-from sengi.warp.contracts import FusedNearestOps, Ray, as_warp_function
+from sengi.warp.contracts import TraversalHints, Ray, as_warp_function
 from sengi.warp.native import package_headers
 
 if TYPE_CHECKING:
@@ -96,9 +96,8 @@ def _triangle_data(vertices: ArrayLike, indices: ArrayLike) -> TrianglesArrays3:
     validate_finite((a, e1, e2))
     source_vertices = jnp.asarray(vertices, dtype=jnp.float32)
     connectivity = connectivity.astype(np.int32)
-    frame = pack_triangle_frames(items)
     return TrianglesArrays3(jnp.asarray(a), jnp.asarray(e1), jnp.asarray(e2), source_vertices,
-                            jnp.asarray(connectivity), jnp.asarray(b), jnp.asarray(c), jnp.asarray(frame))
+                            jnp.asarray(connectivity), jnp.asarray(b), jnp.asarray(c))
 
 
 def _triangle_bounds(data: TrianglesArrays3) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
@@ -108,7 +107,7 @@ def _triangle_bounds(data: TrianglesArrays3) -> tuple[NDArray[np.float32], NDArr
 
 def _triangle_pack(data: TrianglesArrays3, ids: NDArray[np.integer[Any]] | jax.Array) -> TrianglesArrays3:
     return type(data)(data.a[ids], data.e1[ids], data.e2[ids], data.vertices, data.indices[ids],
-                      data.b[ids], data.c[ids], data.frame[ids])
+                      data.b[ids], data.c[ids])
 
 
 @lru_cache(maxsize=None)
@@ -121,15 +120,6 @@ def Triangles() -> "IndexedBoundaryPrimitive[TrianglesArrays3, TrianglesData3, T
 
     item_bounds = as_warp_function(bounds_of_item)
     host_bounds, host_pack = _triangle_bounds, _triangle_pack
-
-    @wp.func_native("return bvh::triangle_score(query, data, slot);")
-    def score_at(query: Vec, data: Data, slot: int) -> wp.float64: ...
-
-    @wp.func_native("return bvh::triangle_closest(query, data, slot);")
-    def closest_at(query: Vec, data: Data, slot: int) -> Vec: ...
-
-    @wp.func_native("return bvh::closest_triangle(query, item.a, item.b, item.c);")
-    def closest(query: Vec, item: Item) -> Vec: ...
 
     @wp.func_native("return bvh::triangle_nearest_at(query, data, slot, limit);")
     def nearest_at(query: Vec, data: Data, slot: int, limit: float) -> wp.vec4: ...
@@ -147,27 +137,6 @@ def Triangles() -> "IndexedBoundaryPrimitive[TrianglesArrays3, TrianglesData3, T
         evaluated = nearest_item(query, item, limit)
         return wp.vec3(evaluated[0], evaluated[1], evaluated[2]), evaluated[3]
 
-    @wp.func_native("return bvh::conservative_box_score<true>(query, lower, upper);")
-    def nearest_bound(query: Vec, lower: wp.vec3, upper: wp.vec3) -> float: ...
-
-    fused = FusedNearestOps(as_warp_function(candidate_at),
-                            as_warp_function(candidate_item),
-                            as_warp_function(nearest_bound))
-
-    def bind_fused_euclidean(primitive):
-        # The slot evaluator reads the original triangle layout directly.
-        # Copied descriptors may supply a different geometry operation.
-        if (primitive.space == space
-                and primitive.data_type is Data and primitive.item_type is Item
-                and primitive.load is load and primitive.bounds_of_item is item_bounds
-                and primitive.closest_euclidean is closest
-                and primitive.score_euclidean_at is score_at
-                and primitive.closest_euclidean_at is closest_at
-                and primitive.host_bounds is host_bounds
-                and primitive.host_pack is host_pack):
-            return fused
-        return None
-
     @wp.func
     def intersect(ray: Ray, minimum: float, maximum: float,
                   data: Data, slot: int, half_open: bool, store_times: bool):
@@ -178,11 +147,11 @@ def Triangles() -> "IndexedBoundaryPrimitive[TrianglesArrays3, TrianglesData3, T
         space=space, data_type=Data, item_type=Item,
         region_policy=RegionIntersectionPolicy(as_warp_function(triangle3_intersects)),
         load=as_warp_function(load), bounds_of_item=item_bounds, host_bounds=host_bounds, host_pack=host_pack,
-        closest_euclidean=as_warp_function(closest),
-        score_euclidean_at=as_warp_function(score_at),
-        closest_euclidean_at=as_warp_function(closest_at),
+        euclidean=EuclideanOps(Vec, space.conservative_box_score, as_warp_function(candidate_at),
+                               as_warp_function(candidate_item), point_finalizer(Vec, Data, Vec),
+                               native=_NATIVE),
         intersect=as_warp_function(intersect),
-        group_leaves=True, cache_nearest_bounds=False, name="triangles",
+        traversal_hints=TraversalHints(True, frozenset(("knn",))), name="triangles",
         prepare_indexed=_triangle_data,
-        boundary_adapter=triangle_boundary_adapter(space), bind_fused_euclidean=bind_fused_euclidean, native=_NATIVE,
+        boundary_adapter=triangle_boundary_adapter(space), native=_NATIVE,
     )

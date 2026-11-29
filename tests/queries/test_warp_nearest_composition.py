@@ -1,6 +1,7 @@
 """Static nearest/kNN composition keeps query identity and one fused call."""
 from sengi import bvh
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from typing import Any
 
 import jax
 import numpy as np
@@ -8,24 +9,93 @@ import pytest
 
 wp = pytest.importorskip("warp")
 
-from sengi.metrics.nearest import Euclidean
+from sengi.metrics.nearest import Euclidean, NearestCallbacks, projected_euclidean, slot_evaluator
 from sengi.primitives.points import Points
 from sengi.primitives.triangles.types import TriangleItem3
 from sengi.primitives.triangles import Triangles
 from sengi.queries.knn import bind as bind_knn
 from sengi.queries.nearest import bind as bind_nearest
-from sengi.queries.candidates import candidate_functions
+from sengi.queries.radius import bind as bind_radius
+from sengi.queries.candidates import PayloadCandidates, candidate_functions
+from sengi.warp.contracts import make_struct
+
+
+@wp.func
+def candidate_score(query: Any, item: Any):
+    score = query[0]
+    if query[1] == -1.0:
+        score = -wp.inf
+    elif query[1] == 1.0:
+        score = wp.inf
+    elif query[1] == 2.0:
+        score = wp.nan
+    return item.a, score
+
+
+@wp.func
+def zero_bound(query: Any, lo: wp.vec3, hi: wp.vec3):
+    return 0.0
+
+
+@dataclass(frozen=True)
+class CandidateScoreMetric:
+    def bind(self, primitive):
+        base = Euclidean().bind(primitive)
+        Point = primitive.space.point_type
+        Item = primitive.item_type
+
+        @wp.func
+        def evaluate_item(query: Point, item: Item, limit: float):
+            return candidate_score(query, item)
+
+        return replace(base, node_bound=zero_bound, evaluate_item=evaluate_item,
+                       evaluate=slot_evaluator(Point, primitive.data_type, primitive.load, evaluate_item))
+
+
+@pytest.mark.parametrize("dimension", [2, 3])
+@pytest.mark.parametrize("raw_callbacks", [True, False], ids=["raw_callbacks", "fused_metric"])
+def test_candidate_score_rejection_and_failure(dimension, raw_callbacks):
+    primitive = Points(dimension)
+    index = bvh.build(primitive, primitive.data(np.zeros((1, dimension), np.float32)))
+    metric = NearestCallbacks(candidate_score, zero_bound) if raw_callbacks else CandidateScoreMetric()
+
+    queries = np.zeros((6, dimension), np.float32)
+    # Use valid query coordinates to inject nonfinite candidate scores.
+    queries[0, 0], queries[-1, 0] = -1., 1.
+    queries[1:4, 1] = [-1., 1., 2.]
+    expected_status = [-1 if raw_callbacks else 0, -1, -1, -1, 1, 1]
+    nearest = bind_nearest(index.spec, metric)(index.data, queries, 1.)
+    knn = bind_knn(index.spec, 2, metric)(index.data, queries, 1.)
+    radius = bind_radius(index.spec, metric, mode="count")(index.data, queries, 1.)
+    for status in (nearest[-1], knn[-1], radius[-1]):
+        np.testing.assert_array_equal(status, expected_status)
+    np.testing.assert_array_equal(nearest[2], [-1, -1, -1, -1, 0, 0])
+    np.testing.assert_array_equal(knn[2], [0, 0, 0, 0, 1, 1])
+    np.testing.assert_array_equal(radius[0], knn[2])
 
 
 def test_candidate_storage_policy_is_cached_by_shape_and_output():
     ids = candidate_functions(65)
-    points = candidate_functions(65, True)
+    payload = make_struct("TestKnnPayload", {"point": wp.vec3})
+    points = candidate_functions(65, payload)
     assert ids is candidate_functions(65)
-    assert points is candidate_functions(65, True)
+    assert points is candidate_functions(65, payload)
     assert ids.storage is not points.storage
-    assert ids.slot is None and points.slot is not None
+    assert not isinstance(ids, PayloadCandidates)
+    assert isinstance(points, PayloadCandidates)
     assert ids.storage._fields_[0][0] == "entries"
-    assert points.storage._fields_[0][0] == "slots"
+    assert points.storage._fields_[0][0] == "payload_indices"
+
+
+def test_knn_specializations_share_candidate_storage():
+    spec = bvh.IndexSpec(Points(2))
+    flat = bind_knn(spec, 67, return_points=True, group_leaves=False)
+    before = candidate_functions.cache_info()
+    grouped = bind_knn(spec, 67, return_points=True, group_leaves=True)
+    after = candidate_functions.cache_info()
+    assert flat is not grouped
+    assert after.hits == before.hits + 1
+    assert after.misses == before.misses
 
 
 def test_nearest_and_knn_output_policies_are_fused_and_cached():
@@ -75,23 +145,23 @@ def test_triangle_fused_nearest_respects_replaced_geometry_and_metric():
     def weighted_vertex(query: wp.vec3, item: TriangleItem3):
         return item.a, 4.0 * wp.length_sq(query - item.a)
 
-    class CustomMetric:
-        def bind(self, primitive):
-            return replace(metric.bind(primitive), closest=weighted_vertex, score_at=None, point_at=None)
-
     raw = primitive.indexed([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]], [[0, 1, 2]])
     query = np.array([.25, .25, 0.], np.float32)
-    # The slot callbacks take precedence until a provider opts out of both.
-    modified = replace(primitive, closest_euclidean=first_vertex)
+    modified = replace(primitive, euclidean=projected_euclidean(
+        primitive.space, primitive.data_type, primitive.load, first_vertex))
+
+    @wp.func
+    def lower_bound(query: wp.vec3, lo: wp.vec3, hi: wp.vec3):
+        return 0.0
+
     for provider, policy, point, distance in (
-        (modified, metric, query, 0.),
-        (replace(modified, score_euclidean_at=None, closest_euclidean_at=None),
-         metric, [0., 0., 0.], np.linalg.norm(query)),
-        (primitive, CustomMetric(), [0., 0., 0.], 2 * np.linalg.norm(query)),
+        (primitive, metric, query, 0.),
+        (modified, metric, [0., 0., 0.], np.linalg.norm(query)),
+        (primitive, NearestCallbacks(weighted_vertex, lower_bound), [0., 0., 0.],
+         4 * np.dot(query, query)),
     ):
         index = bvh.build(provider, raw)
         nearest = bind_nearest(index.spec, policy)
-        assert nearest.ops.bind_fused(nearest.ops) is None
         actual = nearest(index.data, query)
         np.testing.assert_array_equal(actual[0], point)
         np.testing.assert_allclose(actual[1:], [distance, 0, 1])

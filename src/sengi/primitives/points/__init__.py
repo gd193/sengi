@@ -4,12 +4,13 @@ from typing import Any, Literal, overload
 
 import warp as wp
 
+from sengi.metrics.nearest import projected_euclidean
 from sengi.geometry.packing import array_bounds, array_data, array_pack
 from sengi.geometry.space import Space2, Space3
 from sengi.primitives.points.types import PointsData2, PointsData3, PointsArrays2, PointsArrays3, PointItem2, PointItem3
 from sengi.primitives.spec import ArrayPrimitive
 from sengi.warp.arrays import load_array
-from sengi.warp.contracts import as_warp_function
+from sengi.warp.contracts import TraversalHints, as_warp_function
 
 
 @wp.func
@@ -82,7 +83,7 @@ def _points(dimension: int) -> ArrayPrimitive[Any, Any, Any, Any]:
         region_policy=RegionIntersectionPolicy(as_warp_function(point2_intersects if dimension == 2 else point3_intersects)),
         load=as_warp_function(load), bounds_of_item=as_warp_function(bounds_of_item),
         host_bounds=_point_bounds, host_pack=array_pack,
-        closest_euclidean=as_warp_function(closest), segment_endpoints=as_warp_function(endpoints),
-        point_bounds=True, name="points",
+        euclidean=projected_euclidean(space, Data, load, closest), segment_endpoints=as_warp_function(endpoints),
+        traversal_hints=TraversalHints(grouped_leaves=True), name="points",
         prepare_data=array_data(Payload, dimension, 1, "points"),
     )

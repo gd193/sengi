@@ -247,13 +247,11 @@ def test_near_surface_radius_fixture_samples_both_sides_and_empty_space():
     assert np.all(np.abs(offsets) <= 2 * radii)
 
 
-def test_triangle_precision_distinguishes_fused_nearest_from_radius_scoring():
+def test_triangle_distance_families_share_float32_precision():
     from benchmarks.adapters.sengi import _query_precision
 
-    for query in ("closest_point", "nearest_selected"):
+    for query in ("closest_point", "nearest_selected", "knn", "radius_any", "radius_count",
+                  "radius_accumulate", "robin_radius"):
         assert (
             _query_precision(Case(query, "sphere", "large"), "triangles") == "float32"
         )
-    assert "float64" in _query_precision(
-        Case("radius_count", "sphere", "large"), "triangles"
-    )

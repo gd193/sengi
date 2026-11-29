@@ -19,6 +19,14 @@ class ResultPolicy(Generic[QueryT, ItemT, PointT, ResultT]):
 class IdPoint:
     pass
 
+@dataclass(frozen=True)
+class ResolvedResultBuilder(Generic[QueryT, ItemT, PointT, ResultT]):
+    result_type: WarpType[ResultT]
+    build: (WarpFunction[[QueryT, ItemT, int, PointT, float], ResultT]
+            | WarpFunction[[int, PointT], ResultT])
+    consumes_item: bool
+    native: NativeHeaders | None = None
+
 PointCo = TypeVar("PointCo", covariant=True)
 class IdPointResult(Protocol[PointCo]):
     @property

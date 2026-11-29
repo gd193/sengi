@@ -327,12 +327,28 @@ Verification against phase 4:
   eight cases. Both raw comparisons flag register, branch, or FP64 text
   changes. Reports are under `sengi-assets/kernel-inspect/phase5/`.
 
-### 6. Fused metric interface and traversal hints
+### 6. Fused metric interface and traversal hints (implemented)
 
 This lands before the capability classes, so every primitive is written once
 against the final metric contract.
 
-Start with a proposal for owner approval. It must specify:
+Proposal approved by the owner on 2026-11-29
+(`sengi-assets/proposals/phase6-fused-metric.md`), approval points 1–6 as
+recommended, with these decisions:
+
+- No per-phase timing gate. The implementation passes kernel inspection (no
+  spills, no extra item evaluations, nearest registers no higher than phase
+  5), and timing is measured end to end.
+- Raw `NearestCallbacks` scores must be finite and nonnegative; invalid
+  scores fail. This public extension change goes into the 0.5.1 release
+  notes.
+- `IndexSpec` and query binders accept a device-facing view of
+  `PrimitiveSpec` (space, data and item types, load, item bounds);
+  `bvh.build` keeps requiring the full protocol.
+- The traversal hint default resolver lives in `warp/contracts.py` next to
+  the capability resolver. No other code probes for hints.
+
+The proposal had to specify:
 
 - **Interface.** The interface operations, and which score type is used for
   bounds and limits.
@@ -408,6 +424,20 @@ Implementation, on today's primitive structure:
   nearest, kNN, and radius leaf loops, with no extra item evaluation, and
   register counts no higher than phase 5 for nearest. Speed is measured in
   the final end-to-end run.
+
+The full suite passed on GPU 0 (772 tests), the architecture checker passed
+(10 tests), and strict typing matched all 130 expected negative diagnostics.
+The GPU inspector compiled 82 cases across 80 unique entries on GPU 0,
+with zero spills. Default nearest register and stack counts match phase 5.
+The `triangles3/nearest_custom` specialization uses 93 registers, up from
+91 in phase 5, with the same 256-byte stack. Its float32 projection in
+`triangle_distance.h` selects the two shortest edges in the max norm for
+the normal calculation. This reduces cancellation and preserves the
+existing thin-triangle oracle tolerance. Triangle nearest, kNN, and radius
+inline the shared float32 evaluator, with one geometry load per candidate
+and retained winner payloads. Timing is part of the end-to-end gate.
+The verification commands, per-kernel comparisons, and release notes are in
+`sengi-assets/kernel-inspect/phase6/implementation-report.md`.
 
 ### 7. Capabilities and per-dimension primitive classes
 
@@ -539,9 +569,13 @@ Benchmark boundary sampling against FCPW.
     - `space` replacing `dimension` and `point_type` on `PrimitiveSpec`
     - capability records instead of `Primitive` fields
     - the split boundary and ray capabilities, and `RobinMetric`
-    - the fused metric interface instead of `NearestOps` and
-      `FusedNearestOps`
-    - removed hint fields
+    - `MetricOps` replaces the previous metric records. Primitive extensions
+      declare `item_type` and `EuclideanOps` for Euclidean queries.
+    - `NearestCallbacks` rejects negative and nonfinite evaluated scores
+      with query failure.
+    - `TraversalHints` owns defaults. Tied result order and radius
+      accumulation visit order can change for external metrics that
+      previously set grouping.
     - `IndexData.spec` removed
     - `prepare_boundary` moved to `sengi.boundary.prepare`
     - `ClassificationOps` moved to `sengi.boundary.classification`, and

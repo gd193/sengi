@@ -96,7 +96,7 @@ before editing it.
   quad lives in `tests/primitives/test_warp_external_quad.py`, and
   `SilhouetteEdges` lives in `primitives/silhouette_edges/`. Boundary
   operations and native headers live in `primitives/segments/` and
-  `primitives/triangles/`. Triangle crossings and frame packing live in
+  `primitives/triangles/`. Triangle crossings and fused projection live in
   `primitives/triangles/`.
 
 Dependencies point from primitives to generic code to contracts. Generic code
@@ -122,7 +122,9 @@ module first.
    structural protocol every indexable primitive implements. Its target
    members are `space`, `data_type`, `item_type`, `load`, `bounds_of_item`,
    `bounds`, and `pack`. The space record replaces `dimension` and
-   `point_type`, which are read from the space. Phase 7 adds `item_type` to the protocol.
+   `point_type`, which are read from the space. `DevicePrimitiveSpec` supplies
+   the device-facing members used by `IndexSpec`; BVH construction requires
+   the full protocol.
    Generic code reads only these members and declared capabilities. Each optional
    capability adds two parts. The first is a **capability protocol** that
    extends `PrimitiveSpec` with one read-only attribute. The second is a
@@ -261,9 +263,7 @@ module first.
    There is no unfused query path. The interface exists only at trace time.
    After specialization, a metric's `evaluate`, the leaf loop, and the
    primitive routine compile into one fused kernel with no indirection
-   between them. `NearestOps` with `score_at`, `point_at`,
-   and `bind_fused` is the predecessor of this interface, and the migration
-   is in progress.
+   between them. Phase 6 introduced the `MetricOps` interface.
 8. **Dimension lives in space records.** A space record holds each piece of
    dimension-specific math, with one record per dimension: `Space2` and
    `Space3` in `geometry/`. That math includes embedding bounds in node boxes, the SAH
@@ -314,9 +314,9 @@ around a missing abstraction.
 Search for an existing helper before adding one. The common building blocks
 are `bind_query`, `cache_query`, `array_kernel`, `make_struct`, `make_walk`,
 `make_traversal`, `load_array`, `store_array`, `candidate_functions`,
-`result_writer`, `resolve_result`, `resolve_metric`, `bind_nearest`,
-`nearest_functions`, the capability resolver (today
-`resolve_boundary_adapter`), `bind_device_query`, the `geometry/`
+`selected_result_writer`, `resolve_result`, `resolve_metric`, `bind_metric`,
+`metric_functions`, `resolve_capability`, `resolve_boundary_adapter`,
+`bind_device_query`, the `geometry/`
 helpers, and the headers in each `native/` directory.
 
 - If the logic you need already exists, call it. If it is close but not

@@ -36,8 +36,11 @@ def test_boundary_custom_visibility_and_optional_metadata(reject):
     boundary = prepare_boundary(index, raw, {"closest_silhouette"})
     options = {"visibility": _invisible} if reject == "node" else {"visibility": None, "predicate": _invisible_feature}
     adapter = replace(resolve_boundary_adapter(index.spec.primitive), **options)
-    result = bind_silhouette(index.spec, adapter=adapter)(boundary, np.array([3, 0], np.float32))
+    point = np.array([3, 0], np.float32)
+    result = bind_silhouette(index.spec, adapter=adapter)(boundary, point)
     assert int(result[2]) == -1 and int(result[3]) == 0
+    visible = bind_silhouette(index.spec)(boundary, point)
+    assert int(visible[2]) >= 0 and int(visible[3]) == 1
     with pytest.raises(ValueError, match="metadata"):
         bind_silhouette(index.spec)(replace(boundary, silhouette=None), np.zeros(2))
 

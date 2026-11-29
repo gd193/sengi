@@ -4,9 +4,9 @@ from sengi import bvh
 from typing import assert_type
 import jax
 import warp as wp
-from sengi.metrics.nearest import Euclidean, NearestCallbacks, NearestPolicy
+from sengi.metrics.nearest import Euclidean, NearestCallbacks, Metric
 from sengi.primitives.points import Points
-from sengi.warp.contracts import PrimitiveSpec, warp_func
+from sengi.warp.contracts import DevicePrimitiveSpec, PrimitiveSpec, warp_func
 from sengi.queries.knn import bind as bind_knn
 from sengi.queries.nearest import bind as bind_nearest
 from tests.typing.warp_api.real_extension import (
@@ -22,7 +22,7 @@ def accepts(query: wp.vec3, item: ExternalItem) -> bool:
 def extension(primitive: PrimitiveSpec[ExternalArrays, ExternalData, ExternalItem, wp.vec3],
               tree: TreeData, data: ExternalArrays, queries: jax.Array) -> None:
     callbacks: NearestCallbacks[ExternalItem, wp.vec3] = NearestCallbacks(external_evaluate, external_bound)
-    policy: NearestPolicy[ExternalData, ExternalItem, wp.vec3, wp.vec3] = callbacks
+    policy: Metric[DevicePrimitiveSpec[ExternalData, ExternalItem, wp.vec3], wp.vec3, ExternalData, ExternalItem, wp.vec3, wp.vec3] = callbacks
     query = bind_knn(bvh.IndexSpec(primitive), 3, policy, predicate=accepts)
     assert_type(query(bvh.IndexData(tree, data), queries), tuple[jax.Array, jax.Array, jax.Array, jax.Array])
     points_query = bind_knn(bvh.IndexSpec(primitive), 3, policy, predicate=accepts, return_points=True)

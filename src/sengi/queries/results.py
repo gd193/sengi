@@ -1,12 +1,12 @@
 """Static result builders for selected nearest and kNN neighbors."""
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, Generic, Protocol, TypeVar
+from typing import Generic, Protocol, TypeVar
 
 import warp as wp
 
 from sengi.warp.native import NativeHeaders
-from sengi.warp.contracts import make_struct
+from sengi.warp.contracts import WarpFunction, WarpType, make_struct
 
 
 QueryT = TypeVar("QueryT")
@@ -48,21 +48,31 @@ class IdPoint:
     """Built-in selected result with original ID and selected point."""
 
 
+@dataclass(frozen=True)
+class ResolvedResultBuilder(Generic[QueryT, ItemT, PointT, ResultT]):
+    """The selected result ABI and its bind-time item requirement."""
+
+    result_type: WarpType[ResultT]
+    build: (WarpFunction[[QueryT, ItemT, int, PointT, float], ResultT]
+            | WarpFunction[[int, PointT], ResultT])
+    consumes_item: bool
+    native: NativeHeaders | None = None
+
+
 @lru_cache(maxsize=None)
-def resolve_result(policy, primitive, query_type):
+def resolve_result(policy, primitive):
     if not isinstance(policy, IdPoint):
         if not isinstance(policy, ResultPolicy):
             raise TypeError("result_policy must be ResultPolicy or IdPoint")
-        return policy
+        return ResolvedResultBuilder(policy.result_type, policy.build, True, policy.native)
     point_type = primitive.space.point_type
     Result = make_struct("IdPointResult", {"id": wp.int32, "point": point_type})
 
     @wp.func
-    def build(query: Any, item: Any, original_id: int,
-              selected_point: point_type, reported_value: float) -> Result:
+    def build(original_id: int, selected_point: point_type) -> Result:
         result = Result()
         result.id = original_id
         result.point = selected_point
         return result
 
-    return ResultPolicy(Result, build)
+    return ResolvedResultBuilder(Result, build, False)

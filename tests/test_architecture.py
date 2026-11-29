@@ -31,15 +31,8 @@ VIOLATION_BASELINE: dict[tuple[str, str, str], int] = {
     ("src/sengi/queries/rays.py", "attribute-probe", "getattr(primitive, 'intersect')"): 1,
     ("src/sengi/queries/region.py", "attribute-probe", "getattr(primitive, 'region_policy')"): 1,
     ("src/sengi/warp/launch.py", "attribute-probe", "getattr(self.primitive, 'name')"): 1,
-    # Non-capability probes: NearestOps fields, native providers, policy inputs, Warp structs.
-    ("src/sengi/queries/knn.py", "attribute-probe", "getattr(ops, 'score_at')"): 1,
-    ("src/sengi/queries/nearest.py", "attribute-probe", "getattr(ops, 'point_at')"): 1,
-    ("src/sengi/queries/nearest.py", "attribute-probe", "getattr(ops, 'score_at')"): 1,
-    ("src/sengi/queries/output.py", "attribute-probe", "getattr(ops, 'point_at')"): 2,
-    ("src/sengi/queries/radius.py", "attribute-probe", "getattr(ops, 'point_at')"): 1,
-    ("src/sengi/queries/radius.py", "attribute-probe", "getattr(ops, 'score_at')"): 1,
+    # Native providers, policy inputs and Warp structs.
     ("src/sengi/warp/native.py", "attribute-probe", "getattr(provider, 'native')"): 1,
-    ("src/sengi/metrics/specialization.py", "attribute-probe", "hasattr(predicate, 'bind')"): 1,
     ("src/sengi/queries/robin_radius.py", "attribute-probe", "getattr(metric, 'bind_robin')"): 1,
     ("src/sengi/queries/robin_radius.py", "attribute-probe", "hasattr(ops, 'bind')"): 1,
     ("src/sengi/bvh/traversal/policy.py", "attribute-probe", "getattr(State, 'vars')"): 1,
@@ -47,26 +40,6 @@ VIOLATION_BASELINE: dict[tuple[str, str, str], int] = {
     ("src/sengi/queries/results.py", "attribute-probe", "hasattr(self.result_type, 'ctype')"): 1,
     ("src/sengi/queries/results.py", "attribute-probe", "hasattr(self.result_type, 'vars')"): 1,
     ("src/sengi/bvh/tree.py", "attribute-probe", "getattr(tree, 'root')"): 1,
-    # Euclidean capability: one EuclideanOps instance holding its specializations.
-    ("src/sengi/metrics/nearest.py", "attribute-probe", "getattr(primitive, 'bind_fused_euclidean')"): 1,
-    ("src/sengi/metrics/nearest.py", "attribute-probe", "getattr(primitive, 'closest_euclidean')"): 1,
-    ("src/sengi/metrics/nearest.py", "attribute-probe", "getattr(primitive, 'closest_euclidean_at')"): 1,
-    ("src/sengi/metrics/nearest.py", "attribute-probe", "getattr(primitive, 'score_euclidean_at')"): 1,
-    ("src/sengi/queries/nearest.py", "attribute-probe", "getattr(ops, 'bind_fused')"): 1,
-    ("src/sengi/primitives/triangles/__init__.py", "identity-check", "primitive.bounds_of_item is item_bounds"): 1,
-    ("src/sengi/primitives/triangles/__init__.py", "identity-check", "primitive.closest_euclidean is closest"): 1,
-    ("src/sengi/primitives/triangles/__init__.py", "identity-check", "primitive.closest_euclidean_at is closest_at"): 1,
-    ("src/sengi/primitives/triangles/__init__.py", "identity-check", "primitive.data_type is Data"): 1,
-    ("src/sengi/primitives/triangles/__init__.py", "identity-check", "primitive.host_bounds is host_bounds"): 1,
-    ("src/sengi/primitives/triangles/__init__.py", "identity-check", "primitive.host_pack is host_pack"): 1,
-    ("src/sengi/primitives/triangles/__init__.py", "identity-check", "primitive.item_type is Item"): 1,
-    ("src/sengi/primitives/triangles/__init__.py", "identity-check", "primitive.load is load"): 1,
-    ("src/sengi/primitives/triangles/__init__.py", "identity-check", "primitive.score_euclidean_at is score_at"): 1,
-    # One hint record replaces point_bounds, group_leaves, and cache_nearest_bounds.
-    ("src/sengi/metrics/nearest.py", "attribute-probe", "getattr(primitive, 'cache_nearest_bounds')"): 1,
-    ("src/sengi/metrics/nearest.py", "attribute-probe", "getattr(primitive, 'group_leaves')"): 1,
-    ("src/sengi/metrics/nearest.py", "attribute-probe", "getattr(primitive, 'point_bounds')"): 2,
-    ("src/sengi/queries/rays.py", "attribute-probe", "getattr(primitive, 'group_leaves')"): 1,
     # Declared indexed connectivity for boundary packing.
     ("src/sengi/boundary/indexed.py", "attribute-probe", "getattr(data, 'indices')"): 1,
     ("src/sengi/boundary/indexed.py", "attribute-probe", "hasattr(geometry, 'indices')"): 1,
@@ -444,7 +417,7 @@ def test_rules_detect_known_patterns():
         "from ..primitives.arbitrary_provider import ArbitraryItem\n"
         "from sengi.primitives.spec import Primitive\n"
         "from sengi.geometry.boxes import boxes_overlap\n"
-        "flag = getattr(primitive, 'group_leaves', False)\n"
+        "flag = getattr(primitive, 'traversal_hints', False)\n"
         "if primitive.name == 'triangles': pass\n"
         "fast = ops.intersect is getattr(primitive, 'intersect', None)\n"
         "ok = primitive.intersect is None\n"

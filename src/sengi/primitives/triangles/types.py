@@ -4,16 +4,14 @@ from typing import TYPE_CHECKING, NamedTuple
 import jax
 import warp as wp
 
-from sengi.warp.contracts import DeviceArray, DeviceArray2D, warp_struct
+from sengi.warp.contracts import DeviceArray, warp_struct
 
 if TYPE_CHECKING:
     _Vec3Array = DeviceArray[wp.vec3]
     _Vec3iArray = DeviceArray[wp.vec3i]
-    _FrameArray = DeviceArray2D[wp.uint32]
 else:
     _Vec3Array = wp.array(dtype=wp.vec3)
     _Vec3iArray = wp.array(dtype=wp.vec3i)
-    _FrameArray = wp.array2d(dtype=wp.uint32)
 
 
 @warp_struct
@@ -25,7 +23,6 @@ class TrianglesData3:
     indices: _Vec3iArray
     b: _Vec3Array
     c: _Vec3Array
-    frame: _FrameArray
 
 
 class TrianglesArrays3(NamedTuple):
@@ -36,7 +33,6 @@ class TrianglesArrays3(NamedTuple):
     indices: jax.Array
     b: jax.Array
     c: jax.Array
-    frame: jax.Array
 
 
 @warp_struct

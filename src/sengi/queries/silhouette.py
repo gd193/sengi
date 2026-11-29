@@ -6,6 +6,7 @@ from typing import Generic, TypeVar
 import jax.numpy as jnp
 import warp as wp
 
+from sengi.metrics.nearest import NodeFilter
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY, _IndexSchema
 from sengi.bvh.index import IndexData, IndexSpec
 from sengi.warp.launch import BoundQuery, cache_query
@@ -36,22 +37,19 @@ class _SilhouetteMetric:
     @lru_cache(maxsize=None)
     def bind(self, primitive):
         ops = self.metric.bind(primitive)
-        if self.visibility is not None and ops.viewpoint is None:
+        visibility = self.visibility
+        if visibility is None:
+            return replace(ops, item_cull=())
+        if not ops.viewpoint:
             raise TypeError("silhouette metrics must supply a viewpoint")
         Query, Meta = ops.query_type, primitive.data_type
-        visibility = self.visibility
+        viewpoint = ops.viewpoint[0].project
 
         @wp.func
         def visible(query: Query, tree: DeviceTree, meta: Meta, node: int):
-            if wp.static(ops.node_filter is not None):
-                if not wp.static(ops.node_filter)(query, tree, meta, node):
-                    return False
-            if wp.static(visibility is not None):
-                return wp.static(visibility)(wp.static(ops.viewpoint)(query), tree, meta, node)
-            return True
+            return wp.static(visibility)(wp.static(viewpoint)(query), tree, meta, node)
 
-        return replace(ops, node_filter=visible,
-                       cull_items=False)
+        return replace(ops, node_filters=(*ops.node_filters, NodeFilter(visible)), item_cull=())
 
 
 @dataclass(frozen=True)

@@ -99,7 +99,7 @@ def robin(primitive):
     def primitive_bound(query: wp.vec2, item: Any, coefficient: float):
         if coefficient == 0.0:
             return wp.inf
-        closest, near2 = wp.static(nearest.closest)(query, item)
+        closest, near2 = wp.static(nearest.evaluate_item)(query, item, wp.inf)
         if not wp.isfinite(near2):
             return wp.nan
         if wp.isinf(coefficient) or near2 == 0.0:

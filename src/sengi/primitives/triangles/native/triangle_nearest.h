@@ -8,7 +8,7 @@ CUDA_CALLABLE inline wp::vec4 triangle_nearest_candidate(const wp::vec3 &query, 
                                                           const wp::vec3 &b, const wp::vec3 &c,
                                                           float limit) {
     const wp::vec3 lower = wp::min(a, wp::min(b, c)), upper = wp::max(a, wp::max(b, c));
-    if (conservative_box_score<true>(query, lower, upper) > limit)
+    if (conservative_box_score(query, lower, upper) > limit)
         return wp::vec4(0.f, 0.f, 0.f, -1.f);
     const wp::vec3 point = wp::min(wp::max(triangle_closest_fp32(query, a, b, c), lower), upper);
     const wp::vec3 delta = query - point;

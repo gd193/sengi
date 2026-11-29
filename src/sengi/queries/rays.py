@@ -9,7 +9,7 @@ import warp as wp
 from sengi.queries.domain import RayOps
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query
 from sengi.jax.ffi import _ray_args
-from sengi.warp.contracts import BoxIntersect, DirectRayBox, PreparedRayBox, Ray, WarpType, make_struct
+from sengi.warp.contracts import BoxIntersect, DirectRayBox, PreparedRayBox, Ray, WarpType, make_struct, resolve_traversal_hints
 from sengi.warp.arrays import load_array, store_array
 from sengi.bvh.traversal.scheduling import make_walk
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
@@ -55,14 +55,17 @@ class RayQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, ModeT]
 
 
 def bind(spec, mode="first", *, ops=None, exclude=False,
-                   stack_capacity=STACK_CAPACITY, block_dim=128):
+                   stack_capacity=STACK_CAPACITY, block_dim=128, group_leaves=None):
     primitive = spec.primitive
     ops = RayOps(intersect=getattr(primitive, "intersect", None)) if ops is None else ops
-    return _make_ray_query(primitive, mode, ops, exclude, stack_capacity, block_dim)
+    if group_leaves is None:
+        group_leaves = mode == "first" and resolve_traversal_hints(primitive).grouped_leaves
+    return _make_ray_query(primitive, mode, ops, exclude, stack_capacity, block_dim,
+                           bool(group_leaves))
 
 
 @cache_query
-def _make_ray_query(primitive, mode, ops, exclude, stack_capacity, block_dim):
+def _make_ray_query(primitive, mode, ops, exclude, stack_capacity, block_dim, group_leaves):
     if mode not in ("first", "any", "count", "all"):
         raise ValueError("ray mode must be first, any, count, or all")
     if not 1 <= stack_capacity <= STACK_CAPACITY or not 1 <= block_dim <= 1024:
@@ -83,7 +86,6 @@ def _make_ray_query(primitive, mode, ops, exclude, stack_capacity, block_dim):
     state_fields = {"limit": wp.float32, "failed": wp.bool, "stop": wp.bool,
                     "count": wp.int32, "index": wp.int32}
     State = make_struct("RayState", state_fields)
-    group_leaves = mode == "first" and getattr(primitive, "group_leaves", False)
 
     def make_ray_walk(Context):
         # Resolve the accumulation rule and intersection capability in Python.  Each
@@ -289,5 +291,6 @@ def _make_ray_query(primitive, mode, ops, exclude, stack_capacity, block_dim):
                       {"ray_query": ray_query}, block_dim, abi=TRAVERSAL_ABI, device=device, mode=mode, exclusion=exclusion,
                       native_providers=(ops,),
                       components=(("mode", mode), ("ray_box", ray_box.name),
+                                  ("scheduling", "grouped" if group_leaves else "flat"),
                                   ("hit_evaluation", "stateful" if multiple else "single"),
                                   ("output", "times_and_faces" if store_times else "count_and_status")))

@@ -114,7 +114,8 @@ class _FeaturePrimitive:
     data_type: object
     load: object
     bounds_of_item: object
-    closest_euclidean: object
+    item_type: object
+    euclidean: object
     segment_endpoints: object
     normal_sides: object
     native: NativeHeaders = _SILHOUETTE_HEADERS
@@ -122,6 +123,7 @@ class _FeaturePrimitive:
 
 @lru_cache(maxsize=None)
 def feature_primitive(space, edge_feature):
+    from sengi.metrics.nearest import projected_euclidean
     from sengi.warp.contracts import make_struct
     Vec, project_point = space.point_type, space.project_point
     Feature = make_struct("SilhouetteFeature", {"index": wp.int32, "data": SilhouetteMeta})
@@ -168,7 +170,7 @@ def feature_primitive(space, edge_feature):
         return (load_array(item.data.feature_a, item.index), load_array(item.data.feature_n0, item.index),
                 load_array(item.data.feature_n1, item.index))
 
-    return _FeaturePrimitive(space, SilhouetteMeta, load, bounds, closest, endpoints, sides)
+    return _FeaturePrimitive(space, SilhouetteMeta, load, bounds, Feature, projected_euclidean(space, SilhouetteMeta, load, closest), endpoints, sides)
 
 
 def pack_core(core, data, tree, geometry):

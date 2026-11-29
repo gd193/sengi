@@ -9,7 +9,7 @@ import pytest
 import warp as wp
 
 from sengi.geometry.space import Space2, Space3
-from sengi.metrics.nearest import Angular, Euclidean, NearestCallbacks
+from sengi.metrics.nearest import Angular, Euclidean, NearestCallbacks, projected_euclidean
 from sengi.primitives.points import Points
 from sengi.primitives.spec import Primitive
 from sengi.warp.contracts import as_warp_function, warp_func
@@ -17,7 +17,7 @@ from sengi.queries.nearest import bind as bind_nearest
 
 
 from tests.typing.warp_api.real_extension import (
-    ExternalArrays, ExternalData, ExternalPoints, external_bound,
+    ExternalArrays, ExternalData, ExternalItem, ExternalPoints, external_bound,
     external_bounds, external_evaluate, external_load,
 )
 
@@ -26,8 +26,13 @@ from tests.typing.warp_api.real_extension import (
 def test_external_primitive_callback_parity_and_canonical_cache(descriptor):
     primitive = ExternalPoints()
     if descriptor:
+        @wp.func
+        def closest(query: wp.vec3, item: ExternalItem):
+            return item.position
+
         primitive = Primitive(
-            space=Space3(), data_type=ExternalData,
+            space=Space3(), data_type=ExternalData, item_type=ExternalItem,
+            euclidean=projected_euclidean(Space3(), ExternalData, external_load, closest),
             load=external_load, bounds_of_item=external_bounds,
             host_bounds=primitive.bounds, host_pack=primitive.pack,
         )

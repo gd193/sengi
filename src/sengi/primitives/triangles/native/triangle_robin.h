@@ -1,6 +1,5 @@
 #pragma once
-#include "triangle_distance.h"
-#include "../../../geometry/native/box_distance.h"
+#include "triangle_nearest.h"
 #include "../../../bvh/traversal/native/traversal.h"
 
 namespace bvh {
@@ -68,8 +67,7 @@ CUDA_CALLABLE inline float robin_leaf(const wp::vec3 &p, const Geometry &geometr
                 }
             }
         }
-        const wp::vec3 delta = closest_triangle(p, a, b, c) - p;
-        const float closest2 = wp::dot(delta, delta);
+        const float closest2 = triangle_nearest_candidate(p, a, b, c, INFINITY)[3];
         if (!(closest2 < INFINITY)) {
             failed = true;
             break;
@@ -113,7 +111,7 @@ CUDA_CALLABLE inline void robin_node(const wp::vec3 &p, const Feature &feature, 
     const auto &node_cone_radius = feature.node_cone_radius;
     float best2 = best;
 
-    const float box2 = box_distance_sq(p, lower, upper);
+    const float box2 = conservative_box_score(p, lower, upper);
     float priority = box2;
     const auto result = [&](bool take, bool omit) {
         score = priority;

@@ -1,6 +1,6 @@
 """Fused generic k-nearest queries with fixed-capacity candidate storage."""
 from dataclasses import dataclass
-from functools import partial
+from functools import lru_cache, partial
 from operator import index
 from typing import Generic, TypeVar
 
@@ -10,14 +10,14 @@ import warp as wp
 from sengi.warp.launch import ArrayQuery, BoundQuery, bind_device_query, bind_query, cache_query
 from sengi.queries.nearest import prepare_nearest
 from sengi.metrics.specialization import (
-    bind_nearest, nearest_functions, resolve_metric,
+    bind_metric, metric_functions, metric_native_providers, resolve_metric,
 )
-from sengi.queries.results import resolve_result
-from sengi.queries.candidates import REGISTER_LIMIT, candidate_build_options, candidate_functions
-from sengi.queries.output import custom_result_writer, result_writer
+from sengi.queries.results import ResolvedResultBuilder, resolve_result
+from sengi.queries.candidates import candidate_functions
+from sengi.queries.output import id_writer, selected_result_writer
 from sengi.warp.arrays import load_array
 from sengi.bvh.traversal.scheduling import make_walk
-from sengi.warp.contracts import make_struct
+from sengi.warp.contracts import make_struct, resolve_traversal_hints
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 
@@ -46,7 +46,7 @@ class KnnQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, QueryT
 class SelectedKnnQuery(BoundQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, QueryT, ResultT]):
     """Device-only query with a statically typed caller-owned result."""
     ops: object
-    result_policy: object
+    result_policy: ResolvedResultBuilder[QueryT, ItemT, PointT, ResultT]
     k: int
 
 
@@ -61,7 +61,7 @@ def validate_batch_size(rows: int, k: int) -> None:
 
 
 def bind(spec, k, metric=None, *, evaluate=None, lower_bound=None, predicate=None,
-             stack_capacity=STACK_CAPACITY, block_dim=64, cache_bounds=True,
+             stack_capacity=STACK_CAPACITY, block_dim=64, cache_bounds=None,
              packed_nodes=True, group_leaves=None, return_points=False, result_policy=None):
     """Specialize a fused k-nearest query using a metric or two static Warp callbacks.
 
@@ -84,15 +84,23 @@ def bind(spec, k, metric=None, *, evaluate=None, lower_bound=None, predicate=Non
     if result_policy is not None and return_points:
         raise ValueError("result_policy and return_points are mutually exclusive")
     metric = resolve_metric(metric, evaluate, lower_bound, "knn.bind")
+    hints = resolve_traversal_hints(primitive)
+    if cache_bounds is None:
+        cache_bounds = "knn" in hints.cached_bounds_for
     if group_leaves is None:
-        group_leaves = bind_nearest(primitive, metric).group_leaves
+        group_leaves = hints.grouped_leaves
     if result_policy is not None:
-        result_policy = resolve_result(result_policy, primitive, bind_nearest(primitive, metric).query_type)
+        result_policy = resolve_result(result_policy, primitive)
     return _make_knn(primitive, k, metric, predicate=predicate,
                      stack_capacity=stack_capacity, block_dim=block_dim,
                      cache_bounds=cache_bounds, packed_nodes=packed_nodes,
                      group_leaves=group_leaves, return_points=return_points,
                      result_policy=result_policy)
+
+
+@lru_cache(maxsize=None)
+def _payload_type(fields):
+    return make_struct("KnnPayload", dict(fields))
 
 
 @cache_query
@@ -102,55 +110,73 @@ def _make_knn(primitive, k, metric, *, predicate=None,
               result_policy=None):
     if not 1 <= stack_capacity <= STACK_CAPACITY or not 1 <= block_dim <= 1024:
         raise ValueError("invalid stack capacity or block dimension")
-    track_slots = return_points or result_policy is not None
-    candidates = candidate_functions(k, track_slots)
-    Candidates = candidates.storage
-    add, limit, sort, get_count = candidates.add, candidates.limit, candidates.sort, candidates.count
-    ops = bind_nearest(primitive, metric)
-    score_at = getattr(ops, "score_at", None)
+    ops = bind_metric(primitive, metric)
     Query, Geometry = ops.query_type, primitive.data_type
     Point = primitive.space.point_type
+    selected = return_points or result_policy is not None
+    retain_item = result_policy is not None and result_policy.consumes_item
+    if selected:
+        fields = {"candidate": ops.candidate_type}
+        if retain_item:
+            fields["item"] = primitive.item_type
+        Payload = _payload_type(tuple(fields.items()))
+        candidates = candidate_functions(k, Payload)
+    else:
+        candidates = candidate_functions(k)
+    Candidates = candidates.storage
+    add, limit, sort, get_count = candidates.add, candidates.limit, candidates.sort, candidates.count
     Output = result_policy.result_type if result_policy is not None else Point if return_points else wp.int32
     Context = make_struct("KnnContext", {"query": Query, "geometry": Geometry, "initial": wp.float32})
     State = make_struct("KnnState", {"limit": wp.float32, "failed": wp.bool, "stop": wp.bool,
                                  "candidates": Candidates})
 
-    functions = nearest_functions(primitive, metric, predicate, Context, State)
-    accepts, bounds, resume = functions.accepts, functions.bounds, functions.resume
+    functions = metric_functions(primitive, ops, predicate, Context, State)
+    accepts, item_test = functions.accepts, functions.item_test
+    bounds, resume = functions.bounds, functions.resume
+
+    load_item = accepts is not None or item_test is not None or retain_item
 
     @wp.func
-    def visit(ctx: Context, tree: DeviceTree, node: int, begin: int, end: int, tag: bool, state: wp.ref[State]):
+    def visit(ctx: Context, tree: DeviceTree, node: int, begin: int, end: int, tag: bool,
+              state: wp.ref[State]):
         for slot in range(begin, end):
-            if wp.static(accepts is not None or ops.cull_items or score_at is None):
+            if wp.static(load_item):
                 item = wp.static(primitive.load)(ctx.geometry, slot)
-            if wp.static(accepts is not None):
-                if not wp.static(accepts)(ctx.query, item):
-                    continue
-            if wp.static(ops.cull_items):
-                lo, hi = wp.static(primitive.bounds_of_item)(item)
-                bound = wp.static(ops.node_bound)(ctx.query, lo, hi)
-                state.failed = wp.where(bound != bound, True, state.failed)
-                if not (bound <= wp.static(ops.cull_limit)(ctx.query, state.limit)):
-                    continue
-            if wp.static(score_at is not None):
-                score = wp.static(score_at)(ctx.query, ctx.geometry, slot)
+                if wp.static(accepts is not None):
+                    if not wp.static(accepts)(ctx.query, item):
+                        continue
+                if wp.static(item_test is not None):
+                    admitted, failed = wp.static(item_test)(ctx.query, item, state.limit)
+                    state.failed = wp.where(failed, True, state.failed)
+                    if not admitted:
+                        continue
+                candidate, score = wp.static(ops.evaluate_item)(ctx.query, item, state.limit)
             else:
-                point, score = wp.static(ops.closest)(ctx.query, item)
-            if not wp.isfinite(score) or score < 0.0:
+                candidate, score = wp.static(ops.evaluate)(ctx.query, ctx.geometry, slot, state.limit)
+            if not wp.isfinite(score):
                 state.failed = True
                 return
-            if score <= state.limit:
+            if score >= 0.0 and score <= state.limit:
                 index = load_array(tree.prim_ids, slot)
-                wp.static(add)(state.candidates, score, index, slot)
-                state.limit = wp.static(limit)(state.candidates, ctx.initial)
-        return
+                if wp.static(selected):
+                    payload = Payload()
+                    payload.candidate = candidate
+                    if wp.static(retain_item):
+                        payload.item = item
+                    wp.static(add)(state.candidates, score, index, payload)
+                else:
+                    wp.static(add)(state.candidates, score, index)
+                state.limit = wp.static(limit)(state.candidates, state.limit)
 
     walk = make_walk(Context, State, bounds, visit, stack_capacity=stack_capacity,
                      packed_nodes=packed_nodes, resume=None if cache_bounds else resume,
                      group_leaves=group_leaves)
 
-    emit = (custom_result_writer(primitive, ops, candidates, State, k, result_policy)
-            if result_policy is not None else result_writer(primitive, ops, candidates, State, k, return_points))
+    if selected:
+        emit = selected_result_writer(primitive, ops, candidates, State, Payload, k,
+                                      result_policy)
+    else:
+        emit = id_writer(ops, candidates, State, k)
 
     @wp.func
     def knn(query: Query, cap: float, tree: DeviceTree, geometry: Geometry,
@@ -170,7 +196,7 @@ def _make_knn(primitive, k, metric, *, predicate=None,
             wp.static(sort)(state.candidates)
         if state.failed:
             count = 0
-        if wp.static(track_slots):
+        if wp.static(selected):
             return wp.static(emit)(query, geometry, state, count, out_score, out_id, row)
         else:
             return wp.static(emit)(state, count, out_score, out_id, row)
@@ -178,15 +204,15 @@ def _make_knn(primitive, k, metric, *, predicate=None,
     components = (("node_access", "packed" if packed_nodes else "indexed"),
                   ("scheduling", "grouped" if group_leaves else "flat"),
                   ("deferred", "cached_bound" if cache_bounds else "recomputed_bound"),
-                  ("selection", "unrolled" if k <= REGISTER_LIMIT else "heap"),
+                  ("selection", "unrolled" if candidates.small else "heap"),
                   ("output", "custom_struct" if result_policy is not None else "coordinates" if return_points else "ids"))
-    native_requirements = (candidate_build_options(candidates, k, track_slots),)
+    native_requirements = (candidates.build_options,)
     if result_policy is not None:
         return bind_device_query(SelectedKnnQuery, primitive, block_dim,
                                  device=knn, abi=TRAVERSAL_ABI,
                                  ops=ops, k=k, result_policy=result_policy,
                                  components=components,
-                                 native_providers=(ops, metric, predicate, result_policy),
+                                 native_providers=(*metric_native_providers(ops), metric, predicate, result_policy),
                                  native_requirements=native_requirements)
 
     inputs = [("queries", wp.array(dtype=Query)), ("caps", wp.array(dtype=wp.float32))]
@@ -197,5 +223,5 @@ def _make_knn(primitive, k, metric, *, predicate=None,
     return bind_query(KnnQuery, "knn_kernel", primitive, inputs, outputs, body, {"knn": knn},
                       block_dim, abi=TRAVERSAL_ABI, device=knn, _check_batch=partial(validate_batch_size, k=k),
                       ops=ops, k=k, return_points=return_points, components=components,
-                      native_providers=(ops, metric, predicate),
+                      native_providers=(*metric_native_providers(ops), metric, predicate),
                       native_requirements=native_requirements)

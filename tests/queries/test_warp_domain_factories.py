@@ -50,6 +50,7 @@ def _sphere_bounds(item: wp.vec4):
 class Spheres:
     space: Space3 = Space3()
     data_type: object = SphereData
+    item_type = wp.vec4
     load: object = _sphere_load
     bounds_of_item: object = _sphere_bounds
 

@@ -18,10 +18,11 @@ from sengi.queries import boundary_sample, classification, region
 from sengi.boundary.data import BoundaryAdapter
 from sengi.boundary.sampling import MeasureOps, prepare_boundary_sample
 from sengi.bvh.device_tree import DeviceTree
-from sengi.metrics.nearest import Euclidean
+from sengi.metrics.nearest import Euclidean, projected_euclidean
 from sengi.queries.knn import bind as bind_knn
 from sengi.warp.native import NativeHeaders
 from sengi.queries.nearest import bind as bind_nearest
+from sengi.queries.radius import bind as bind_radius
 from sengi.queries.rays import bind as bind_rays
 from sengi.bvh import Config  # noqa: E402
 from tests.support._warp_device import device_payload, run_kernel  # noqa: E402
@@ -76,7 +77,7 @@ class PlanarQuads:
     item_type = Quad
     load = load_quad
     bounds_of_item = quad_bounds
-    closest_euclidean = closest_on_quad
+    euclidean = projected_euclidean(space, data_type, load, closest_on_quad)
 
     def bounds(self, data):
         corners = np.asarray(data.vertices)[np.asarray(data.indices)]
@@ -113,17 +114,25 @@ def test_external_indexed_quads_nearest():
     np.testing.assert_array_equal(index, [[0, 1], [1, -1]])
     np.testing.assert_array_equal(status, [[1, 1], [1, 0]])
 
-    closest = nearest.device
+    radius = bind_radius(built_index.spec, mode="count")
+    count, radius_status = jax.jit(radius)(built_index.data, queries, caps)
+    np.testing.assert_array_equal(count, [[1, 1], [1, 0]])
+    np.testing.assert_array_equal(radius_status, status)
+    closest, count_within = nearest.device, radius.device
 
     @wp.kernel(module="unique", enable_backward=False)
-    def caller(tree: DeviceTree, geometry: QuadData, ids: wp.array(dtype=int)):
-        point, distance, index, status = wp.static(closest)(wp.vec3(11., 1., 2.), 2., tree, geometry)
-        ids[0] = index
+    def caller(tree: DeviceTree, geometry: QuadData, results: wp.array(dtype=int)):
+        query = wp.vec3(11., 1., 2.)
+        point, distance, index, status = wp.static(closest)(query, 2., tree, geometry)
+        count, radius_status = wp.static(count_within)(query, 2., tree, geometry)
+        results[0] = index
+        results[1] = count
+        results[2] = radius_status
 
     device = wp.device_from_jax(jax.devices()[0])
     args = [device_payload(DeviceTree, tree, device), device_payload(QuadData, data, device)]
-    ids, = run_kernel(caller, 1, args, [(1, int)], queries=(nearest,), device=device)
-    np.testing.assert_array_equal(ids, [0])
+    results, = run_kernel(caller, 1, args, [(3, int)], queries=(nearest, radius), device=device)
+    np.testing.assert_array_equal(results, [0, 1, 1])
 
 
 @wp.func
@@ -164,7 +173,7 @@ def closest_native(query: wp.vec3, item: Quad) -> wp.vec3: ...
 @dataclass(frozen=True)
 class NativeQuads(PlanarQuads):
     native: NativeHeaders
-    closest_euclidean = closest_native
+    euclidean = projected_euclidean(Space3(), QuadData, load_quad, closest_native)
 
 
 @pytest.mark.parametrize("device_name", ["cpu", "cuda:0"])

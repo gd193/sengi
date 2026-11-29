@@ -3,6 +3,7 @@ from functools import lru_cache
 
 import warp as wp
 
+from sengi.metrics.nearest import projected_euclidean
 from sengi.geometry.packing import array_bounds, array_data, array_pack
 from sengi.geometry.space import Space3
 from sengi.primitives.silhouette_edges.types import (
@@ -52,7 +53,7 @@ def SilhouetteEdges() -> ArrayPrimitive[SilhouetteEdgesArrays3, SilhouetteEdgesD
         space=Space3(), data_type=Data, item_type=Item,
         load=as_warp_function(load), bounds_of_item=as_warp_function(bounds_of_item),
         host_bounds=_silhouette_edge_bounds, host_pack=array_pack,
-        closest_euclidean=as_warp_function(closest), segment_endpoints=as_warp_function(endpoints),
+        euclidean=projected_euclidean(Space3(), Data, load, closest), segment_endpoints=as_warp_function(endpoints),
         normal_sides=as_warp_function(normal_sides), name="silhouette_edges",
         prepare_data=array_data(Payload, 3, 4, "silhouette_edges"),
         native=package_headers("geometry", "segment_distance.h"),

@@ -141,8 +141,10 @@ index data and bound query.
 A custom primitive implements the typed
 `PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT]` protocol from
 `sengi.warp.contracts`. It supplies host bounds and a pack operation, the
-device data type, and device callbacks for loading items and accessing item
-bounds. Declare `space = Space2()` or `space = Space3()` using the frozen
+device data and item types, and device callbacks for loading items and accessing
+item bounds. `IndexSpec` and device query bindings use the
+`DevicePrimitiveSpec[DeviceDataT, ItemT, PointT]` view. `bvh.build` also
+requires the host operations. Declare `space = Space2()` or `space = Space3()` using the frozen
 records in `sengi.geometry.space`. The space supplies the Warp point type,
 query shapes, coordinate embedding and projection, and geometry operations
 for box scoring, rays and SAH measures. The point type flows through the
@@ -181,11 +183,11 @@ helpers or distinct package-qualified names for shared include directories.
 Sengi passes the same declaration to Warp's CPU and
 CUDA compilers and tracks both entry and dependency contents. Use your own C++
 namespace and make the headers safe to include more than once. A metric can
-declare its headers in the `NearestOps` returned by its `bind` method or in
+declare its headers in the `MetricOps` returned by its `bind` method or in
 `NearestCallbacks`. Static query operation descriptors such as `RayOps`,
 `sengi.boundary.classification.ClassificationOps` and
 `sengi.boundary.robin.RobinOps` also accept `native=`. The primitive, its space,
-bound metric operations, metric, predicate, and result policy or radius
+bound metric operations and node stages, metric, predicate, and result policy or radius
 accumulator all contribute their declared build requirements to the query.
 
 Query binders supply the shared traversal ABI, which contains the tree schema
@@ -201,10 +203,45 @@ refreshes its compiled code and registers each shared native dependency once.
 
 ### Query policies
 
-A nearest metric implements evaluation and a conservative AABB lower bound.
-Use the same units for both. The lower bound must never exceed the score of
-any candidate in its subtree. The `NearestCallbacks` policy packages the
-callbacks and can be passed to nearest, kNN and radius bindings.
+A metric binds a primitive to `MetricOps[Query, Geometry, Item, Candidate,
+Point]` from `sengi.metrics.nearest`. Its `evaluate(query, geometry, slot,
+limit)` and `evaluate_item(query, item, limit)` operations return one opaque
+candidate and one float32 score. The item form receives an item already
+loaded for a predicate, cull, or result policy. `finalize(query, geometry,
+candidate)` produces a point for a retained or accepted candidate. kNN IDs
+and radius any/count use the score alone.
+
+Use the same float32 domain for bounds, limits, and scores. A bound must
+never exceed the score of any eligible candidate in its subtree, including
+rounding in the device evaluator. Finite negative evaluation scores reject
+the candidate. Nonfinite scores fail the query. An early rejection requires
+a score strictly above the active limit, so a closed cap includes ties.
+`to_score` converts the public cap and `to_distance` converts the reported
+value. Optional `NodeFilter` and `NodeRefinement` records run after the coarse
+AABB test. Each refinement supplies an admissible bound in the same score
+domain. Admission keeps the maximum bound seen so far and fails the query
+on NaN. Recomputed restore uses the admissible coarse score, and cached
+restore uses the admission score. A custom radius accumulator can tighten
+its limit monotonically and can stop after any accepted item.
+
+A primitive that supports default Euclidean queries declares `euclidean`
+with an `EuclideanOps` record. `projected_euclidean` adapts an ordinary
+point projection with the space's matching box score. Triangle Euclidean
+queries and the distance component of Robin use a shared float32 projection
+and conservatively rounded box bound. A predicate policy binds against a
+`PredicateContext` containing the query type and its optional viewpoint
+declaration.
+
+`TraversalHints` in `sengi.warp.contracts` declares grouped leaves and the
+score-query families that cache deferred bounds. Omitting it selects flat
+leaves and cached bounds for nearest and kNN. The score query binders accept
+`group_leaves` and `cache_bounds` overrides. Every ray mode accepts
+`group_leaves`. First-hit rays default to the primitive's hint. Other ray
+modes default to flat scheduling.
+
+`NearestCallbacks` adapts an item evaluator and an AABB lower bound to this
+interface. Its raw scores must be finite and nonnegative or the query fails.
+Scores and caps use the callback's units.
 
 ```python
 import warp as wp

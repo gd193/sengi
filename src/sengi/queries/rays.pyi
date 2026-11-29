@@ -1,11 +1,11 @@
 """Host contracts for the four statically specialized ray modes."""
 from sengi.bvh.device_tree import DeviceTree
-from typing import Generic, Literal, TypeVar, overload
+from typing import Any, Generic, Literal, TypeVar, overload
 import jax
 from jax.typing import ArrayLike
 from sengi.queries.domain import RayOps
 from sengi.warp.launch import ArrayQuery
-from sengi.warp.contracts import PrimitiveSpec, WarpFunction, DeviceArray, DeviceArray2D
+from sengi.warp.contracts import DevicePrimitiveSpec, PrimitiveSpec, WarpFunction, DeviceArray, DeviceArray2D
 from sengi.bvh.index import IndexData, IndexSpec
 
 H = TypeVar("H")
@@ -38,6 +38,10 @@ class RayQuery(ArrayQuery, Generic[H, D, I, P, Mode]):
     def __call__(self: RayQuery[H, D, I, P, Literal["all"]], data: IndexData[H], origin: ArrayLike, direction: ArrayLike, max_t: ArrayLike = ..., *, min_t: ArrayLike = ..., exclude_face: ArrayLike | None = ..., max_hits: int) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]: ...
 
 @overload
-def bind(spec: IndexSpec[PrimitiveSpec[H, D, I, P]], mode: Mode = "first", *, ops: RayOps[D, S], exclude: bool = ..., stack_capacity: int = ..., block_dim: int = ...) -> RayQuery[H, D, I, P, Mode]: ...
+def bind(spec: IndexSpec[PrimitiveSpec[H, D, I, P]], mode: Mode = "first", *, ops: RayOps[D, S], exclude: bool = ..., stack_capacity: int = ..., block_dim: int = ..., group_leaves: bool | None = ...) -> RayQuery[H, D, I, P, Mode]: ...
 @overload
-def bind(spec: IndexSpec[PrimitiveSpec[H, D, I, P]], mode: Mode = "first", *, ops: None = ..., exclude: bool = ..., stack_capacity: int = ..., block_dim: int = ...) -> RayQuery[H, D, I, P, Mode]: ...
+def bind(spec: IndexSpec[PrimitiveSpec[H, D, I, P]], mode: Mode = "first", *, ops: None = ..., exclude: bool = ..., stack_capacity: int = ..., block_dim: int = ..., group_leaves: bool | None = ...) -> RayQuery[H, D, I, P, Mode]: ...
+@overload
+def bind(spec: IndexSpec[DevicePrimitiveSpec[D, I, P]], mode: Mode = "first", *, ops: RayOps[D, S], exclude: bool = ..., stack_capacity: int = ..., block_dim: int = ..., group_leaves: bool | None = ...) -> RayQuery[Any, D, I, P, Mode]: ...
+@overload
+def bind(spec: IndexSpec[DevicePrimitiveSpec[D, I, P]], mode: Mode = "first", *, ops: None = ..., exclude: bool = ..., stack_capacity: int = ..., block_dim: int = ..., group_leaves: bool | None = ...) -> RayQuery[Any, D, I, P, Mode]: ...

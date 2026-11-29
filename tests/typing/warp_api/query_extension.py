@@ -9,6 +9,7 @@ from sengi.warp.contracts import warp_func, warp_struct
 from typing import TYPE_CHECKING, NamedTuple, Protocol, TypeVar
 import jax
 import warp as wp
+from sengi.metrics.nearest import projected_euclidean
 from tests.typing.warp_api.real_extension import ExternalData, ExternalItem
 from tests.typing.warp_api.native_math import squared_distance, vector_x
 from dataclasses import dataclass
@@ -169,15 +170,9 @@ class ExternalFeatures:
     data_type: WarpType[FeatureData] = FeatureData
     load: WarpFunction[[FeatureData, int], ExternalItem] = feature_load
     bounds_of_item: WarpFunction[[ExternalItem], tuple[wp.vec3, wp.vec3]] = external_bounds
-    closest_euclidean: WarpFunction[[wp.vec3, ExternalItem], wp.vec3] = feature_closest
+    item_type: WarpType[ExternalItem] = ExternalItem
+    euclidean = projected_euclidean(space, data_type, load, feature_closest)
 
-    def bounds(self, data: FeatureArrays) -> tuple[np.ndarray, np.ndarray]:
-        positions = np.asarray(data.positions)
-        return positions, positions
-
-    def pack(self, data: FeatureArrays, ids: np.ndarray | jax.Array) -> FeatureArrays:
-        return FeatureArrays(data.positions[ids], data.feature_refs, data.node_feature_offset,
-                             data.node_feature_count)
 
 
 def prepare_core(primitive: PrimitiveSpec[ExternalArrays, ExternalData, ExternalItem, wp.vec3],
@@ -233,3 +228,10 @@ class ExternalRobinMetric:
         return RobinOps(wp.vec3, (3,), robin_valid, robin_node, robin_primitive, robin_feature,
                         core_type=BoundaryCore, feature_type=SilhouetteMeta,
                         to_score=radius_to_score, to_distance=score_to_radius)
+
+
+def bind_prepacked_feature():
+    from sengi import bvh
+    from sengi.queries import nearest
+
+    return nearest.bind(bvh.IndexSpec(ExternalFeatures()))

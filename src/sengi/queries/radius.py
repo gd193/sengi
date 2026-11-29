@@ -6,12 +6,13 @@ import warp as wp
 
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
+from sengi.warp.contracts import make_struct, resolve_traversal_hints
 from sengi.warp.native import NativeHeaders
 from sengi.warp.arrays import load_array
 from sengi.warp.launch import ArrayQuery, BoundQuery, bind_device_query, bind_query, cache_query
 from sengi.bvh.traversal.policy import make_traversal, make_traversal_state
 from sengi.queries.nearest import prepare_nearest
-from sengi.metrics.specialization import bind_nearest, nearest_functions, resolve_metric
+from sengi.metrics.specialization import bind_metric, metric_functions, metric_native_providers, resolve_metric
 
 
 HostDataT = TypeVar("HostDataT")
@@ -29,7 +30,7 @@ class RadiusAccumulator(Generic[QueryT, ItemT, PointT, StateT, ResultT]):
 
     ``initialize(query, score_limit)`` returns a state with ``limit``,
     ``failed``, ``stop`` and ``matched`` fields. ``update`` receives each qualifying item,
-    closest point, score and external primitive ID; it may mutate the state or
+    closest point, score and external primitive ID; it may monotonically tighten the score limit or
     set ``stop``. ``finish(state)`` returns a Warp scalar/vector/struct value.
     """
     state_type: object
@@ -66,7 +67,7 @@ class RadiusQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, Que
 def bind(spec, metric=None, *, evaluate=None, lower_bound=None,
                 predicate=None, mode="any", accumulator=None,
                 stack_capacity=STACK_CAPACITY, block_dim=64,
-                cache_bounds=False, packed_nodes=True, group_leaves=None):
+                cache_bounds=None, packed_nodes=True, group_leaves=None):
     """Build an exact closed-radius any, count or custom accumulation query."""
     primitive = spec.primitive
     metric = resolve_metric(metric, evaluate, lower_bound, "radius.bind")
@@ -74,8 +75,11 @@ def bind(spec, metric=None, *, evaluate=None, lower_bound=None,
         raise ValueError("mode must be 'any', 'count' or 'accumulate'")
     if (mode == "accumulate") != (accumulator is not None):
         raise TypeError("accumulator is required only for mode='accumulate'")
+    hints = resolve_traversal_hints(primitive)
+    if cache_bounds is None:
+        cache_bounds = "radius" in hints.cached_bounds_for
     if group_leaves is None:
-        group_leaves = bind_nearest(primitive, metric).group_leaves
+        group_leaves = hints.grouped_leaves
     return _make_radius(primitive, metric, predicate, mode, accumulator,
                         stack_capacity, block_dim, cache_bounds, packed_nodes,
                         group_leaves)
@@ -86,12 +90,8 @@ def _make_radius(primitive, metric, predicate, mode, accumulator, stack_capacity
                  block_dim, cache_bounds, packed_nodes, group_leaves):
     if not 1 <= stack_capacity <= STACK_CAPACITY or not 1 <= block_dim <= 1024:
         raise ValueError("invalid stack capacity or block dimension")
-    ops = bind_nearest(primitive, metric)
-    score_at = getattr(ops, "score_at", None)
-    point_at = getattr(ops, "point_at", None)
-    defer_point = score_at is not None and (mode != "accumulate" or point_at is not None)
+    ops = bind_metric(primitive, metric)
     Query, Geometry = ops.query_type, primitive.data_type
-    from sengi.warp.contracts import make_struct
     Context = make_struct("RadiusContext", {"query": Query, "geometry": Geometry,
                                            "initial": wp.float32})
     if mode == "accumulate":
@@ -101,34 +101,35 @@ def _make_radius(primitive, metric, predicate, mode, accumulator, stack_capacity
             raise TypeError("accumulator state requires 'matched' boolean field")
     else:
         State = make_traversal_state("RadiusState", {"value": wp.int32})
-    functions = nearest_functions(primitive, metric, predicate, Context, State)
-    accepts, bounds, resume = functions.accepts, functions.bounds, functions.resume
+    functions = metric_functions(primitive, ops, predicate, Context, State)
+    accepts, item_test = functions.accepts, functions.item_test
+    bounds, resume = functions.bounds, functions.resume
+
+    load_item = accepts is not None or item_test is not None or mode == "accumulate"
 
     @wp.func
-    def visit(ctx: Context, tree: DeviceTree, node: int, begin: int, end: int,
-              tag: bool, state: wp.ref[State]):
+    def visit(ctx: Context, tree: DeviceTree, node: int, begin: int, end: int, tag: bool,
+              state: wp.ref[State]):
         for slot in range(begin, end):
-            if wp.static(accepts is not None or ops.cull_items or mode == "accumulate" or not defer_point):
+            if wp.static(load_item):
                 item = wp.static(primitive.load)(ctx.geometry, slot)
-            if wp.static(accepts is not None):
-                if not wp.static(accepts)(ctx.query, item):
-                    continue
-            if wp.static(ops.cull_items):
-                lo, hi = wp.static(primitive.bounds_of_item)(item)
-                item_bound = wp.static(ops.node_bound)(ctx.query, lo, hi)
-                if item_bound != item_bound:
-                    state.failed = True
-                    return
-                if not (item_bound <= wp.static(ops.cull_limit)(ctx.query, state.limit)):
-                    continue
-            if wp.static(defer_point):
-                score = wp.static(score_at)(ctx.query, ctx.geometry, slot)
+                if wp.static(accepts is not None):
+                    if not wp.static(accepts)(ctx.query, item):
+                        continue
+                if wp.static(item_test is not None):
+                    admitted, failed = wp.static(item_test)(ctx.query, item, state.limit)
+                    if failed:
+                        state.failed = True
+                        return
+                    if not admitted:
+                        continue
+                candidate, score = wp.static(ops.evaluate_item)(ctx.query, item, state.limit)
             else:
-                point, score = wp.static(ops.closest)(ctx.query, item)
-            if score != score:
+                candidate, score = wp.static(ops.evaluate)(ctx.query, ctx.geometry, slot, state.limit)
+            if not wp.isfinite(score):
                 state.failed = True
                 return
-            if score <= state.limit:
+            if score >= 0.0 and score <= state.limit:
                 if wp.static(mode == "any"):
                     state.value = 1
                     state.stop = True
@@ -139,8 +140,10 @@ def _make_radius(primitive, metric, predicate, mode, accumulator, stack_capacity
                         return
                     state.value += 1
                 else:
-                    if wp.static(defer_point):
-                        point = wp.static(point_at)(ctx.query, ctx.geometry, slot)
+                    point = wp.static(ops.finalize)(ctx.query, ctx.geometry, candidate)
+                    if not wp.isfinite(point):
+                        state.failed = True
+                        return
                     state.matched = True
                     index = load_array(tree.prim_ids, slot)
                     wp.static(accumulator.update)(ctx.query, item, point, score,
@@ -161,7 +164,7 @@ def _make_radius(primitive, metric, predicate, mode, accumulator, stack_capacity
             if not wp.static(ops.valid)(query) or not (cap >= 0.0):
                 return wp.static(accumulator.finish)(state), -1
             score_cap = wp.static(ops.to_score)(cap)
-            if score_cap != score_cap:
+            if not (score_cap >= 0.0):
                 return wp.static(accumulator.finish)(state), -1
             state = wp.static(accumulator.initialize)(query, score_cap)
             state.limit = wp.min(score_cap, 3.4028234e38)
@@ -177,7 +180,7 @@ def _make_radius(primitive, metric, predicate, mode, accumulator, stack_capacity
             if not wp.static(ops.valid)(query) or not (cap >= 0.0):
                 return 0, -1
             score_cap = wp.static(ops.to_score)(cap)
-            if score_cap != score_cap:
+            if not (score_cap >= 0.0):
                 return 0, -1
             state = State()
             state.limit = wp.min(score_cap, 3.4028234e38)
@@ -191,7 +194,7 @@ def _make_radius(primitive, metric, predicate, mode, accumulator, stack_capacity
                   ("scheduling", "grouped" if group_leaves else "flat"),
                   ("deferred", "cached_bound" if cache_bounds else "recomputed_bound"),
                   ("selection", mode))
-    native_providers = (ops, metric, predicate, accumulator)
+    native_providers = (*metric_native_providers(ops), metric, predicate, accumulator)
     if mode == "accumulate":
         return bind_device_query(RadiusReduction, primitive, block_dim,
                                  device=radius, abi=TRAVERSAL_ABI, ops=ops, mode=mode,

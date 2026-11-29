@@ -1,11 +1,11 @@
 """Primitive-AABB overlap signatures; box shapes are checked at runtime."""
-from typing import Generic, TypeVar
+from typing import Any, Generic, TypeVar, overload
 
 import jax
 from jax.typing import ArrayLike
 
 from sengi.warp.launch import ArrayQuery
-from sengi.warp.contracts import PrimitiveSpec, WarpFunction
+from sengi.warp.contracts import DevicePrimitiveSpec, PrimitiveSpec, WarpFunction
 from sengi.bvh.index import IndexData, IndexSpec
 
 HostDataT = TypeVar("HostDataT")
@@ -20,6 +20,12 @@ class OverlapQuery(ArrayQuery, Generic[HostDataT]):
                  upper: ArrayLike) -> tuple[jax.Array, jax.Array]: ...
 
 
+@overload
 def bind(spec: IndexSpec[PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT]], *,
                  stack_capacity: int = ..., block_dim: int = ...
                  ) -> OverlapQuery[HostDataT]: ...
+
+@overload
+def bind(spec: IndexSpec[DevicePrimitiveSpec[DeviceDataT, ItemT, PointT]], *,
+                 stack_capacity: int = ..., block_dim: int = ...
+                 ) -> OverlapQuery[Any]: ...

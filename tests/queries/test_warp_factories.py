@@ -11,6 +11,7 @@ import pytest
 
 wp = pytest.importorskip("warp")
 
+from sengi.metrics.nearest import projected_euclidean, slot_evaluator, point_finalizer, ItemCull, NodeRefinement
 from sengi.geometry.space import Space3
 from sengi.warp.contracts import Ray  # noqa: E402
 from sengi.bvh import Config  # noqa: E402
@@ -38,11 +39,12 @@ class WeightedMetric:
             return wp.dot(wp.cw_mul(delta, delta), wp.static(weights))
 
         @wp.func
-        def closest(q: wp.vec3, item: Any):
+        def evaluate_item(q: wp.vec3, item: Any, limit: float):
             delta = q-item.a
             return item.a, wp.dot(wp.cw_mul(delta, delta), wp.static(weights))
 
-        return replace(Euclidean().bind(primitive), node_bound=bound, closest=closest)
+        return replace(Euclidean().bind(primitive), node_bound=bound, evaluate_item=evaluate_item,
+                       evaluate=slot_evaluator(wp.vec3, primitive.data_type, primitive.load, evaluate_item))
 
 
 def test_warp_factory_custom_metric_and_static_isolation():
@@ -133,7 +135,11 @@ class IndexedPoints:
     data_type: object = IndexedData
     load: object = _indexed_load
     bounds_of_item: object = _point_bounds
-    closest_euclidean: object = _point_closest
+    item_type = wp.vec3
+
+    @property
+    def euclidean(self):
+        return projected_euclidean(self.space, self.data_type, self.load, _point_closest)
 
     def bounds(self, data):
         points = np.asarray(data.vertices)[np.asarray(data.indices)]
@@ -409,10 +415,11 @@ def test_warp_factory_numeric_and_stack_failures():
     class InvalidCandidate:
         def bind(self, primitive):
             @wp.func
-            def closest(query: wp.vec3, item: Any):
+            def evaluate_item(query: wp.vec3, item: Any, limit: float):
                 score = wp.length_sq(query-item.a)
                 return item.a, wp.where(item.a[0] == 0.0 and query[0] == 0.0, wp.nan, score)
-            return replace(Euclidean().bind(primitive), closest=closest)
+            return replace(Euclidean().bind(primitive), evaluate_item=evaluate_item,
+                           evaluate=slot_evaluator(wp.vec3, primitive.data_type, primitive.load, evaluate_item))
 
     index = bvh.build(primitive, primitive.data([[0., 0, 0], [1., 0, 0]]))
     result = bind_nearest(index.spec, InvalidCandidate())(index.data, jnp.array([[0., 0, 0], [2., 0, 0]]))
@@ -481,7 +488,8 @@ class MaskedData:
     node_mask: wp.array(dtype=wp.bool)
 
 
-def test_warp_factory_metric_uses_dynamic_node_data():
+@pytest.mark.parametrize("cache_bounds", [False, True])
+def test_warp_factory_metric_uses_dynamic_node_data(cache_bounds):
     @dataclass(frozen=True)
     class MaskedPoints(IndexedPoints):
         data_type: object = MaskedData
@@ -497,15 +505,22 @@ def test_warp_factory_metric_uses_dynamic_node_data():
                     return wp.inf
                 return wp.static(base.node_bound)(q, tree.node_lower[node], tree.node_upper[node])
 
-            return replace(base, node_bound_with_data=bound)
+            @wp.func
+            def refine(q: wp.vec3, tree: Any, data: Any, node: int):
+                if q[1] > 0.0:
+                    return wp.nan
+                return 0.0
+
+            return replace(base, node_refinements=(NodeRefinement(bound), NodeRefinement(refine)))
 
     Data = namedtuple("MaskedArrays", ["vertices", "indices", "node_mask"])
     primitive = MaskedPoints()
     data = Data(jnp.zeros((1, 3)), jnp.array([0], jnp.int32), jnp.empty((0,), jnp.bool_))
     tree, geometry = bvh.build(primitive, data).data
-    nearest = jax.jit(bind_nearest(bvh.IndexSpec(primitive), MaskedMetric()))
+    nearest = jax.jit(bind_nearest(bvh.IndexSpec(primitive), MaskedMetric(), cache_bounds=cache_bounds))
     geometry = geometry._replace(node_mask=jnp.ones((1,), jnp.bool_))
     assert int(nearest(bvh.IndexData(tree, geometry), jnp.zeros(3))[3]) == 1
+    assert int(nearest(bvh.IndexData(tree, geometry), jnp.array([0., 1., 0.]))[3]) == -1
     geometry = geometry._replace(node_mask=jnp.zeros((1,), jnp.bool_))
     assert int(nearest(bvh.IndexData(tree, geometry), jnp.zeros(3))[3]) == 0
 
@@ -525,7 +540,7 @@ def test_warp_factory_scalar_query_type():
                 return wp.static(base.node_bound)(wp.vec3(query, 0.0, 0.0), lo, hi)
 
             @wp.func
-            def closest(query: float, item: Any):
+            def evaluate_item(query: float, item: Any, limit: float):
                 delta = item.a-wp.vec3(query, 0.0, 0.0)
                 return item.a, wp.dot(delta, delta)
 
@@ -534,7 +549,10 @@ def test_warp_factory_scalar_query_type():
                 return score
 
             return replace(base, query_type=wp.float32, query_shape=(), valid=valid,
-                           node_bound=bound, closest=closest, cull_limit=cull)
+                           node_bound=bound, evaluate_item=evaluate_item,
+                           evaluate=slot_evaluator(wp.float32, primitive.data_type, primitive.load, evaluate_item),
+                           finalize=point_finalizer(wp.float32, primitive.data_type, wp.vec3),
+                           item_cull=(ItemCull(cull),), viewpoint=())
 
     primitive = Points()
     index = bvh.build(primitive, primitive.data([[0., 0, 0], [2., 0, 0]]))

@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 import warp as wp
 
+from sengi.metrics.nearest import projected_euclidean
 from sengi.geometry.space import Space3
 from sengi.primitives.points import Points
 from sengi.primitives.points.types import PointItem3
@@ -92,7 +93,7 @@ def accum_init(query: wp.vec3, cap: float):
 def accum_update(query: wp.vec3, item: PointItem3, point: wp.vec3,
                  value: float, index: int, state: wp.ref[AccumState]):
     state.count += 1
-    state.total += value
+    state.total += value + wp.abs(point[1])
     if state.count == 2:
         state.stop = True
 
@@ -161,7 +162,7 @@ def test_direct_device_accumulation_and_public_walk():
         queries=(radius, traversal), device=device,
     )
     np.testing.assert_array_equal(counts, [2, 0, 0])
-    np.testing.assert_array_equal(totals, [8., 0., 0.])
+    np.testing.assert_array_equal(totals, [10., 0., 0.])
     np.testing.assert_array_equal(statuses, [1, 0, -1])
     np.testing.assert_array_equal(visits, [1, 1, 1])
 
@@ -193,7 +194,8 @@ class ExternalPoints:
     data_type: object = ExternalData
     load: object = external_load
     bounds_of_item: object = external_bounds
-    closest_euclidean: object = external_closest
+    item_type = wp.vec3
+    euclidean = projected_euclidean(Space3(), ExternalData, external_load, external_closest)
 
     def bounds(self, data):
         points = np.asarray(data.vertices)[np.asarray(data.indices)]

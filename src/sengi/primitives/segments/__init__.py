@@ -9,6 +9,7 @@ import warp as wp
 from jax.typing import ArrayLike
 from numpy.typing import NDArray
 
+from sengi.metrics.nearest import projected_euclidean
 from sengi.geometry.packing import array_bounds, indexed_items, validate_arrays, validate_finite
 from sengi.geometry.space import Space2, Space3
 from sengi.primitives.segments.types import (
@@ -142,7 +143,7 @@ def _segments(dimension: int) -> ArrayPrimitive[Any, Any, Any, Any]:
         region_policy=RegionIntersectionPolicy(as_warp_function(segment2_intersects if dimension == 2 else segment3_intersects)),
         load=as_warp_function(load), bounds_of_item=as_warp_function(bounds_of_item),
         host_bounds=_segment_bounds, host_pack=_segment_pack,
-        closest_euclidean=as_warp_function(closest), segment_endpoints=as_warp_function(endpoints),
+        euclidean=projected_euclidean(space, Data, load, closest), segment_endpoints=as_warp_function(endpoints),
         intersect=as_warp_function(intersect) if intersect is not None else None,
         name="segments",
         prepare_data=prepare_data, prepare_indexed=prepare_indexed, native=native,

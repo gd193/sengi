@@ -2,10 +2,10 @@
 from sengi import bvh
 from typing import Callable, assert_type
 import warp as wp
-from sengi.metrics.nearest import NearestCallbacks, NearestOps, NearestPolicy
-from sengi.primitives.points.types import PointItem3
+from sengi.metrics.nearest import NearestCallbacks, MetricOps, Metric
+from sengi.primitives.points.types import PointItem3, PointsData3
 from sengi.primitives.points import Points
-from sengi.warp.contracts import PrimitiveSpec, WarpFunction, as_warp_function, warp_func
+from sengi.warp.contracts import DevicePrimitiveSpec, PrimitiveSpec, WarpFunction, as_warp_function, warp_func
 from sengi.queries.nearest import bind as bind_nearest
 
 from tests.typing.warp_api.real_extension import (
@@ -26,8 +26,8 @@ callbacks: NearestCallbacks[Item, wp.vec3] = NearestCallbacks(evaluate, lower_bo
 typed_evaluate: WarpFunction[[wp.vec3, Item], tuple[wp.vec3, float]] = evaluate
 
 def extension(primitive: PrimitiveSpec[Host, Device, Item, wp.vec3]) -> None:
-    assert_type(callbacks.bind(primitive), NearestOps[wp.vec3, Item, wp.vec3])
-    policy: NearestPolicy[Device, Item, wp.vec3, wp.vec3] = callbacks
+    assert_type(callbacks.bind(primitive), MetricOps[wp.vec3, Device, Item, wp.vec3, wp.vec3])
+    policy: Metric[DevicePrimitiveSpec[Device, Item, wp.vec3], wp.vec3, Device, Item, wp.vec3, wp.vec3] = callbacks
     bind_nearest(bvh.IndexSpec(primitive), policy)
     bind_nearest(bvh.IndexSpec(primitive), evaluate=evaluate, lower_bound=lower_bound)
 
@@ -36,6 +36,6 @@ def existing(function: Callable[[wp.vec3, Item], tuple[wp.vec3, float]]) -> Warp
     return as_warp_function(function)
 
 builtin_callbacks: NearestCallbacks[PointItem3, wp.vec3] = NearestCallbacks(builtin_evaluate, external_bound)
-assert_type(builtin_callbacks.bind(Points(3)), NearestOps[wp.vec3, PointItem3, wp.vec3])
+assert_type(builtin_callbacks.bind(Points(3)), MetricOps[wp.vec3, PointsData3, PointItem3, wp.vec3, wp.vec3])
 bind_nearest(bvh.IndexSpec(Points(3)), builtin_callbacks)
 bind_nearest(bvh.IndexSpec(Points(3)), evaluate=builtin_evaluate, lower_bound=external_bound)

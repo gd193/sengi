@@ -158,7 +158,8 @@ def _selected_nearest(query, tree, geometry, positions):
                       [(n, Result), (n, int)], queries=(query,), device=device)
 
 
-def test_triangle_predicate_and_selected_result_use_winning_item():
+@pytest.mark.parametrize("k", [2, 65])
+def test_triangle_predicate_and_selected_result_use_winning_item(k):
     from sengi.queries.results import ResultPolicy
 
     @wp.func
@@ -169,20 +170,29 @@ def test_triangle_predicate_and_selected_result_use_winning_item():
     def build(query: wp.vec3, item: TriangleItem3, index: int, point: wp.vec3, value: float):
         return CustomResult(index, point, item.e2[1], value)
 
-    primitive = replace(Triangles(), group_leaves=False)
+    primitive = Triangles()
     vertices = []
     for z, height in ((0, 1), (1, 2), (2, 3)):
         vertices.extend([[0, 0, z], [2, 0, z], [0, height, z]])
     tree, geometry = bvh.build(primitive, primitive.indexed(vertices, np.arange(9).reshape(3, 3))).data
     query = bind_nearest(bvh.IndexSpec(primitive), Euclidean(), predicate=accept,
-                         result_policy=ResultPolicy(CustomResult, build))
-    assert query.ops.bind_fused(query.ops) is not None
-    hit, status = _selected_nearest(query, tree, geometry, [[0.25, 0.25, 0.]])
+                         result_policy=ResultPolicy(CustomResult, build), group_leaves=False)
+    neighbors = bind_knn(bvh.IndexSpec(primitive), k, Euclidean(), predicate=accept,
+                         result_policy=ResultPolicy(CustomResult, build), group_leaves=False)
+    hit, status, values, selected, counts, statuses = _run_selected_neighbors(
+        query, neighbors, tree, geometry, [[0.25, 0.25, 0.]], cap=2.)
     np.testing.assert_array_equal(status, [1])
-    np.testing.assert_array_equal(hit['original_id'], [1])
-    np.testing.assert_array_equal(hit['selected'], [[0.25, 0.25, 1.]])
-    np.testing.assert_array_equal(hit['attribute'], [2.])
-    np.testing.assert_array_equal(hit['value'], [1.])
+    np.testing.assert_array_equal(hit["original_id"], [1])
+    np.testing.assert_array_equal(hit["selected"], [[0.25, 0.25, 1.]])
+    np.testing.assert_array_equal(hit["attribute"], [2.])
+    np.testing.assert_array_equal(hit["value"], [1.])
+    np.testing.assert_array_equal(counts, [2])
+    np.testing.assert_array_equal(statuses, [1])
+    np.testing.assert_array_equal(values[0, :2], [1., 2.])
+    np.testing.assert_array_equal(selected["original_id"][0, :2], [1, 2])
+    np.testing.assert_array_equal(selected["selected"][0, :2], [[0.25, 0.25, 1.], [0.25, 0.25, 2.]])
+    np.testing.assert_array_equal(selected["attribute"][0, :2], [2., 3.])
+    assert np.isposinf(values[0, 2:]).all()
 
 
 def test_external_primitive_id_point_result():

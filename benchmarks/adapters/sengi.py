@@ -212,10 +212,6 @@ def bound_query(case, spec, block_dim=None):
         )
     if query == "knn":
         kwargs = {}
-        if spec.primitive.point_bounds:
-            ops = Euclidean().bind(spec.primitive)
-            kwargs = {"evaluate": ops.closest, "lower_bound": ops.node_bound}
-            metric = None
         for key in ("cache_bounds", "packed_nodes", "group_leaves"):
             if key in params:
                 kwargs[key] = params[key]
@@ -353,10 +349,6 @@ def _query_precision(case, primitive):
     if primitive == "triangles":
         if query == "sample_boundary":
             return "float32 with float64 triangle sampling"
-        if query == "robin_radius":
-            return "float32 with float64 fallback"
-        if query in ("knn", "radius_any", "radius_count", "radius_accumulate"):
-            return "float32 with float64 triangle scoring"
     return "float32"
 
 

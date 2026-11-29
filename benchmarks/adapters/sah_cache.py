@@ -14,7 +14,6 @@ from sengi.bvh import bounds, device_tree, sah, tree
 from sengi.geometry import packing, space, surface
 from sengi.primitives import points, triangles
 from sengi.primitives.points import types as point_types
-from sengi.primitives.triangles import triangle_frames
 from sengi.primitives.triangles import types as triangle_types
 
 CACHE_DIR = ASSET_ROOT / "sah"
@@ -24,7 +23,7 @@ _TREE_FIELDS = ("node_lower", "node_upper", "node_left", "node_right",
 
 @lru_cache(maxsize=1)
 def _builder_version(primitive_name):
-    geometry_modules = (triangles, triangle_types, triangle_frames) if primitive_name == "triangles" else (points, point_types)
+    geometry_modules = (triangles, triangle_types) if primitive_name == "triangles" else (points, point_types)
     modules = (sah, bounds, tree, device_tree, packing, space, surface, *geometry_modules)
     return digest([file_hash(Path(module.__file__)) for module in modules])
 

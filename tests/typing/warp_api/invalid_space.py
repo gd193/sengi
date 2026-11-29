@@ -20,20 +20,24 @@ def wrong_geometry(tree: DeviceTree, geometry: PointsData2, point: wp.vec3) -> N
     query.device(point, 1., tree, geometry)  # expect: reportArgumentType
 
 
+from tests.typing.warp_api.extension import descriptor
+
 external = ExternalPoints()
 Primitive[ExternalArrays, ExternalData, ExternalItem, wp.vec3](  # expect: reportCallIssue
-    data_type=external.data_type, load=external.load, bounds_of_item=external.bounds_of_item,
-    host_bounds=external.bounds, host_pack=external.pack,
+    data_type=external.data_type, item_type=ExternalItem, load=external.load, bounds_of_item=external.bounds_of_item,
+    host_bounds=external.bounds, host_pack=external.pack, euclidean=descriptor.euclidean,
 )
 Primitive[ExternalArrays, ExternalData, ExternalItem, wp.vec2](
     space=Space3(),  # expect: reportArgumentType
-    data_type=external.data_type, load=external.load, bounds_of_item=external.bounds_of_item,
+    data_type=external.data_type, item_type=ExternalItem, load=external.load, bounds_of_item=external.bounds_of_item,
     host_bounds=external.bounds, host_pack=external.pack,
+    euclidean=descriptor.euclidean,  # expect: reportArgumentType
 )
 
 
 class WithoutSpace:
     data_type = ExternalData
+    item_type = ExternalItem
     load = external_load
     bounds_of_item = external_bounds
     def bounds(self, data: ExternalArrays) -> tuple[np.ndarray, np.ndarray]:
@@ -47,4 +51,4 @@ IndexSpec(WithoutSpace())  # expect: reportArgumentType
 
 
 def bind_without_space(spec: IndexSpec[WithoutSpace]) -> None:  # expect: reportInvalidTypeArguments
-    nearest.bind(spec)  # expect: reportArgumentType
+    nearest.bind(spec)  # expect: reportArgumentType # expect: reportCallIssue

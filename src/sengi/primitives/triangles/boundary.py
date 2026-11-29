@@ -56,7 +56,8 @@ def classification(primitive):
     def event(point: wp.vec3, geometry: Geometry, slot: int, original: int, meta: BoundaryCore) -> int: ...
 
     headers = package_headers("primitives/triangles", "triangle_classification.h",
-                              dependencies=("primitives/triangles/native/triangle_crossing.h", "geometry/native/determinant.h",))
+                              dependencies=("primitives/triangles/native/triangle_crossing.h",
+                                            "geometry/native/determinant.h"))
     return ClassificationOps(BoundaryCore, closed, event, native=headers)
 
 
@@ -81,7 +82,7 @@ def measure(primitive):
 _ROBIN_HEADERS = package_headers(
     "primitives/triangles", "triangle_robin.h", "silhouette.h",
     include_owners=("boundary",),
-    dependencies=("primitives/triangles/native/triangle_distance.h", "geometry/native/determinant.h",
+    dependencies=("primitives/triangles/native/triangle_nearest.h", "primitives/triangles/native/triangle_distance.h",
                   "geometry/native/box_distance.h", "geometry/native/rounding.h",
                   "geometry/native/segment_distance.h", "bvh/traversal/native/traversal.h"),
 )

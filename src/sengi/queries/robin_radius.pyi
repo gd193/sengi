@@ -1,5 +1,5 @@
 """Typed Robin radius queries and policies."""
-from typing import Generic, Protocol, TypeVar, overload
+from typing import Any, Generic, Protocol, TypeVar, overload
 
 import jax
 from jax.typing import ArrayLike
@@ -8,7 +8,7 @@ from sengi.boundary.data import BoundaryAdapter, BoundaryPrimitive, BoundaryCore
 from sengi.boundary.robin import CoefficientMeta, RobinData, RobinOps
 from sengi.bvh.device_tree import DeviceTree
 from sengi.bvh.index import IndexSpec
-from sengi.metrics.nearest import Euclidean, NearestPolicy
+from sengi.metrics.nearest import Euclidean, Metric
 from sengi.warp.contracts import PrimitiveSpec, WarpFunction
 from sengi.warp.launch import ArrayQuery
 
@@ -26,7 +26,7 @@ FI = TypeVar("FI")
 
 
 class RobinPolicy(Protocol[D, ItemT, P, Q, CD, FD]):
-    def bind(self, primitive: PrimitiveSpec[H, D, ItemT, P], metric: NearestPolicy[D, ItemT, P, Q]) -> RobinOps[Q, D, ItemT, CD, FD]: ...
+    def bind(self, primitive: PrimitiveSpec[H, D, ItemT, P], metric: Metric[PrimitiveSpec[H, D, ItemT, P], Q, D, ItemT, Any, P]) -> RobinOps[Q, D, ItemT, CD, FD]: ...
 
 class RobinMetric(Protocol[D, ItemT, P, Q, CD, FD]):
     def bind_robin(self, primitive: PrimitiveSpec[H, D, ItemT, P]) -> RobinOps[Q, D, ItemT, CD, FD]: ...
@@ -67,13 +67,13 @@ def bind(spec: IndexSpec[PrimitiveSpec[H, D, ItemT, P]],
 @overload
 def bind(spec: IndexSpec[PrimitiveSpec[H, D, ItemT, P]],
     policy: RobinOps[Q, D, ItemT, CD, FD] | RobinPolicy[D, ItemT, P, Q, CD, FD],
-    metric: NearestPolicy[D, ItemT, P, Q] | None = ..., *, core_host_type: type[CH],
+    metric: Metric[PrimitiveSpec[H, D, ItemT, P], Q, D, ItemT, Any, P] | None = ..., *, core_host_type: type[CH],
     feature_host_type: type[FH], stack_capacity: int = ...,
     block_dim: int = ...) -> RobinQuery[H, D, ItemT, Q, CH, CD, FH, FD]: ...
 @overload
 def bind(spec: IndexSpec[PrimitiveSpec[H, D, ItemT, P]],
     policy: RobinOps[Q, D, ItemT, CD, FD] | RobinPolicy[D, ItemT, P, Q, CD, FD],
-    metric: NearestPolicy[D, ItemT, P, Q] | None = ..., *,
+    metric: Metric[PrimitiveSpec[H, D, ItemT, P], Q, D, ItemT, Any, P] | None = ..., *,
     core_host_type: type[BoundaryCoreData] = ..., feature_host_type: type[SilhouetteData] = ...,
     stack_capacity: int = ..., block_dim: int = ...
     ) -> RobinQuery[H, D, ItemT, Q, BoundaryCoreData, CD, SilhouetteData, FD]: ...

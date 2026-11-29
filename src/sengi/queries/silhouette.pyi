@@ -1,12 +1,12 @@
 from sengi.bvh.device_tree import DeviceTree
 from dataclasses import dataclass
-from typing import Generic, TypeVar, overload
+from typing import Any, Generic, TypeVar, overload
 import jax
 from jax.typing import ArrayLike
-from sengi.warp.contracts import PrimitiveSpec, WarpFunction
+from sengi.warp.contracts import DevicePrimitiveSpec, PrimitiveSpec, WarpFunction
 from sengi.warp.launch import BoundQuery
 from sengi.boundary.data import BoundaryAdapter, BoundaryData, BoundaryPrimitive
-from sengi.metrics.nearest import NearestPolicy
+from sengi.metrics.nearest import Metric
 from sengi.queries.nearest import NearestQuery
 from sengi.bvh.index import IndexSpec
 H = TypeVar("H")
@@ -35,7 +35,7 @@ def bind(spec: IndexSpec[PrimitiveSpec[H, D, ItemT, P]], metric: None = ..., *,
     stack_capacity: int = ..., block_dim: int = ...
     ) -> SilhouetteQuery[H, D, ItemT, P, P, CH, CD, FH, FD, FI]: ...
 @overload
-def bind(spec: IndexSpec[PrimitiveSpec[H, D, ItemT, P]], metric: NearestPolicy[FD, FI, P, Q], *,
+def bind(spec: IndexSpec[PrimitiveSpec[H, D, ItemT, P]], metric: Metric[DevicePrimitiveSpec[FD, FI, P], Q, FD, FI, Any, P], *,
     adapter: BoundaryAdapter[H, D, ItemT, P, CH, CD, FH, FD, FI],
     stack_capacity: int = ..., block_dim: int = ...
     ) -> SilhouetteQuery[H, D, ItemT, P, Q, CH, CD, FH, FD, FI]: ...
@@ -44,6 +44,6 @@ def bind(spec: IndexSpec[BoundaryPrimitive[H, D, ItemT, P, CH, CD, FH, FD, FI]],
     adapter: None = ..., stack_capacity: int = ..., block_dim: int = ...
     ) -> SilhouetteQuery[H, D, ItemT, P, P, CH, CD, FH, FD, FI]: ...
 @overload
-def bind(spec: IndexSpec[BoundaryPrimitive[H, D, ItemT, P, CH, CD, FH, FD, FI]], metric: NearestPolicy[FD, FI, P, Q], *,
+def bind(spec: IndexSpec[BoundaryPrimitive[H, D, ItemT, P, CH, CD, FH, FD, FI]], metric: Metric[DevicePrimitiveSpec[FD, FI, P], Q, FD, FI, Any, P], *,
     adapter: None = ..., stack_capacity: int = ..., block_dim: int = ...
     ) -> SilhouetteQuery[H, D, ItemT, P, Q, CH, CD, FH, FD, FI]: ...

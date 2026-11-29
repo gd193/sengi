@@ -14,41 +14,52 @@ REGISTER_LIMIT = 64
 @dataclass(frozen=True)
 class CandidateFunctions:
     storage: type
-    insert: wp.Function
     add: wp.Function
     limit: wp.Function
     sort: wp.Function
     score: wp.Function
     item_id: wp.Function
     count: wp.Function
-    slot: wp.Function | None
+    small: bool
+    build_options: wp.ModuleBuildOptions
+
+
+@dataclass(frozen=True)
+class PayloadCandidates(CandidateFunctions):
+    payload: wp.Function
+
+
+_CANDIDATE_HEADERS = package_headers(
+    "queries", "knn_candidates.h", dependencies=("bvh/traversal/native/traversal.h",),
+)
 
 
 @lru_cache(maxsize=None)
-def candidate_functions(k: int, track_slots: bool = False) -> CandidateFunctions:
-    fields = ([('scores', ctypes.c_float*k), ('ids', ctypes.c_int32*k)] if k <= REGISTER_LIMIT
-              else [('entries', ctypes.c_uint64*k)])
-    if track_slots:
-        fields = [('slots', ctypes.c_int32*k), *fields]
-    name = f"KnnCandidates_{k}" + ("_points" if track_slots else "")
-    storage = type(name, (ctypes.Structure,),
-                   {"_fields_": [*fields, ("size", ctypes.c_int32)]})
+def candidate_functions(k: int, payload_type=()):
+    tracked = payload_type != ()
+    size, alignment = (ctypes.sizeof(payload_type.ctype), ctypes.alignment(payload_type.ctype)) if tracked else (0, 1)
+    # Budget score, ID and payload words together for the unrolled list.
+    small = k <= REGISTER_LIMIT if not tracked else k * (8 + size) <= 256
+    fields = ([("scores", ctypes.c_float*k), ("ids", ctypes.c_int32*k)] if small
+              else [("entries", ctypes.c_uint64*k)])
+    if tracked and not small:
+        fields.insert(0, ("payload_indices", ctypes.c_int32*k))
+    fields.append(("size", ctypes.c_int32))
+    if tracked:
+        fields.append(("payloads", payload_type.ctype*k))
+    name = f"KnnCandidates_{k}_{size}_{alignment}"
+    storage = type(name, (ctypes.Structure,), {"_fields_": fields})
     wp.build_experimental.add_native_type(storage, native_name=f"bvh::{name}")
 
-    if track_slots:
-        @wp.func_native("bvh::knn_insert(candidates, score, index, slot);")
-        def insert(candidates: wp.ref[storage], score: float, index: int, slot: int): ...
+    if tracked:
+        @wp.func_native("bvh::knn_insert(candidates, score, index, payload);")
+        def add(candidates: wp.ref[storage], score: float, index: int, payload: payload_type): ...
 
-        @wp.func
-        def add(candidates: wp.ref[storage], score: float, index: int, slot: int):
-            wp.static(insert)(candidates, score, index, slot)
+        @wp.func_native("bvh::knn_get_payload(candidates, index, payload);")
+        def read_payload(candidates: wp.ref[storage], index: int, payload: wp.ref[payload_type]): ...
     else:
         @wp.func_native("bvh::knn_insert(candidates, score, index);")
-        def insert(candidates: wp.ref[storage], score: float, index: int): ...
-
-        @wp.func
-        def add(candidates: wp.ref[storage], score: float, index: int, slot: int):
-            wp.static(insert)(candidates, score, index)
+        def add(candidates: wp.ref[storage], score: float, index: int): ...
 
     @wp.func_native("return bvh::knn_limit(candidates, initial);")
     def limit(candidates: wp.ref[storage], initial: float) -> float: ...
@@ -65,25 +76,10 @@ def candidate_functions(k: int, track_slots: bool = False) -> CandidateFunctions
     @wp.func_native("return candidates.size;")
     def count(candidates: wp.ref[storage]) -> int: ...
 
-    slot = None
-    if track_slots:
-        @wp.func_native("return candidates.slots[index];")
-        def slot(candidates: wp.ref[storage], index: int) -> int: ...
-
-    return CandidateFunctions(storage, insert, add, limit, sort, score, item_id, count, slot)
-
-
-_CANDIDATE_HEADERS = package_headers(
-    "queries", "knn_candidates.h", dependencies=("bvh/traversal/native/traversal.h",),
-)
-
-
-def candidate_build_options(candidates: CandidateFunctions, k: int, track_slots: bool):
-    """Register the exact C++ representation used by the Warp struct."""
-    small = "true" if k <= REGISTER_LIMIT else "false"
-    tracked = "true" if track_slots else "false"
-    name = candidates.storage.__name__
-    preamble = (f"namespace bvh {{ using {name} = KnnCandidates<{k}, {small}, {tracked}>; }}\n"
-                f"static_assert(sizeof(bvh::{name}) == {ctypes.sizeof(candidates.storage)});\n"
-                f"static_assert(alignof(bvh::{name}) == {ctypes.alignment(candidates.storage)});\n")
-    return _CANDIDATE_HEADERS.to_build_options().merged(native_options(preamble=preamble))
+    flag = "true" if small else "false"
+    preamble = (f"namespace bvh {{ using {name} = KnnCandidates<{k}, {flag}, {size}, {alignment}>; }}\n"
+                f"static_assert(sizeof(bvh::{name}) == {ctypes.sizeof(storage)});\n"
+                f"static_assert(alignof(bvh::{name}) == {ctypes.alignment(storage)});\n")
+    build = _CANDIDATE_HEADERS.to_build_options().merged(native_options(preamble=preamble))
+    args = (storage, add, limit, sort, score, item_id, count, small, build)
+    return PayloadCandidates(*args, read_payload) if tracked else CandidateFunctions(*args)
