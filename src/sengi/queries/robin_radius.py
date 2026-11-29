@@ -7,7 +7,7 @@ import warp as wp
 from warp.types import type_is_struct
 
 from sengi.warp.native import NativeHeaderProvider, resolve_native_headers
-from sengi.boundary.data import _adapter_policy, _check_functions
+from sengi.boundary.data import resolve_boundary_policy
 from sengi.boundary.robin import CoefficientMeta, RobinOps
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
@@ -15,7 +15,7 @@ from sengi.bvh.traversal.scheduling import make_walk
 from sengi.metrics.nearest import Euclidean
 from sengi.queries.nearest import prepare_nearest
 from sengi.warp.arrays import load_array
-from sengi.warp.contracts import make_struct
+from sengi.warp.contracts import make_struct, validate_warp_callbacks
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query
 
 
@@ -73,7 +73,7 @@ def bind(spec, policy=None, metric=None, *, adapter=None, core_host_type=None,
     if adapter is not None and (policy is not None or not isinstance(metric, Euclidean)):
         raise TypeError("adapter requires the default Euclidean Robin policy")
     if policy is None and (adapter is not None or type(metric) is Euclidean):
-        ops = _adapter_policy(primitive, "robin", adapter)
+        ops = resolve_boundary_policy(primitive, "robin", adapter)
     elif policy is None:
         if not isinstance(metric, RobinMetric) or not callable(metric.bind_robin):
             raise TypeError("this metric requires explicit conservative RobinOps or bind_robin "
@@ -111,9 +111,9 @@ def _make_robin_radius(primitive, ops, native_providers, stack_capacity, block_d
                 ops.feature_bound_with_data or ops.feature_bound)
     if any(operation is None for operation in required):
         raise TypeError("RobinOps requires validity, primitive, node and feature callbacks")
-    _check_functions(ops.valid, ops.node_bound, ops.primitive_bound, ops.feature_bound,
-                     ops.node_bound_with_data, ops.feature_bound_with_data, ops.to_score,
-                     ops.to_distance, ops.leaf_bound_with_data, ops.node_visit)
+    validate_warp_callbacks(ops.valid, ops.node_bound, ops.primitive_bound, ops.feature_bound,
+                            ops.node_bound_with_data, ops.feature_bound_with_data, ops.to_score,
+                            ops.to_distance, ops.leaf_bound_with_data, ops.node_visit)
     if (ops.to_score is None) != (ops.to_distance is None):
         raise TypeError("RobinOps score conversions must be supplied together")
     Core = BoundaryCore if ops.core_type is None else ops.core_type

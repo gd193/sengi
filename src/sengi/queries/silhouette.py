@@ -8,7 +8,7 @@ import warp as wp
 
 from sengi.metrics.nearest import Metric, NodeFilter
 from sengi.metrics.specialization import bind_metric, resolve_metric
-from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY, _IndexSchema
+from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY, IndexSchema
 from sengi.bvh.index import IndexData, IndexSpec
 from sengi.warp.launch import BoundQuery, cache_query
 from sengi.warp.native import NativeHeaders, resolve_native_headers
@@ -65,7 +65,7 @@ class SilhouetteQuery(BoundQuery, Generic[H, D, ItemT, P, Q, CH, CD, FH, FD, FI]
             raise ValueError("build boundary silhouette metadata before querying")
         feature_tree = replace(tree, node_leaf_offset=meta.node_feature_offset,
             node_leaf_count=meta.node_feature_count, prim_ids=meta.feature_refs,
-            _schema=_IndexSchema(IndexSpec(self.query.primitive), type(meta)))
+            schema=IndexSchema(IndexSpec(self.query.primitive), type(meta)))
         return self.query(IndexData(feature_tree, meta), queries, max_distance)
 
 

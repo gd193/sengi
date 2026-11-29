@@ -2,15 +2,16 @@
 
 Generic code (everything under ``src/sengi`` outside ``primitives/``) must
 not depend on, detect, or probe concrete primitive providers, and Python imports
-and native includes must not form package cycles. Fix a failure in the
-owning layer; do not extend the baselines below. Baseline entries are known
-violations scheduled for removal and must be deleted as soon as they are fixed.
+and native includes must not form package cycles. Python source, stubs, tests,
+and benchmarks must use public interfaces across Sengi package boundaries.
+Fix failures in the owning layer. Baseline entries are known violations
+scheduled for removal and must be deleted as soon as they are fixed.
 """
 from __future__ import annotations
 
 import ast
 import re
-from collections import Counter
+from collections import ChainMap, Counter, defaultdict
 from functools import cache
 from importlib.util import resolve_name
 from pathlib import Path
@@ -163,6 +164,186 @@ def _string_operand(node: ast.expr) -> bool:
 _SPACE_PROPERTIES = {"dimension", "point_shape", "point_pair_shape"}
 _GENERIC_PACKAGES = {"bvh", "queries", "metrics", "boundary", "warp", "jax"}
 _SPACE_IMPORTS = {"sengi.geometry.space", "sengi.geometry.Space2", "sengi.geometry.Space3"}
+_PRIVATE_ACCESS_PACKAGES = _GENERIC_PACKAGES | {"geometry", PROVIDER_PACKAGE}
+_NAMED_TUPLE_API = {"_replace", "_fields", "_asdict", "_make", "_field_defaults"}
+
+
+def _private_name(name: str) -> bool:
+    return name.startswith("_") and not (name.startswith("__") and name.endswith("__"))
+
+
+def _interface_owner(reference: str) -> str | None:
+    root, _, rest = reference.partition(".")
+    package = rest.partition(".")[0]
+    return package if root == "sengi" and package in _PRIVATE_ACCESS_PACKAGES else None
+
+
+@cache
+def _interface_classes(root: Path) -> tuple[set[str], set[str]]:
+    """Collect qualified class names and direct NamedTuple declarations."""
+    classes = set()
+    named_tuples = set()
+    for path, tree in _sources(root):
+        named_tuple_bases = set()
+        for node in tree.body:
+            if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "typing":
+                named_tuple_bases.update(alias.asname or alias.name for alias in node.names
+                                         if alias.name == "NamedTuple")
+            elif isinstance(node, ast.Import):
+                named_tuple_bases.update(f"{alias.asname or alias.name}.NamedTuple"
+                                         for alias in node.names if alias.name == "typing")
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                name = f"{_module_name(path)}.{node.name}"
+                classes.add(name)
+                if any(ast.unparse(base) in named_tuple_bases for base in node.bases):
+                    named_tuples.add(name)
+    return classes, named_tuples
+
+
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
+def _scope_nodes(body):
+    for node in body:
+        yield node
+        if isinstance(node, (*_FUNCTIONS, ast.ClassDef)):
+            yield from _scope_nodes(child for child in ast.iter_child_nodes(node)
+                                    if child not in node.body)
+        elif isinstance(node, ast.Lambda):
+            yield from _scope_nodes((node.args,))
+        elif isinstance(node, _COMPREHENSIONS):
+            # Python evaluates the first iterable before entering the comprehension.
+            yield from _scope_nodes((node.generators[0].iter,))
+        else:
+            yield from _scope_nodes(ast.iter_child_nodes(node))
+
+
+def _private_access(path: Path, tree: ast.Module):
+    """Check statically attributable Python references at Sengi package boundaries.
+
+    Follow lexical imports, simple aliases and explicitly typed receivers, plus
+    instances of constructors declared in the source or stubs. Unknown and
+    rebound names are treated conservatively. This is not a type checker:
+    factory results, inferred member types, inherited access through subclasses,
+    union and optional annotations, dynamic imports, reflective attributes,
+    forwarded **kwargs and re-export ownership are not resolved.
+    """
+    in_source = path.is_relative_to(SOURCE)
+    source = _package(path) if in_source else None
+    if source in {"kd", "octree"}:
+        return
+    classes, named_tuples = _interface_classes(SOURCE)
+
+    def crosses(reference):
+        owner = _interface_owner(reference or "")
+        return owner is not None and owner != source
+
+    def scan(body, outer, parameters=(), *, class_body=False):
+        nodes = tuple(_scope_nodes(body))
+        bindings = outer.new_child()
+        declarations = defaultdict(list)
+        assignments = {}
+        for node in nodes:
+            if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                assignments[node.target] = (node.annotation, True)
+            elif isinstance(node, ast.Assign):
+                assignments.update((target, (node.value, False)) for target in node.targets
+                                   if isinstance(target, ast.Name))
+        for arg in parameters:
+            declarations[arg.arg].append((arg.annotation, True))
+        for node in nodes:
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    name = alias.name.split(".")[0]
+                    declarations[alias.asname or name].append((alias.name if alias.asname else name, False))
+                    if crosses(alias.name) and any(map(_private_name, alias.name.split("."))):
+                        yield node.lineno, "private-import", alias.name
+            elif isinstance(node, ast.ImportFrom):
+                module = _resolve(path, node.level, node.module) if in_source or node.level == 0 else ""
+                for alias in node.names:
+                    reference = f"{module}.{alias.name}"
+                    declarations[alias.asname or alias.name].append((reference, False))
+                    if crosses(reference) and any(map(_private_name, reference.split("."))):
+                        yield node.lineno, "private-import", reference
+            elif isinstance(node, (*_FUNCTIONS, ast.ClassDef, ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+                if node.name is not None:
+                    declarations[node.name].append((None, False))
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                declarations[node.id].append(assignments.get(node, (None, False)))
+
+        def reference(expr):
+            """Return the qualified reference and whether it denotes an instance."""
+            if isinstance(expr, ast.Name):
+                return bindings.get(expr.id)
+            if isinstance(expr, ast.Attribute):
+                parent = reference(expr.value)
+                if parent and not parent[1]:
+                    return f"{parent[0]}.{expr.attr}", False
+            if isinstance(expr, ast.Call):
+                constructor = reference(expr.func)
+                if constructor and not constructor[1] and constructor[0] in classes:
+                    return constructor[0], True
+            return None
+
+        # Resolve unambiguous bindings to a fixed point so aliases can refer
+        # to imports and typed receivers declared elsewhere in this scope.
+        bindings.maps[0].update(dict.fromkeys(declarations))
+        unresolved = {name: values[0] for name, values in declarations.items() if len(set(values)) == 1}
+        while unresolved:
+            resolved = []
+            for name, (value, annotation) in unresolved.items():
+                if annotation:
+                    if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                        try:
+                            value = ast.parse(value.value, mode="eval").body
+                        except SyntaxError:
+                            continue
+                    if isinstance(value, ast.Subscript):
+                        value = value.value
+                origin = (value, False) if isinstance(value, str) else reference(value)
+                if origin:
+                    bindings[name] = (origin[0], True) if annotation else origin
+                    resolved.append(name)
+            if not resolved:
+                break
+            for name in resolved:
+                del unresolved[name]
+
+        def crosses_reference(expr):
+            origin = reference(expr)
+            return origin is not None and crosses(origin[0])
+
+        for node in nodes:
+            if isinstance(node, ast.Attribute) and _private_name(node.attr):
+                origin = reference(node.value)
+                if origin and crosses(origin[0]) and not (
+                    origin[0] in named_tuples and node.attr in _NAMED_TUPLE_API
+                ):
+                    yield node.lineno, "private-attribute", ast.unparse(node)
+            if isinstance(node, ast.Call) and (
+                crosses_reference(node.func)
+                or isinstance(node.func, ast.Attribute) and crosses_reference(node.func.value)
+            ):
+                for keyword in node.keywords:
+                    if keyword.arg is not None and _private_name(keyword.arg):
+                        yield node.lineno, "private-keyword", f"{ast.unparse(node.func)}({keyword.arg}=...)"
+            if isinstance(node, (*_FUNCTIONS, ast.Lambda)):
+                args = node.args
+                parameters = (*args.posonlyargs, *args.args, *args.kwonlyargs,
+                              *(arg for arg in (args.vararg, args.kwarg) if arg is not None))
+                body = (node.body,) if isinstance(node, ast.Lambda) else node.body
+                yield from scan(body, outer if class_body else bindings, parameters)
+            elif isinstance(node, ast.ClassDef):
+                yield from scan(node.body, outer if class_body else bindings, class_body=True)
+            elif isinstance(node, _COMPREHENSIONS):
+                first, *rest = node.generators
+                result = (node.key, node.value) if isinstance(node, ast.DictComp) else (node.elt,)
+                yield from scan((*result, first.target, *first.ifs, *rest),
+                                outer if class_body else bindings)
+
+    yield from scan(tree.body, ChainMap())
 
 
 def _reads_dimension(node: ast.AST, aliases: set[str]) -> bool:
@@ -377,6 +558,110 @@ def test_generic_code_does_not_depend_on_providers():
                      "or declare the capability (see AGENTS.md):\n" + _format(new.elements()))
     assert not fixed, ("violations fixed; remove these entries from VIOLATION_BASELINE:\n"
                        + _format(fixed.elements()))
+
+
+def test_packages_use_public_interfaces():
+    """There is no baseline for private access across packages."""
+    repo = SOURCE.parents[1]
+    sources = (*_sources(SOURCE), *_sources(repo / "tests"), *_sources(repo / "benchmarks"))
+    violations = [(str(path.relative_to(repo)), *entry)
+                  for path, tree in sources for entry in _private_access(path, tree)]
+    assert not violations, "cross-package access requires a public interface:\n" + _format(violations)
+
+
+def test_private_access_detects_imports_attributes_and_keywords():
+    path = SOURCE / "queries" / "example.pyi"
+    tree = ast.parse(
+        "from ..bvh.tree import _pack_nodes as pack\n"
+        "import sengi.bvh._internal as internal\n"
+        "import sengi.bvh.device_tree\n"
+        "import sengi.warp.launch\n"
+        "from sengi.bvh.device_tree import TreeData as Tree\n"
+        "from sengi.warp import launch\n"
+        "from sengi.warp.launch import bind_query as bind\n"
+        "sengi.bvh.device_tree._helper()\n"
+        "lambda: launch._helper()\n"
+        "def query(tree: 'Tree'):\n"
+        "    alias = tree\n"
+        "    alias._schema\n"
+        "    Tree()._schema\n"
+        "    tree.validate_geometry(_geometry=None)\n"
+        "    bind(_check_batch=None)\n"
+        "    launch.bind_query(_check_batch=None)\n"
+    )
+    assert [violation for _, *violation in _private_access(path, tree)] == [
+        ["private-import", "sengi.bvh.tree._pack_nodes"],
+        ["private-import", "sengi.bvh._internal"],
+        ["private-attribute", "sengi.bvh.device_tree._helper"],
+        ["private-attribute", "launch._helper"],
+        ["private-attribute", "alias._schema"],
+        ["private-attribute", "Tree()._schema"],
+        ["private-keyword", "tree.validate_geometry(_geometry=...)"],
+        ["private-keyword", "bind(_check_batch=...)"],
+        ["private-keyword", "launch.bind_query(_check_batch=...)"],
+    ]
+
+
+def test_private_access_allows_dunders_and_named_tuple_api():
+    path = SOURCE / "queries" / "example.py"
+    tree = ast.parse(
+        "from sengi.bvh import __all__, tree\n"
+        "from sengi.bvh.tree import BVHPayload as Payload\n"
+        "from sengi.bvh.device_tree import TreeData\n"
+        "tree.__file__\n"
+        "Payload.__name__\n"
+        "Payload._fields\n"
+        "Payload._field_defaults\n"
+        "Payload._make(values)\n"
+        "def query(payload: Payload, data: TreeData):\n"
+        "    payload._replace(root=0)\n"
+        "    payload._asdict()\n"
+        "    payload._private\n"
+        "    data._replace()\n"
+    )
+    assert [violation for _, *violation in _private_access(path, tree)] == [
+        ["private-attribute", "payload._private"],
+        ["private-attribute", "data._replace"],
+    ]
+
+
+def test_private_access_respects_boundaries_and_shadowing():
+    path = SOURCE / "bvh" / "example.py"
+    tree = ast.parse(
+        "from .tree import _pack_nodes\n"
+        "from ..kd import _internal\n"
+        "from ..octree import _internal\n"
+        "from sengi.bvh import tree\n"
+        "from sengi.warp import launch\n"
+        "from outside import _local\n"
+        "pack = tree._pack_nodes\n"
+        "pack(_option=True)\n"
+        "launch.bind_query(check_batch=None)\n"
+        "def local(launch):\n"
+        "    launch._helper(_option=True)\n"
+        "def reassigned():\n"
+        "    launch = _local()\n"
+        "    launch._helper(_option=True)\n"
+        "[launch._helper() for launch in items]\n"
+    )
+    assert not list(_private_access(path, tree))
+    comprehension = ast.parse(
+        "from sengi.warp import launch\n"
+        "[launch for launch in launch._header_fingerprint(())]\n"
+    )
+    assert list(_private_access(path, comprehension)) == [
+        (2, "private-attribute", "launch._header_fingerprint"),
+    ]
+    for package in ("kd", "octree"):
+        assert not list(_private_access(SOURCE / package / "example.py", ast.parse(
+            "from sengi.bvh.tree import _pack_nodes\n"
+        )))
+    external = ast.parse("from sengi.bvh.tree import _pack_nodes")
+    for directory in ("tests", "benchmarks"):
+        external_path = SOURCE.parents[1] / directory / "example.py"
+        assert list(_private_access(external_path, external)) == [
+            (1, "private-import", "sengi.bvh.tree._pack_nodes"),
+        ]
 
 
 def test_package_import_graph_is_acyclic():

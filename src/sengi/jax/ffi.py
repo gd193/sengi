@@ -5,34 +5,16 @@ from functools import lru_cache
 
 import jax
 import jax.numpy as jnp
+from jax.typing import ArrayLike
 
 
-def _flatten_vec_queries(x, dimension):
+def flatten_vector_queries(x: ArrayLike, dimension: int) -> tuple[jax.Array, tuple[int, ...]]:
+    """Convert vectors of shape `(..., dimension)` to float32 rows and return the batch shape."""
     x = jnp.asarray(x, dtype=jnp.float32)
     if x.shape[-1:] != (dimension,):
         raise ValueError(f"expected query shape (..., {dimension}), got {x.shape}")
     batch_shape = x.shape[:-1]
     return x.reshape((-1, dimension)), batch_shape
-
-
-def _ray_args(origin, direction, minimum, maximum, dimension, exclude_face=None):
-    origins, shape = _flatten_vec_queries(origin, dimension)
-    directions, dshape = _flatten_vec_queries(direction, dimension)
-    if shape != dshape:
-        raise ValueError("ray_origin and ray_direction batch shapes must match")
-    bounds = tuple(jnp.broadcast_to(jnp.asarray(v, jnp.float32), shape).reshape((-1,))
-                   for v in (minimum, maximum))
-    args = (origins, directions, *bounds)
-    if exclude_face is None:
-        return args, shape
-
-    face = jnp.asarray(exclude_face)
-    if not jnp.issubdtype(face.dtype, jnp.integer):
-        raise TypeError("exclude_face must contain integer face IDs")
-    face32 = face.astype(jnp.int32)
-    min_face = 0 if jnp.issubdtype(face.dtype, jnp.unsignedinteger) else -1
-    face = jnp.where((face32 >= min_face) & (face32.astype(face.dtype) == face), face32, -2)
-    return (*args, jnp.broadcast_to(face, shape).reshape((-1,))), shape
 
 
 @lru_cache(maxsize=None)

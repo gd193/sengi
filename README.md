@@ -37,7 +37,8 @@ and boundary queries. Use
 metadata when a query requires it. Caller-owned Warp kernels use `configure_query_kernel` with their
 bound queries and traversal policies. See the
 [BVH query guide](docs/warp_bvh.md) for boundary preparation, custom metrics
-and calls from Warp kernels.
+and calls from Warp kernels. The guide also documents the shared host binding
+interfaces used by query and primitive extensions.
 
 Call `describe()` on a bound query to inspect its primitive class and bound
 components before compilation.

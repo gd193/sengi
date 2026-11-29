@@ -1,9 +1,11 @@
 """Each marked line must produce a real diagnostic; no ignore comments."""
 from sengi import bvh
 from sengi.bvh.device_tree import TreeData
+from sengi.bvh.tree import validate_tree
 import jax
 import warp as wp
 from sengi.metrics.nearest import Euclidean, NearestCallbacks, Metric
+from sengi.jax.ffi import flatten_vector_queries
 from sengi.primitives.points import Points
 from sengi.primitives.segments.types import SegmentsArrays3
 from sengi.warp.contracts import DevicePrimitiveSpec, PrimitiveSpec, warp_func
@@ -77,3 +79,6 @@ def wrong_host_data(tree: TreeData, segments: SegmentsArrays3, queries: jax.Arra
     callbacks = NearestCallbacks(external_evaluate, external_bound)
     bind_nearest(spec, callbacks)(data, queries)  # expect: reportArgumentType
     bind_radius(spec, callbacks)(data, queries, 1.0)  # expect: reportArgumentType
+
+    validate_tree(tree, "2")  # expect: reportArgumentType
+    flatten_vector_queries(queries, "3")  # expect: reportArgumentType

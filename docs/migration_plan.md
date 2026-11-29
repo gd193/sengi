@@ -459,7 +459,7 @@ The proposal also covers:
 Implementation:
 
 - Add the capability resolver in `warp/contracts.py`, and delete
-  `resolve_boundary_adapter` and `_adapter_policy` in the same change.
+  `resolve_boundary_adapter` and `resolve_boundary_policy` in the same change.
 - Capability protocols with frozen, hashable instance records:
   - Euclidean (the fused form from phase 6)
   - single-hit ray intersection, and stateful multi-hit ray iteration
@@ -559,14 +559,41 @@ bindings produced identical errors. The reports are under
 
 ### 9. Private cross-package access
 
-- Promote the remaining cross-package private names to public interfaces:
-  - `_flatten_vec_queries`, `_ray_args` (from `jax/`)
-  - `_IndexSchema`, `_validate_tree`, and the `_schema` field accessed by
-    `queries/silhouette.py` (from `bvh/`)
-  - `_check_functions` (from `boundary/`)
-  - the `_check_batch` keyword passed to `warp/launch.py`
-- Add a checker rule with an empty baseline that covers private imports and
-  private attribute and keyword access. `kd/` and `octree/` are excluded.
+Implemented after phase 8.
+
+- JAX query preparation uses `jax.ffi.flatten_vector_queries`. The ray
+  family uses it in its own host input preparation for origins, directions,
+  interval bounds, and excluded IDs.
+- BVH payloads expose `bvh.device_tree.IndexSchema` through `TreeData.schema`
+  and validate topology through `bvh.tree.validate_tree`.
+  `bvh.device_tree.pack_built_tree` checks builder output against the
+  primitive bounds before packing. Both builder files already contribute
+  to the SAH cache version.
+- Adapter consumers call `boundary.data.resolve_boundary_policy`.
+  Callback validation moved to `warp.contracts.validate_warp_callbacks`
+  and reuses `as_warp_function`. Array binders pass `check_batch` to
+  `warp.launch.bind_query`.
+- The checker rejects statically attributable private imports, attributes,
+  and keyword arguments at the Sengi package boundaries. It covers Python
+  source and stubs plus test and benchmark consumers, with zero baseline
+  entries. Same-package access, dunder names, and the public NamedTuple
+  attributes are allowed. `kd/` and `octree/` are excluded.
+  The checker follows imported module and symbol references, simple aliases,
+  annotated receivers, and directly resolved Sengi constructors. It cannot
+  generally resolve inferred member types, factory results, inherited access
+  through subclasses, union or optional annotations, dynamic imports,
+  reflective access, re-export ownership, or forwarded `**kwargs`.
+
+The full suite on GPU 0 passed all 787 tests with two Warp ctypes
+deprecation warnings. The architecture checker passed all 14 tests.
+Pyright reported zero valid-contract diagnostics and all 134 expected
+negative diagnostics.
+
+The kernel inspection against `phase8/final/report.json` matched normalized
+CUDA and PTX, compiler options, resource counts, and fixture statuses for
+all 82 compiled cases across 80 unique entries. The 45 unsupported
+bindings returned identical errors. Reports are under
+`sengi-assets/kernel-inspect/phase9/`.
 
 ### 10. Weighted descent into the traversal engine
 

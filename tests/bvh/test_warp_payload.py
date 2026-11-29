@@ -1,12 +1,10 @@
 """Reject unsafe tree payloads before GPU execution."""
 from __future__ import annotations
 
-from sengi import bvh
-
 import numpy as np
 import pytest
 
-from sengi.bvh.tree import BVHPayload, _validate_tree
+from sengi.bvh.tree import BVHPayload, validate_tree
 
 
 def _tree():
@@ -25,7 +23,7 @@ def test_payload_rejects_cycle_before_postorder_walk():
     tree = _tree()
     tree.node_right[0] = 0
     with pytest.raises(ValueError, match="cycle or shared child"):
-        _validate_tree(tree, len(tree.prim_ids))
+        validate_tree(tree, len(tree.prim_ids))
 
 
 @pytest.mark.parametrize("field,position,value,error", [
@@ -36,14 +34,15 @@ def test_payload_rejects_cycle_before_postorder_walk():
     ("node_lower", (1, 1), .5, "leaf bounds must enclose"),
     ("node_upper", (0, 1), .5, "internal bounds must enclose"),
 ])
-def test_build_rejects_invalid_binary_layout(monkeypatch, field, position, value, error):
+def test_packing_rejects_invalid_binary_layout(field, position, value, error):
     pytest.importorskip("warp")
-    from sengi.bvh import lbvh
+    from sengi.bvh.device_tree import pack_built_tree
     from sengi.primitives.points import Points
 
     tree = _tree()
     getattr(tree, field)[position] = value
-    monkeypatch.setattr(lbvh, "_build_payload", lambda *args: tree)
     primitive = Points(2)
+    data = primitive.data([[0., 0.], [2., 0.]])
+    lo, hi = (primitive.space.embed_points_np(b) for b in primitive.bounds(data))
     with pytest.raises(ValueError, match=error):
-        bvh.build(primitive, primitive.data([[0., 0.], [2., 0.]]), builder="lbvh").data
+        pack_built_tree(primitive, data, tree, lo, hi)

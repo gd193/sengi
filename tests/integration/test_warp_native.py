@@ -1,9 +1,10 @@
 """Native build requirements follow their owning query components."""
 from dataclasses import dataclass, replace
+import gc
 from importlib.resources import files
-from inspect import getclosurevars
 from pathlib import Path
 from unittest.mock import patch
+from weakref import ref
 
 import jax
 import jax.numpy as jnp
@@ -296,7 +297,7 @@ def test_robin_reloads_metric_and_policy_headers(tmp_path):
     check(rebound, 1.)
 
 
-def test_star_radius_reuses_cache_key_after_header_edit(tmp_path):
+def test_star_radius_replaces_cached_query_after_header_edit(tmp_path):
     spec = bvh.IndexSpec(Segments(2))
     adapter = spec.primitive.boundary_adapter
     builtin_predicate = adapter.predicate
@@ -313,16 +314,15 @@ def test_star_radius_reuses_cache_key_after_header_edit(tmp_path):
     bound = star_radius.bind(spec, adapter=adapter)
     assert star_radius.bind(spec, adapter=adapter) is bound
     assert helper in bound.build_options.extra_build_dependencies
-    cache = getclosurevars(star_radius._make_star_radius).nonlocals["cache"]
-    keys = set(cache)
-
+    previous = ref(bound)
     helper.write_text(helper.read_text().replace("true", "false"))
     updated = star_radius.bind(spec, adapter=adapter)
     assert updated is not bound
     assert updated.silhouette is not bound.silhouette
     assert star_radius.bind(spec, adapter=adapter) is updated
-    assert set(cache) == keys
-    assert all(bound.silhouette not in args for args, _ in cache)
+    del bound
+    gc.collect()
+    assert previous() is None
 
 
 def test_native_result_and_boundary_policies_compose(tmp_path):

@@ -57,13 +57,16 @@ class BoundQuery:
 
 @dataclass(frozen=True)
 class ArrayQuery(BoundQuery):
-    """A bound query with a flat Warp kernel for the JAX array ABI."""
+    """A bound query with a flat Warp kernel for the JAX array ABI.
+
+    `check_batch` validates the flattened query count, including under vmap.
+    """
 
     kernel: wp.Kernel
     num_query_args: int
     num_outputs: int
     tree_type: Any = field(kw_only=True, repr=False)
-    _check_batch: Callable[[int], None] | None = field(default=None, kw_only=True)
+    check_batch: Callable[[int], None] | None = field(default=None, kw_only=True)
     group_types: tuple = field(default=(), kw_only=True)
 
     def launch(self, tree, geometry, shape, *args, output_shapes=None, metadata=()):
@@ -72,7 +75,7 @@ class ArrayQuery(BoundQuery):
         if len(metadata) != len(self.group_types):
             raise ValueError("query metadata does not match its static schema")
         call = batched_kernel(self.kernel, self.num_query_args, self.num_outputs, self.block_dim,
-                              output_shapes, self._check_batch)
+                              output_shapes, self.check_batch)
         extra = tuple(a for value, schema in zip(metadata, self.group_types, strict=True)
                       for a in struct_arrays(value, schema))
         values = call(*args, *struct_arrays(tree, self.tree_type),
@@ -113,7 +116,7 @@ def struct_arrays(value, struct_type):
 def bind_query(query_type, name, primitive: DevicePrimitiveSpec[Any, Any, Any],
                inputs, outputs, body, bindings, block_dim, *,
                device, abi: TraversalABI, groups=(), native_providers: tuple[NativeHeaderProvider, ...] = (),
-               native_requirements=(),
+               native_requirements=(), check_batch: Callable[[int], None] | None = None,
                **options):
     """Bind an array kernel using the supplied traversal ABI."""
     schemas = (("tree", abi.tree_type), ("geometry", primitive.data_type), *groups)
@@ -126,7 +129,7 @@ def bind_query(query_type, name, primitive: DevicePrimitiveSpec[Any, Any, Any],
                           build=build)
     return query_type(primitive, block_dim, kernel, len(inputs), len(outputs),
                       device=device, build_options=build, tree_type=abi.tree_type,
-                      group_types=tuple(schema for _, schema in groups), **options)
+                      group_types=tuple(schema for _, schema in groups), check_batch=check_batch, **options)
 
 
 def bind_device_query(query_type, primitive: DevicePrimitiveSpec[Any, Any, Any], block_dim, *,

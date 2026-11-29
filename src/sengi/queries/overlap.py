@@ -5,7 +5,7 @@ import warp as wp
 
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query
 from sengi.geometry.boxes import boxes_overlap
-from sengi.jax.ffi import _flatten_vec_queries
+from sengi.jax.ffi import flatten_vector_queries
 from sengi.warp.contracts import make_struct
 from sengi.bvh.traversal.scheduling import make_walk
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
@@ -18,8 +18,8 @@ HostDataT = TypeVar("HostDataT")
 class OverlapQuery(ArrayQuery, Generic[HostDataT]):
     def __call__(self, data, lower, upper):
         tree, geometry = data
-        lower, shape = _flatten_vec_queries(lower, self.primitive.space.dimension)
-        upper, upper_shape = _flatten_vec_queries(upper, self.primitive.space.dimension)
+        lower, shape = flatten_vector_queries(lower, self.primitive.space.dimension)
+        upper, upper_shape = flatten_vector_queries(upper, self.primitive.space.dimension)
         if shape != upper_shape:
             raise ValueError("box lower and upper batch shapes must match")
         hit, status = self.launch(tree, geometry, shape, lower, upper)

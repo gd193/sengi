@@ -1,4 +1,5 @@
 """All query families retain concrete third-party callback and payload types."""
+from dataclasses import replace
 from typing import assert_type
 
 from sengi.bvh.device_tree import TreeData
@@ -18,7 +19,7 @@ from tests.typing.warp_api.query_extension import (
     Cursor, ExternalMetadata, ExternalRobinMetric, MetadataArrays, classification_event, intersect, metadata_valid,
     next_hit, region_contains, region_overlaps, region_valid, sample,
 )
-from sengi.boundary.data import BoundaryCore, BoundaryData, SilhouetteMeta
+from sengi.boundary.data import BoundaryCore, BoundaryData, SilhouetteMeta, resolve_boundary_policy
 from sengi.boundary.robin import RobinOps
 from sengi.queries.robin_radius import bind as bind_robin_radius
 from tests.typing.warp_api.query_extension import (
@@ -33,6 +34,9 @@ from tests.typing.warp_api.query_extension import external_adapter, FeatureArray
 from tests.typing.warp_api.real_extension import external_bound, external_evaluate
 from sengi.primitives.points import Points
 from sengi.primitives.points.types import PointsData3
+from sengi.primitives.triangles import Triangles
+from sengi.primitives.triangles.types import TriangleItem3
+from sengi.warp.contracts import PrimitiveSpec
 from tests.typing.warp_api.query_extension import builtin_intersect
 from sengi.boundary.data import BoundaryCoreData, SilhouetteData
 from sengi.boundary.robin import RobinData
@@ -44,6 +48,18 @@ classification: ClassificationOps[wp.vec3, ExternalData, ExternalMetadata] = Cla
 measure: MeasureOps[ExternalItem, wp.vec3, ExternalArrays] = MeasureOps(sample)
 region: RegionOps[float, wp.vec3] = RegionOps(float, (), region_valid, region_overlaps, region_contains)
 primitive = ExternalPoints()
+
+
+def sampling_measure(_: PrimitiveSpec[ExternalArrays, ExternalData, ExternalItem, wp.vec3]
+                     ) -> MeasureOps[ExternalItem, wp.vec3, BoundaryCoreData]:
+    return MeasureOps(sample)
+
+
+sampling_adapter = replace(external_adapter, measure=sampling_measure)
+assert_type(resolve_boundary_policy(primitive, "measure", sampling_adapter),
+            MeasureOps[ExternalItem, wp.vec3, BoundaryCoreData])
+assert_type(resolve_boundary_policy(Triangles(), "measure"),
+            MeasureOps[TriangleItem3, wp.vec3, BoundaryCoreData])
 ray = bind_rays(bvh.IndexSpec(primitive), ops=single)
 stateful_ray = bind_rays(bvh.IndexSpec(primitive), "all", ops=multiple)
 classify = bind_classification(bvh.IndexSpec(primitive), classification, metadata_host_type=MetadataArrays)

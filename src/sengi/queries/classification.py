@@ -6,7 +6,7 @@ from typing import Generic, TypeVar
 import warp as wp
 
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query
-from sengi.jax.ffi import _flatten_vec_queries
+from sengi.jax.ffi import flatten_vector_queries
 from sengi.warp.contracts import make_struct
 from sengi.warp.arrays import load_array
 from sengi.bvh.traversal.scheduling import make_walk
@@ -31,7 +31,7 @@ class ClassifyQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, H
         if self.metadata_host_type is not None and not isinstance(boundary.core, self.metadata_host_type):
             raise TypeError(f"boundary core must be an instance of {self.metadata_host_type.__name__}")
         tree, geometry = boundary.data
-        queries, shape = _flatten_vec_queries(points, self.primitive.space.dimension)
+        queries, shape = flatten_vector_queries(points, self.primitive.space.dimension)
         return self.launch(tree, geometry, shape, queries, metadata=(boundary.core,))
 
 

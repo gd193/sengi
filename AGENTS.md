@@ -104,6 +104,10 @@ before editing it.
   and indexed boundary connectivity explicit. The remaining capability
   lookups belong to phase 7.
 
+  Phase 9 promotes shared host helpers and metadata to public interfaces in
+  their owning packages. The architecture checker enforces private access
+  boundaries in source, stubs, tests, and benchmarks.
+
 Dependencies point from primitives to generic code to contracts. Generic code
 never imports, names, or detects a concrete primitive. The package graph is
 acyclic. The checker enforces this for Python source, typing stubs, and native
@@ -442,8 +446,9 @@ boundary cases, including ties and values exactly at the cap.
 - **Static architecture checks.** `tests/test_architecture.py` checks a
   subset of these rules: primitive imports, literal `getattr` and `hasattr`
   probes, name comparisons, identity checks against primitive operations,
-  dimension dispatch, concrete space imports, and import cycles between
-  packages. Passing it is necessary but not sufficient. It does not see `isinstance` dispatch, `try/except
+  dimension dispatch, concrete space imports, cross-package private access,
+  and import cycles between packages. Passing it is necessary but not
+  sufficient. It does not see `isinstance` dispatch, `try/except
   AttributeError`, `getattr` with a computed name, struct field probing,
   assumptions about item layout, or a violation moved within the same
   baseline key. Review these by hand. The checker recognizes every module under

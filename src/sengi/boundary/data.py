@@ -1,6 +1,6 @@
 """Indexed boundary adapters and optional silhouette metadata."""
 from dataclasses import dataclass
-from typing import Callable, Generic, NamedTuple, Protocol, TypeVar
+from typing import Callable, Generic, Literal, NamedTuple, Protocol, TypeVar
 
 import jax
 from jax.typing import ArrayLike
@@ -114,13 +114,9 @@ def resolve_boundary_adapter(primitive, adapter=None):
     raise TypeError("boundary queries require an explicit BoundaryAdapter")
 
 
-def _adapter_policy(primitive, name, adapter=None):
+def resolve_boundary_policy(primitive, name: Literal["classification", "measure", "robin"], adapter=None):
+    """Bind the named policy from the explicit or primitive-declared boundary adapter."""
     policy = getattr(resolve_boundary_adapter(primitive, adapter), name)
     if policy is None:
         raise TypeError(f"boundary adapter requires an explicit {name} policy")
     return policy(primitive)
-
-
-def _check_functions(*functions):
-    if any(function is not None and not isinstance(function, wp.Function) for function in functions):
-        raise TypeError("boundary device callbacks must be decorated Warp Functions")

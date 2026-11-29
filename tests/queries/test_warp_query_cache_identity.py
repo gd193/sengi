@@ -8,7 +8,6 @@ import pytest
 wp = pytest.importorskip("warp")
 
 from sengi.boundary.data import resolve_boundary_adapter  # noqa: E402
-from sengi.queries.boundary_sample import _ball_region
 from sengi.queries.boundary_sample import bind as bind_boundary_sample
 from sengi.queries.robin_radius import bind as bind_robin_radius  # noqa: E402
 from sengi.metrics.nearest import Euclidean
@@ -76,7 +75,8 @@ def test_boundary_resolved_defaults_and_host_markers():
     assert robin.kernel is not bind_robin_radius(bvh.IndexSpec(primitive), replace(robin.ops, to_score=_score,
                                                                 to_distance=_score)).kernel
     sample = bind_boundary_sample(bvh.IndexSpec(primitive))
-    assert sample is bind_boundary_sample(bvh.IndexSpec(primitive), adapter.measure(primitive), _ball_region(primitive), block_dim=256)
+    assert sample is bind_boundary_sample(bvh.IndexSpec(primitive), adapter.measure(primitive),
+                                          sample.region, block_dim=256)
 
 
 @wp.func

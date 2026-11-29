@@ -41,7 +41,7 @@ class IndexData(NamedTuple, Generic[GeometryT]):
     @property
     def spec(self) -> IndexSpec[Any]:
         """Static specialization for this packed index data."""
-        return self.tree._schema.spec
+        return self.tree.schema.spec
 
 
 @dataclass(frozen=True)

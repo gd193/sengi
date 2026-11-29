@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import jax.numpy as jnp
 import numpy as np
+from numpy.typing import NDArray
 
 if TYPE_CHECKING:
     from sengi.bvh.device_tree import TreeData
@@ -62,8 +63,10 @@ def _int32_array(name, value):
     return raw.astype(np.int32, copy=False)
 
 
-def _validate_tree(tree: BVHPayload | TreeData, n_refs: int):
-    """Return index arrays and postorder; root must be 0."""
+def validate_tree(
+    tree: BVHPayload | TreeData, n_refs: int,
+) -> tuple[dict[str, NDArray[np.int32]], list[int]]:
+    """Validate root-zero topology and leaf ranges and return int32 arrays and node postorder."""
     arrays = {
         "node_left": _int32_array("node_left", tree.node_left),
         "node_right": _int32_array("node_right", tree.node_right),

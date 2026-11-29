@@ -3,12 +3,14 @@ from dataclasses import dataclass
 from operator import index
 from typing import Any, Generic, TypeVar
 
+import jax
 import jax.numpy as jnp
+from jax.typing import ArrayLike
 import warp as wp
 
 from sengi.queries.domain import RayOps
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query
-from sengi.jax.ffi import _ray_args
+from sengi.jax.ffi import flatten_vector_queries
 from sengi.warp.contracts import BoxIntersect, DirectRayBox, PreparedRayBox, Ray, WarpType, make_struct, resolve_traversal_hints
 from sengi.warp.arrays import load_array, store_array
 from sengi.bvh.traversal.scheduling import make_walk
@@ -24,6 +26,30 @@ ModeT = TypeVar("ModeT", bound=str)
 SlabsT = TypeVar("SlabsT")
 
 
+def _prepare_ray_queries(
+    origin: ArrayLike, direction: ArrayLike, minimum: ArrayLike, maximum: ArrayLike,
+    dimension: int, exclude_face: ArrayLike | None = None,
+) -> tuple[tuple[jax.Array, ...], tuple[int, ...]]:
+    """Flatten ray vectors and broadcast interval bounds and optional excluded IDs."""
+    origins, shape = flatten_vector_queries(origin, dimension)
+    directions, dshape = flatten_vector_queries(direction, dimension)
+    if shape != dshape:
+        raise ValueError("ray_origin and ray_direction batch shapes must match")
+    bounds = tuple(jnp.broadcast_to(jnp.asarray(v, jnp.float32), shape).reshape((-1,))
+                   for v in (minimum, maximum))
+    args = (origins, directions, *bounds)
+    if exclude_face is None:
+        return args, shape
+
+    face = jnp.asarray(exclude_face)
+    if not jnp.issubdtype(face.dtype, jnp.integer):
+        raise TypeError("exclude_face must contain integer face IDs")
+    face32 = face.astype(jnp.int32)
+    min_face = 0 if jnp.issubdtype(face.dtype, jnp.unsignedinteger) else -1
+    face = jnp.where((face32 >= min_face) & (face32.astype(face.dtype) == face), face32, -2)
+    return (*args, jnp.broadcast_to(face, shape).reshape((-1,))), shape
+
+
 @dataclass(frozen=True)
 class RayQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, ModeT]):
     mode: str
@@ -36,8 +62,8 @@ class RayQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, ModeT]
             raise ValueError("construct this ray query with exclude=True")
         if self.exclusion and exclude_face is None:
             exclude_face = -1
-        args, shape = _ray_args(origin, direction, min_t, max_t,
-                                self.primitive.space.dimension, exclude_face)
+        args, shape = _prepare_ray_queries(origin, direction, min_t, max_t,
+                                           self.primitive.space.dimension, exclude_face)
         shapes = None
         if self.mode == "all":
             max_hits = index(max_hits)

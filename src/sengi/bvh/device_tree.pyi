@@ -9,6 +9,7 @@ import warp as wp
 
 from sengi.bvh.config import Config
 from sengi.bvh.index import IndexSpec
+from sengi.bvh.tree import BVHPayload
 from sengi.warp.contracts import DeviceArray, DeviceArray2D, PrimitiveSpec
 
 H = TypeVar("H")
@@ -31,7 +32,7 @@ class DeviceTree:
 
 
 @dataclass(frozen=True)
-class _IndexSchema:
+class IndexSchema:
     spec: IndexSpec[Any]
     geometry_type: type
 
@@ -46,13 +47,17 @@ class TreeData:
     node_leaf_count: jax.Array
     prim_ids: jax.Array
     packed_nodes: jax.Array
-    _schema: _IndexSchema
+    schema: IndexSchema
 
     def validate_geometry(self, geometry: object, primitive: object) -> None: ...
 
 def build_device_tree(primitive: PrimitiveSpec[H, D, I, P], data: H,
                config: Config | None = ..., *,
                builder: Literal["sah", "lbvh"] = ...) -> tuple[TreeData, H]: ...
+
+
+def pack_built_tree(primitive: PrimitiveSpec[H, D, I, P], data: H, built: BVHPayload,
+                    lo: NDArray[np.float32], hi: NDArray[np.float32]) -> tuple[TreeData, H]: ...
 
 
 def pack_device_tree(primitive: PrimitiveSpec[H, D, I, P], data: H,

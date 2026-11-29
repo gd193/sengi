@@ -221,7 +221,7 @@ def _make_knn(primitive, k, metric, *, predicate=None,
     body = ["count, status = wp.static(knn)(load_array(queries, i), load_array(caps, i), tree, geometry, out_score, out_id, i)",
             "store_array(out_count, i, count)", "store_array(out_status, i, status)"]
     return bind_query(KnnQuery, "knn_kernel", primitive, inputs, outputs, body, {"knn": knn},
-                      block_dim, abi=TRAVERSAL_ABI, device=knn, _check_batch=partial(validate_batch_size, k=k),
+                      block_dim, abi=TRAVERSAL_ABI, device=knn, check_batch=partial(validate_batch_size, k=k),
                       ops=ops, k=k, return_points=return_points, components=components,
                       native_providers=metric_native_providers(ops, metric, predicate),
                       native_requirements=native_requirements)

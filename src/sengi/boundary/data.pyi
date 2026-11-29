@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Callable, Generic, NamedTuple, Protocol, TypeVar, overload
+from typing import Callable, Generic, Literal, NamedTuple, Protocol, TypeVar, overload
 import warp as wp
 from jax.typing import ArrayLike
 from sengi.warp.contracts import DevicePrimitiveSpec, DeviceArray, PrimitiveSpec, WarpFunction
@@ -92,3 +92,22 @@ def resolve_boundary_adapter(primitive: PrimitiveSpec[H, D, ItemT, P],
 @overload
 def resolve_boundary_adapter(primitive: BoundaryPrimitive[H, D, ItemT, P, CH, CD, FH, FD, FI],
     adapter: None = ...) -> BoundaryAdapter[H, D, ItemT, P, CH, CD, FH, FD, FI]: ...
+
+@overload
+def resolve_boundary_policy(primitive: PrimitiveSpec[H, D, ItemT, P], name: Literal["classification"],
+    adapter: BoundaryAdapter[H, D, ItemT, P, CH, CD, FH, FD, FI]) -> ClassificationOps[P, D, CD]: ...
+@overload
+def resolve_boundary_policy(primitive: BoundaryPrimitive[H, D, ItemT, P, CH, CD, FH, FD, FI],
+    name: Literal["classification"], adapter: None = ...) -> ClassificationOps[P, D, CD]: ...
+@overload
+def resolve_boundary_policy(primitive: PrimitiveSpec[H, D, ItemT, P], name: Literal["measure"],
+    adapter: BoundaryAdapter[H, D, ItemT, P, CH, CD, FH, FD, FI]) -> MeasureOps[ItemT, P, CH]: ...
+@overload
+def resolve_boundary_policy(primitive: BoundaryPrimitive[H, D, ItemT, P, CH, CD, FH, FD, FI],
+    name: Literal["measure"], adapter: None = ...) -> MeasureOps[ItemT, P, CH]: ...
+@overload
+def resolve_boundary_policy(primitive: PrimitiveSpec[H, D, ItemT, P], name: Literal["robin"],
+    adapter: BoundaryAdapter[H, D, ItemT, P, CH, CD, FH, FD, FI]) -> RobinOps[P, D, ItemT, CD, FD]: ...
+@overload
+def resolve_boundary_policy(primitive: BoundaryPrimitive[H, D, ItemT, P, CH, CD, FH, FD, FI],
+    name: Literal["robin"], adapter: None = ...) -> RobinOps[P, D, ItemT, CD, FD]: ...

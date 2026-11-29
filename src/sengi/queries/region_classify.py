@@ -5,7 +5,7 @@ from typing import Generic, TypeVar
 
 import warp as wp
 
-from sengi.jax.ffi import _flatten_vec_queries
+from sengi.jax.ffi import flatten_vector_queries
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
@@ -30,8 +30,8 @@ class RegionClassifyQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, PointT, Ho
         if self.metadata_host_type is not None and not isinstance(boundary.core, self.metadata_host_type):
             raise TypeError(f"boundary core must be an instance of {self.metadata_host_type.__name__}")
         tree, geometry = boundary.data
-        lower, shape = _flatten_vec_queries(lower, self.primitive.space.dimension)
-        upper, other = _flatten_vec_queries(upper, self.primitive.space.dimension)
+        lower, shape = flatten_vector_queries(lower, self.primitive.space.dimension)
+        upper, other = flatten_vector_queries(upper, self.primitive.space.dimension)
         if shape != other:
             raise ValueError("box lower and upper batch shapes must match")
         return self.launch(tree, geometry, shape, lower, upper,
@@ -46,8 +46,8 @@ def bind(spec, region_policy: RegionIntersectionPolicy | None = None, classify_p
     if classify_policy is not None and adapter is not None:
         raise TypeError("supply a classification policy or an adapter")
     if classify_policy is None:
-        from sengi.boundary.data import _adapter_policy
-        classify_policy = _adapter_policy(primitive, "classification", adapter)
+        from sengi.boundary.data import resolve_boundary_policy
+        classify_policy = resolve_boundary_policy(primitive, "classification", adapter)
     return _make_region_classify(primitive, region_policy, classify_policy, metadata_host_type=metadata_host_type,
                                  stack_capacity=stack_capacity, block_dim=block_dim)
 

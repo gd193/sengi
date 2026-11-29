@@ -42,6 +42,26 @@ Batch points as `(..., D)`, where `D` is `primitive.space.dimension`. Caps are
 scalar or match the query batch. Dynamic inputs, including the index arrays,
 can cross JIT and vmap boundaries.
 
+## Host binding interfaces
+
+- `sengi.jax.ffi.flatten_vector_queries` converts `(..., D)` inputs to
+  float32 rows and returns the original batch shape.
+- `sengi.bvh.device_tree.TreeData.schema` holds an `IndexSchema` with the
+  `IndexSpec` and the leaf-ordered geometry type. The schema is static JAX
+  pytree metadata. `sengi.bvh.tree.validate_tree(tree, n_refs)` validates
+  root-zero topology and packed leaf ranges and returns int32 index arrays
+  and a node postorder. It accepts a host `BVHPayload` or a packed `TreeData`.
+  `sengi.bvh.device_tree.pack_built_tree` validates a host builder payload
+  against the embedded primitive bounds before packing it and its geometry.
+- `sengi.boundary.data.resolve_boundary_policy` binds the adapter's
+  `"classification"`, `"measure"`, or `"robin"` policy for a primitive. Pass an
+  explicit adapter to override the primitive's declaration. A missing policy
+  raises `TypeError`.
+- `sengi.warp.contracts.validate_warp_callbacks` checks that each supplied
+  callback is a Warp function and skips `None` entries for optional callbacks.
+  `sengi.warp.launch.bind_query(check_batch=...)` accepts a host validator that
+  receives the flattened query count before launch, including under `vmap`.
+
 ## Query families
 
 | Binding | JAX inputs | Output |
@@ -65,6 +85,8 @@ can cross JIT and vmap boundaries.
 Ordinary candidate queries use status `1` for a match, `0` for a miss and
 `-1` for invalid inputs or traversal failure. Ray intervals and distance caps
 are closed. A first-hit ray may return any face at the earliest hit time.
+Ray origins and directions must have matching batch shapes. Ray interval
+bounds and excluded face IDs broadcast over that shape.
 Ray binders use the space’s slab strategy. The 3D first-hit strategy uses
 inverse directions and selects division-based slabs for tiny nonzero
 direction components. Use `exclude=True` when binding ray queries that

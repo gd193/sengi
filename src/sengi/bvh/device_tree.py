@@ -13,7 +13,7 @@ import warp as wp
 from sengi.bvh.config import Config
 from sengi.bvh.index import IndexSpec
 from sengi.bvh import lbvh, sah
-from sengi.bvh.tree import MAX_TREE_DEPTH, _int32_array, _pack_nodes, _validate_tree
+from sengi.bvh.tree import BVHPayload, MAX_TREE_DEPTH, _int32_array, _pack_nodes, validate_tree
 from sengi.bvh.bounds import _validated_bounds
 from sengi.warp.contracts import warp_struct
 
@@ -34,7 +34,7 @@ class DeviceTree:
 
 
 @dataclass(frozen=True)
-class _IndexSchema:
+class IndexSchema:
     """Static primitive and host geometry schema."""
 
     spec: IndexSpec[Any]
@@ -42,9 +42,11 @@ class _IndexSchema:
 
 
 @partial(jax.tree_util.register_dataclass,
-         data_fields=tuple(DeviceTree.vars), meta_fields=("_schema",))
+         data_fields=tuple(DeviceTree.vars), meta_fields=("schema",))
 @dataclass(frozen=True, eq=False)
 class TreeData:
+    """Packed BVH arrays with a static schema for the leaf-ordered geometry."""
+
     node_lower: jax.Array
     node_upper: jax.Array
     node_left: jax.Array
@@ -53,11 +55,11 @@ class TreeData:
     node_leaf_count: jax.Array
     prim_ids: jax.Array
     packed_nodes: jax.Array
-    _schema: _IndexSchema
+    schema: IndexSchema
 
     def validate_geometry(self, geometry: object, primitive: object) -> None:
         """Reject geometry incompatible with a query's static specialization."""
-        schema = self._schema
+        schema = self.schema
         if schema.spec.primitive != primitive or type(geometry) is not schema.geometry_type:
             raise TypeError("index data is incompatible with the bound primitive or geometry schema")
 
@@ -79,13 +81,18 @@ def build_device_tree(primitive, data, config=None, *, builder="sah"):
         packed = jnp.empty((0, 2, 4), jnp.float32)
         geometry = primitive.pack(data, empty)
         tree = TreeData(bounds, bounds, empty, empty, empty, empty, empty, packed,
-                        _IndexSchema(IndexSpec(primitive), type(geometry)))
+                        IndexSchema(IndexSpec(primitive), type(geometry)))
         return tree, geometry
     if len(lo) >= 2**31:
         raise ValueError("primitive IDs must fit int32")
     lo, hi = space.embed_points_np(lo), space.embed_points_np(hi)
     built = build(lo, hi, min(config.leaf_size_threshold, len(lo)))
-    arrays, _ = _validate_tree(built, len(lo))
+    return pack_built_tree(primitive, data, built, lo, hi)
+
+
+def pack_built_tree(primitive, data, built: BVHPayload, lo: np.ndarray, hi: np.ndarray):
+    """Validate and pack a builder payload using the source's validated (N, 3) bounds."""
+    arrays, _ = validate_tree(built, len(lo))
 
     ids = _int32_array("prim_ids", built.prim_ids)
     if (ids.shape != (len(lo),) or np.any(ids < 0) or np.any(ids >= len(lo))
@@ -123,5 +130,5 @@ def pack_device_tree(primitive, data, node_lower, node_upper, node_left, node_ri
     geometry = primitive.pack(data, device_ids)
     tree = TreeData(*(jnp.asarray(a) for a in (node_lower, node_upper, node_left, node_right,
                                                node_leaf_offset, node_leaf_count, device_ids, packed)),
-                    _schema=_IndexSchema(IndexSpec(primitive), type(geometry)))
+                    schema=IndexSchema(IndexSpec(primitive), type(geometry)))
     return tree, geometry

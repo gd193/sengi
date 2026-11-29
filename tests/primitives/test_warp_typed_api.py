@@ -12,7 +12,7 @@ from sengi.geometry.space import Space2, Space3
 from sengi.metrics.nearest import Angular, Euclidean, NearestCallbacks, projected_euclidean
 from sengi.primitives.points import Points
 from sengi.primitives.spec import Primitive
-from sengi.warp.contracts import as_warp_function, warp_func
+from sengi.warp.contracts import as_warp_function, validate_warp_callbacks, warp_func
 from sengi.queries.nearest import bind as bind_nearest
 
 
@@ -89,6 +89,12 @@ def test_typed_bridge_keeps_warp_function_identity(monkeypatch):
     assert as_warp_function(identity) is identity
     with pytest.raises(TypeError, match="Warp Function"):
         as_warp_function(lambda value: value)
+
+
+def test_validate_warp_callbacks():
+    validate_warp_callbacks(external_evaluate, None, external_bound)
+    with pytest.raises(TypeError, match="Warp Function"):
+        validate_warp_callbacks(external_evaluate, None, lambda value: value)
 
 
 def test_typed_builtin_evaluator_compiles_and_uses_raw_scores():

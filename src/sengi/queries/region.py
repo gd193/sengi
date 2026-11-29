@@ -7,7 +7,7 @@ import warp as wp
 
 from sengi.warp.native import NativeHeaders
 from sengi.warp.contracts import WarpFunction, make_struct
-from sengi.jax.ffi import _flatten_vec_queries
+from sengi.jax.ffi import flatten_vector_queries
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query
 from sengi.geometry.boxes import boxes_overlap
 from sengi.bvh.traversal.policy import make_traversal
@@ -35,8 +35,8 @@ class RegionQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, PointT]):
     mode: str
     def __call__(self, data, lower, upper):
         tree, geometry = data
-        lower, shape = _flatten_vec_queries(lower, self.primitive.space.dimension)
-        upper, other = _flatten_vec_queries(upper, self.primitive.space.dimension)
+        lower, shape = flatten_vector_queries(lower, self.primitive.space.dimension)
+        upper, other = flatten_vector_queries(upper, self.primitive.space.dimension)
         if shape != other:
             raise ValueError("box lower and upper batch shapes must match")
         result, status = self.launch(tree, geometry, shape, lower, upper)

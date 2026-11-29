@@ -7,11 +7,12 @@ import jax.numpy as jnp
 import warp as wp
 
 from sengi.warp.native import NativeHeaders
-from sengi.boundary.data import _adapter_policy, _check_functions
+from sengi.boundary.data import resolve_boundary_policy
 from sengi.boundary.sampling import SamplingMeta
 from sengi.bvh.device_tree import DeviceTree
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 from sengi.queries.nearest import prepare_nearest
+from sengi.warp.contracts import validate_warp_callbacks
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query
 
 H = TypeVar("H")
@@ -74,7 +75,7 @@ def bind(spec, measure=None, region=None, *, adapter=None, block_dim=256):
     if measure is not None and adapter is not None:
         raise TypeError("supply a sampling measure or an adapter")
     if measure is None:
-        measure = _adapter_policy(primitive, "measure", adapter)
+        measure = resolve_boundary_policy(primitive, "measure", adapter)
     region = _ball_region(primitive) if region is None else region
     return _make_boundary_sample(primitive, measure, region, block_dim)
 
@@ -83,7 +84,7 @@ def bind(spec, measure=None, region=None, *, adapter=None, block_dim=256):
 def _make_boundary_sample(primitive, measure, region, block_dim):
     if not 1 <= block_dim <= 1024:
         raise ValueError("invalid block dimension")
-    _check_functions(measure.sample, region.valid, region.overlaps, region.contains)
+    validate_warp_callbacks(measure.sample, region.valid, region.overlaps, region.contains)
     Vec, Query, Geometry = primitive.space.point_type, region.query_type, primitive.data_type
 
     @wp.func

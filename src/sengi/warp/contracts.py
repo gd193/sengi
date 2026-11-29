@@ -117,6 +117,13 @@ def as_warp_function(function: Callable[P, R]) -> WarpFunction[P, R]:
     return cast(WarpFunction[P, R], function)
 
 
+def validate_warp_callbacks(*callbacks: Callable[..., object] | None) -> None:
+    """Require each supplied device callback to be a decorated Warp function."""
+    for callback in callbacks:
+        if callback is not None:
+            as_warp_function(callback)
+
+
 @warp_struct
 class Ray:
     origin: wp.vec3
