@@ -5,6 +5,7 @@ from typing import Generic, TypeVar
 import warp as wp
 
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
+from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 from sengi.warp.native import NativeHeaders
 from sengi.warp.arrays import load_array
 from sengi.warp.launch import ArrayQuery, BoundQuery, bind_device_query, bind_query, cache_query
@@ -193,7 +194,7 @@ def _make_radius(primitive, metric, predicate, mode, accumulator, stack_capacity
     native_providers = (ops, metric, predicate, accumulator)
     if mode == "accumulate":
         return bind_device_query(RadiusReduction, primitive, block_dim,
-                                 device=radius, ops=ops, mode=mode,
+                                 device=radius, abi=TRAVERSAL_ABI, ops=ops, mode=mode,
                                  components=components, native_providers=native_providers)
     inputs = [("queries", wp.array(dtype=Query)), ("caps", wp.array(dtype=wp.float32))]
     outputs = [("out_value", wp.array(dtype=wp.int32)),
@@ -201,6 +202,6 @@ def _make_radius(primitive, metric, predicate, mode, accumulator, stack_capacity
     body = ["value, status = wp.static(radius)(load_array(queries, i), load_array(caps, i), tree, geometry)",
             "store_array(out_value, i, value)", "store_array(out_status, i, status)"]
     return bind_query(RadiusQuery, "radius_kernel", primitive, inputs, outputs,
-                      body, {"radius": radius}, block_dim, device=radius, ops=ops,
+                      body, {"radius": radius}, block_dim, abi=TRAVERSAL_ABI, device=radius, ops=ops,
                       mode=mode, components=components,
                       native_providers=native_providers)

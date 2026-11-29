@@ -5,6 +5,9 @@ primitive specification and the binary layout. `index.data` is a JAX pytree
 containing topology and leaf-ordered geometry. Bind a query once, then pass
 the data into the bound query. The same specialization works with data built
 by SAH and LBVH when both use the same primitive specification.
+`bvh.build` retains the concrete primitive type in `index.spec` and infers the
+packed geometry type from `source`. Static typing treats those two arguments
+independently.
 
 ```python
 import jax
@@ -86,7 +89,9 @@ to it raises `TypeError`. With an indexed triangle provider, classification
 binds successfully and reports status `-1` for an open mesh.
 
 Pass the same indexed source used to build the BVH to
-`bvh.prepare_boundary`. The prepared boundary holds the packed index data alongside its adjacency and core attributes. Pass it directly to boundary queries.
+`sengi.boundary.prepare.prepare_boundary`. The prepared boundary holds the
+packed index data alongside its adjacency and core attributes. Pass it
+directly to boundary queries.
 The default also prepares silhouette features. Use `silhouettes=False`
 for classification or sampling without silhouette features. For a primitive
 without a declared boundary adapter, pass `adapter=` to prepare the boundary
@@ -96,6 +101,7 @@ and to bind queries that use adapter-supplied operations.
 import jax.numpy as jnp
 
 from sengi import bvh, queries
+from sengi.boundary.prepare import prepare_boundary
 from sengi.boundary.robin import prepare_robin
 from sengi.boundary.sampling import prepare_boundary_sample
 from sengi.primitives.triangles import Triangles
@@ -106,7 +112,7 @@ source = primitive.indexed(
     [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]],
 )
 index = bvh.build(primitive, source)
-boundary = bvh.prepare_boundary(index, source)
+boundary = prepare_boundary(index, source)
 points = jnp.array([[0.1, 0.1, 0.1]])
 
 sign, status = queries.classification.bind(index.spec)(boundary, points)
@@ -168,10 +174,17 @@ Sengi passes the same declaration to Warp's CPU and
 CUDA compilers and tracks both entry and dependency contents. Use your own C++
 namespace and make the headers safe to include more than once. A metric can
 declare its headers in the `NearestOps` returned by its `bind` method or in
-`NearestCallbacks`. Static query operation descriptors such as `RayOps` and
-`ClassificationOps` also accept `native=`. The primitive, bound metric
+`NearestCallbacks`. Static query operation descriptors such as `RayOps`,
+`sengi.boundary.classification.ClassificationOps` and
+`sengi.boundary.robin.RobinOps` also accept `native=`. The primitive, bound metric
 operations, metric, predicate, and result policy or radius accumulator all
 contribute their declared build requirements to the query.
+
+Query binders supply the shared traversal ABI, which contains the tree schema
+and traversal's native build options. Device-only queries and
+`TraversalPolicy` expose those requirements through `build_options` for
+`configure_query_kernel`. `NativeHeaders.to_build_options()` converts a header
+declaration to Warp module options.
 
 Rebind affected queries after changing a header. Retrace their JAX functions or
 call `configure_query_kernel` again with the rebound queries and existing

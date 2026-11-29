@@ -25,11 +25,12 @@ def test_triangle_metadata_uses_indexed_vertices():
 
 def _closed(vertices, faces):
     from sengi import bvh
+    from sengi.boundary.prepare import prepare_boundary
     from sengi.primitives import Triangles
 
     primitive = Triangles()
     source = primitive.indexed(vertices, faces)
-    boundary = bvh.prepare_boundary(bvh.build(primitive, source), source, silhouettes=False)
+    boundary = prepare_boundary(bvh.build(primitive, source), source, silhouettes=False)
     return bool(boundary.core.closed.item())
 
 

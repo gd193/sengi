@@ -12,6 +12,7 @@ import pytest
 import trimesh
 
 from sengi import bvh, queries as query_api
+from sengi.boundary.prepare import prepare_boundary
 from sengi.bvh import Config
 from sengi.boundary.sampling import prepare_boundary_sample
 from sengi.metrics.nearest import Euclidean
@@ -54,7 +55,7 @@ def test_warp_query_bridge_preserves_cpu_execution(builder):
     assert int(face) == 0 and int(status) == 1
 
     source = _mesh([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]])[0]
-    boundary = jax.device_put(bvh.prepare_boundary(accel, source), cpu)
+    boundary = jax.device_put(prepare_boundary(accel, source), cpu)
     contact = jax.device_put(np.zeros(3, np.float32), cpu)
     outputs = jax.jit(query_api.silhouette.bind(accel.spec))(
         boundary, contact, jax.device_put(np.float32(0), cpu)
@@ -459,7 +460,7 @@ def test_warp_silhouette_includes_open_boundary_and_no_candidate(builder):
     v = np.array([[0, 0, 0], [2, 0, 0], [0, 2, 0]], np.float32)
     f = np.array([[0, 1, 2]], np.int32)
     accel = _build(builder, v, f)
-    boundary = bvh.prepare_boundary(accel, _mesh(v, f)[0])
+    boundary = prepare_boundary(accel, _mesh(v, f)[0])
     qs = jnp.asarray([[0.5, 0.5, 1], [4, 4, 1]], jnp.float32)
     cp, d, edge_id = map(
         np.asarray,
@@ -487,7 +488,7 @@ def test_warp_closed_mesh_has_no_interior_silhouette(builder):
     v = np.array([[1, 1, 1], [-1, -1, 1], [-1, 1, -1], [1, -1, -1]], np.float32)
     f = np.array([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]], np.int32)
     accel = _build(builder, v, f)
-    boundary = bvh.prepare_boundary(accel, _mesh(v, f)[0])
+    boundary = prepare_boundary(accel, _mesh(v, f)[0])
     cp, dist, edge_id = query_api.silhouette.bind(accel.spec)(
         boundary, jnp.zeros((3,), jnp.float32)
     )[:3]
@@ -506,7 +507,7 @@ def test_warp_silhouette_cap_and_ties_across_children(builder):
     accel = bvh.build(
         TRIANGLES, _mesh(v, f)[0], builder=builder, config=Config(leaf_size_threshold=1)
     )
-    boundary = bvh.prepare_boundary(accel, _mesh(v, f)[0])
+    boundary = prepare_boundary(accel, _mesh(v, f)[0])
     payload = accel.data
     left = int(payload.tree.node_left[0])
     assert int(payload.tree.prim_ids[payload.tree.node_leaf_offset[left]]) == 1
@@ -534,7 +535,7 @@ def test_warp_star_radius_applies_only_the_requested_cap(builder):
     v = np.array([[0, 0, 0], [2, 0, 0], [0, 2, 0]], np.float32)
     f = np.array([[0, 1, 2]], np.int32)
     accel = _build(builder, v, f)
-    boundary = bvh.prepare_boundary(accel, _mesh(v, f)[0])
+    boundary = prepare_boundary(accel, _mesh(v, f)[0])
     q = jnp.broadcast_to(jnp.asarray([1.0, 1.0, 1.0]), (5, 3))
     caps = jnp.asarray([10.0, 0.2, 0.0, -1.0, jnp.nan])
     radius, status = map(
@@ -576,7 +577,7 @@ def test_warp_star_radius_applies_only_the_requested_cap(builder):
 def test_warp_boundary_sampler_area_pdf_and_null_event(builder):
     prims, vertices, faces = _sphere(2)
     accel = bvh.build(TRIANGLES, prims, builder=builder)
-    boundary = bvh.prepare_boundary(accel, prims, silhouettes=False)
+    boundary = prepare_boundary(accel, prims, silhouettes=False)
     sampling = prepare_boundary_sample(boundary)
     rng = np.random.default_rng(136)
     n = 12000
@@ -670,7 +671,7 @@ def test_warp_boundary_sampler_area_pdf_and_null_event(builder):
     # Infinite radius on an empty tree is a valid null event.
     empty_source = _mesh(np.zeros((0, 3), np.float32), np.zeros((0, 3), np.int32))[0]
     empty = bvh.build(TRIANGLES, empty_source, builder=builder)
-    empty_boundary = bvh.prepare_boundary(empty, empty_source, silhouettes=False)
+    empty_boundary = prepare_boundary(empty, empty_source, silhouettes=False)
     empty_sampling = prepare_boundary_sample(empty_boundary)
     empty_out = query_api.boundary_sample.bind(empty.spec)(
         empty_sampling,
@@ -708,7 +709,7 @@ def test_warp_bvh_empty_mesh_and_query_batches(builder, empty_tree):
         ),
         jax.jit(partial(query_api.overlap.bind(accel.spec), accel.data))(q, q),
     ]
-    boundary = bvh.prepare_boundary(accel, _mesh(v, f)[0])
+    boundary = prepare_boundary(accel, _mesh(v, f)[0])
     sampling = prepare_boundary_sample(boundary)
     outputs.extend(
         [
@@ -1027,7 +1028,7 @@ def test_warp_silhouette_geometry_regressions(case, scale):
     accel = bvh.build(
         TRIANGLES, primitives, builder="sah", config=Config(leaf_size_threshold=1)
     )
-    boundary = bvh.prepare_boundary(accel, primitives)
+    boundary = prepare_boundary(accel, primitives)
     points = np.asarray(points, np.float32)
     cp, distance, edge, status = map(
         np.asarray,
@@ -1075,7 +1076,7 @@ def test_warp_index_shares_indexed_geometry(builder):
     prims, _, faces = _sphere(1)
     index = bvh.build(TRIANGLES, prims, builder=builder)
     payload = index.data
-    boundary = bvh.prepare_boundary(index, prims)
+    boundary = prepare_boundary(index, prims)
     sampling = prepare_boundary_sample(boundary)
     ids = np.asarray(payload.tree.prim_ids)
     assert not np.array_equal(ids, np.arange(len(faces)))
@@ -1093,7 +1094,7 @@ def test_warp_preserves_edge_and_sampled_face_ids():
     accel = bvh.build(
         TRIANGLES, primitives, builder="sah", config=Config(leaf_size_threshold=1)
     )
-    boundary = bvh.prepare_boundary(accel, primitives)
+    boundary = prepare_boundary(accel, primitives)
     sampling = prepare_boundary_sample(boundary)
     point, distance, edge_id, status = query_api.silhouette.bind(accel.spec)(
         boundary,
@@ -1116,10 +1117,10 @@ def test_silhouettes_validate_degeneracy_and_manifold_connectivity():
     source, _, _ = _mesh([[0, 0, 0], [1, 0, 0], [2, 0, 0]], [[0, 1, 2]])
     index = bvh.build(TRIANGLES, source)
     with pytest.raises(ValueError, match="non-degenerate"):
-        bvh.prepare_boundary(index, source)
+        prepare_boundary(index, source)
 
     vertices = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1]]
     source, _, _ = _mesh(vertices, [[0, 1, 2], [1, 0, 3], [0, 1, 4]])
     index = bvh.build(TRIANGLES, source)
     with pytest.raises(ValueError, match="manifold"):
-        bvh.prepare_boundary(index, source)
+        prepare_boundary(index, source)

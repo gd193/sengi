@@ -8,6 +8,7 @@ import warp as wp
 from sengi.jax.ffi import _flatten_vec_queries
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
+from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 from sengi.queries.classification import bind as bind_classification
 from sengi.bvh.index import IndexSpec
 
@@ -82,8 +83,7 @@ def _make_region_classify(primitive, region_policy, classify_policy, *,
     body = ["result, status = wp.static(classify_region)(load_array(lower, i), load_array(upper, i), tree, geometry, meta)",
             "store_array(out_class, i, result)", "store_array(out_status, i, status)"]
     return bind_query(RegionClassifyQuery, "region_classify_kernel", primitive, inputs,
-                      outputs, body, {"classify_region": classify_region}, block_dim,
-                      device=classify_region, groups=(("meta", Meta),),
+                      outputs, body, {"classify_region": classify_region}, block_dim, abi=TRAVERSAL_ABI, device=classify_region, groups=(("meta", Meta),),
                       metadata_host_type=metadata_host_type,
                       native_providers=(region_policy, classify_policy),
                       components=(("intersection", "exact_policy"), ("classification", "policy")))

@@ -1,14 +1,15 @@
 """Robin radius traversal and conservative callback policies."""
 from dataclasses import dataclass
-from typing import Any, Generic, Protocol, TypeVar
+from typing import Generic, Protocol, TypeVar
 
 import jax.numpy as jnp
 import warp as wp
 
-from sengi.warp.native import NativeHeaders, resolve_native_headers
+from sengi.warp.native import resolve_native_headers
 from sengi.boundary.data import _adapter_policy, _check_functions
 from sengi.boundary.robin import CoefficientMeta
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
+from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 from sengi.bvh.traversal.scheduling import make_walk
 from sengi.metrics.nearest import Euclidean
 from sengi.queries.nearest import prepare_nearest
@@ -27,26 +28,6 @@ D = TypeVar("D")
 CD = TypeVar("CD")
 FH = TypeVar("FH")
 FD = TypeVar("FD")
-
-
-@dataclass(frozen=True)
-class RobinOps(Generic[Q, D, ItemT, CD, FD]):
-    """Node bounds include features; node_visit returns (score, limit, skip_features, accepted). Scores default to radii."""
-    query_type: Any
-    query_shape: tuple
-    valid: Any
-    node_bound: Any
-    primitive_bound: Any
-    feature_bound: Any
-    node_bound_with_data: Any = None
-    feature_bound_with_data: Any = None
-    core_type: Any = None
-    feature_type: Any = None
-    to_score: Any = None
-    to_distance: Any = None
-    leaf_bound_with_data: Any = None
-    node_visit: Any = None
-    native: NativeHeaders | None = None
 
 
 @dataclass(frozen=True)
@@ -256,7 +237,8 @@ def _make_robin_radius(primitive, ops, native_providers, stack_capacity, block_d
     body = ["value, status = wp.static(radius)(load_array(queries, i), load_array(caps, i), tree, geometry, core, feature, meta)",
             "store_array(out_radius, i, value)", "store_array(out_status, i, status)"]
     return bind_query(RobinQuery, "robin_radius_kernel", primitive, inputs, outputs, body, {"radius": radius},
-        block_dim, device=radius, ops=ops, handlers=handlers, native_providers=(ops, *native_providers),
+        block_dim, abi=TRAVERSAL_ABI,
+        device=radius, ops=ops, handlers=handlers, native_providers=(ops, *native_providers),
         groups=(("core", Core), ("feature", Feature), ("meta", CoefficientMeta)),
         components=(("node", "visit" if ops.node_visit is not None else
                      "coarse_and_data" if ops.node_bound is not None and ops.node_bound_with_data is not None else

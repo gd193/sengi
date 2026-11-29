@@ -4,7 +4,7 @@ from typing import Any, Generic, TypeVar, overload
 import jax
 from jax.typing import ArrayLike
 from sengi.boundary.data import BoundaryAdapter, BoundaryData, BoundaryPrimitive
-from sengi.queries.domain import ClassificationOps
+from sengi.boundary.classification import ClassificationOps
 from sengi.warp.launch import ArrayQuery
 from sengi.warp.contracts import PrimitiveSpec, WarpFunction
 from sengi.bvh.index import IndexSpec

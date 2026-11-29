@@ -101,8 +101,8 @@ before editing it.
 
 Dependencies point from primitives to generic code to contracts. Generic code
 never imports, names, or detects a concrete primitive. The package graph is
-acyclic. Existing cycles are listed in the checker's cycle baseline and are
-being removed. Do not add new ones. Do not import an underscore-prefixed name from another
+acyclic. The checker enforces this for Python source, typing stubs, and native
+includes. Do not import an underscore-prefixed name from another
 package. Make a shared helper a documented public interface of its owning
 module first.
 

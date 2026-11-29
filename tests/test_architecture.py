@@ -2,7 +2,7 @@
 
 Generic code (everything under ``src/sengi`` outside ``primitives/``) must
 not depend on, detect, or probe concrete primitive providers, and Python imports
-and native includes must not form new package cycles. Fix a failure in the
+and native includes must not form package cycles. Fix a failure in the
 owning layer; do not extend the baselines below. Baseline entries are known
 violations scheduled for removal and must be deleted as soon as they are fixed.
 """
@@ -12,6 +12,7 @@ import ast
 import re
 from collections import Counter
 from functools import cache
+from importlib.util import resolve_name
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[1] / "src" / "sengi"
@@ -74,13 +75,7 @@ VIOLATION_BASELINE: dict[tuple[str, str, str], int] = {
     ("src/sengi/boundary/indexed.py", "attribute-probe", "hasattr(geometry, 'indices')"): 1,
 }
 
-# Cross-package import edges that already lie on an import cycle.
-CYCLE_EDGE_BASELINE: frozenset[tuple[str, str]] = frozenset({
-    ("boundary", "bvh"), ("boundary", "metrics"), ("boundary", "warp"),
-    ("bvh", "boundary"), ("bvh", "warp"),
-    ("metrics", "bvh"), ("metrics", "warp"),
-    ("warp", "bvh"),
-})
+CYCLE_EDGE_BASELINE: frozenset[tuple[str, str]] = frozenset()
 
 
 def _module_name(path: Path) -> str:
@@ -91,17 +86,19 @@ def _module_name(path: Path) -> str:
 def _resolve(path: Path, level: int, module: str | None) -> str:
     if level == 0:
         return module or ""
-    package = _module_name(path).split(".")
-    if path.name != "__init__.py":
-        package = package[:-1]
-    base = package[:len(package) - level + 1]
-    return ".".join([*base, module] if module else base)
+    return resolve_name("." * level + (module or ""), _package_name(path))
+
+
+def _package_name(path: Path) -> str:
+    name = _module_name(path)
+    return name if path.stem == "__init__" else name.rpartition(".")[0]
 
 
 @cache
-def _sources() -> tuple[tuple[Path, ast.Module], ...]:
+def _sources(root: Path) -> tuple[tuple[Path, ast.Module], ...]:
+    paths = {*root.rglob("*.py"), *root.rglob("*.pyi")}
     return tuple((path, ast.parse(path.read_text(), filename=str(path)))
-                 for path in sorted(SOURCE.rglob("*.py")))
+                 for path in sorted(paths))
 
 
 def _package(path: Path) -> str | None:
@@ -116,16 +113,74 @@ def _provider_module(module: str) -> bool:
             and module != spec and not module.startswith(f"{spec}."))
 
 
+def _argument(node: ast.Call, index: int, name: str) -> ast.expr | None:
+    if len(node.args) > index:
+        return node.args[index]
+    return next((keyword.value for keyword in node.keywords if keyword.arg == name), None)
+
+
+def _string(node: ast.AST | None) -> str | None:
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+def _dynamic_target(path: Path, node: ast.Call, *, builtin: bool) -> str | None:
+    """Resolve a dynamic import or the fixed prefix of an intra-package import."""
+    name = _argument(node, 0, "name")
+    literal = _string(name)
+    if builtin:
+        level = _argument(node, 4, "level")
+        if literal is None:
+            return None
+        if level is None:
+            return literal if all(k.arg is not None for k in node.keywords) else None
+        if isinstance(level, ast.Constant) and type(level.value) is int and level.value >= 0:
+            return _resolve(path, level.value, literal)
+        return None
+    if literal is not None:
+        if not literal.startswith("."):
+            return literal
+        owner = _argument(node, 1, "package")
+        package = _string(owner)
+        if isinstance(owner, ast.Name):
+            if owner.id == "__name__":
+                package = _module_name(path)
+            elif owner.id == "__package__":
+                package = _package_name(path)
+        return resolve_name(literal, package) if package else None
+    # The lazy loader appends a dynamic suffix to its own absolute module name.
+    if _package(path) and isinstance(name, ast.JoinedStr) and len(name.values) >= 2:
+        base, separator = name.values[:2]
+        if (isinstance(base, ast.FormattedValue) and isinstance(base.value, ast.Name)
+                and base.value.id == "__name__" and base.conversion == -1 and base.format_spec is None
+                and (_string(separator) or "").startswith(".")):
+            return _module_name(path)
+    return None
+
+
 def _imports(path: Path, tree: ast.Module):
-    """Yield (module, imported name or None) for every import, including local ones."""
-    for node in ast.walk(tree):
+    """Yield (module, name, node), with no module for unresolved dynamic imports."""
+    nodes = list(ast.walk(tree))
+    importlib_names = {alias.asname or alias.name for node in nodes if isinstance(node, ast.Import)
+                       for alias in node.names if alias.name == "importlib"}
+    import_module_names = {alias.asname or alias.name for node in nodes
+                           if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "importlib"
+                           for alias in node.names if alias.name == "import_module"}
+    for node in nodes:
         if isinstance(node, ast.Import):
             for alias in node.names:
-                yield alias.name, None
+                yield alias.name, None, node
         elif isinstance(node, ast.ImportFrom):
             module = _resolve(path, node.level, node.module)
             for alias in node.names:
-                yield module, alias.name
+                yield module, alias.name, node
+        elif isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name) and func.id == "__import__":
+                yield _dynamic_target(path, node, builtin=True), None, node
+            elif (isinstance(func, ast.Name) and func.id in import_module_names
+                  or isinstance(func, ast.Attribute) and func.attr == "import_module"
+                  and isinstance(func.value, ast.Name) and func.value.id in importlib_names):
+                yield _dynamic_target(path, node, builtin=False), None, node
 
 
 def _refers_to_provider(node: ast.expr) -> bool:
@@ -150,8 +205,10 @@ def _string_operand(node: ast.expr) -> bool:
 
 def _violations(path: Path, tree: ast.Module):
     generic = not _provider_module(_module_name(path))
-    if generic:
-        for module, name in _imports(path, tree):
+    for module, name, node in _imports(path, tree):
+        if module is None:
+            yield "dynamic-import", ast.unparse(node)
+        elif generic:
             imported = module if name is None else f"{module}.{name}"
             if _provider_module(imported):
                 yield "provider-import", imported
@@ -176,14 +233,20 @@ def _violations(path: Path, tree: ast.Module):
 
 def current_violations() -> Counter[tuple[str, str, str]]:
     return Counter((str(path.relative_to(SOURCE.parents[1])), rule, detail)
-                   for path, tree in _sources() for rule, detail in _violations(path, tree))
+                   for path, tree in _sources(SOURCE) for rule, detail in _violations(path, tree))
 
 
 def package_edges() -> set[tuple[str, str]]:
+    return _package_edges(_sources(SOURCE))
+
+
+def _package_edges(sources) -> set[tuple[str, str]]:
     edges = set()
-    for path, tree in _sources():
+    for path, tree in sources:
         source = _package(path)
-        for module, name in _imports(path, tree):
+        for module, name, _ in _imports(path, tree):
+            if module is None:
+                continue
             parts = module.split(".")
             if parts[0] != "sengi":
                 continue
@@ -280,15 +343,12 @@ def test_generic_code_does_not_depend_on_providers():
                        + _format(fixed.elements()))
 
 
-def test_no_new_package_import_cycles():
+def test_package_import_graph_is_acyclic():
     """AGENTS.md: dependencies point from providers to generic code to contracts."""
-    actual = cycle_edges(package_edges() | _native_package_edges(_native_dependencies()))
-    new = actual - CYCLE_EDGE_BASELINE
-    fixed = CYCLE_EDGE_BASELINE - actual
-    assert not new, ("new cross-package dependencies that close a package cycle; depend on a "
-                     "lower layer or move the shared type down:\n" + _format(new))
-    assert not fixed, ("cycle edges removed; delete them from CYCLE_EDGE_BASELINE:\n"
-                       + _format(fixed))
+    assert not CYCLE_EDGE_BASELINE
+    cycles = cycle_edges(package_edges() | _native_package_edges(_native_dependencies()))
+    assert not cycles, ("cross-package dependencies that close a package cycle; depend on a "
+                        "lower layer or move the shared type down:\n" + _format(cycles))
 
 
 def test_native_header_dependencies_follow_package_rules():
@@ -320,6 +380,65 @@ def test_rules_detect_known_patterns():
                              "name-dispatch": 1, "identity-check": 1})
     provider = SOURCE / PROVIDER_PACKAGE / "example.py"
     assert [rule for rule, _ in _violations(provider, tree)] == ["identity-check"]
+
+
+def test_package_edges_include_stubs_local_and_dynamic_imports(tmp_path, monkeypatch):
+    root = tmp_path / "src" / "sengi"
+    files = {
+        "geometry/__init__.pyi": "from . import vectors\nfrom .. import warp\n",
+        "geometry/vectors.py": "",
+        "warp/__init__.py": "",
+        "queries/example.py": (
+            "import importlib\n"
+            "from typing import TYPE_CHECKING\n"
+            "if TYPE_CHECKING:\n"
+            "    from sengi import bvh\n"
+            "def load():\n"
+            "    from sengi.metrics import metric\n"
+            "    importlib.import_module('sengi.geometry.vectors')\n"
+            "    importlib.import_module('..sample', package='sengi.jax.internal')\n"
+            "    __import__('sengi.boundary.example')\n"
+        ),
+        "queries/extension.pyi": "from sengi.primitives import points\n",
+        "boundary/example.py": "",
+        "bvh/__init__.py": "",
+        "metrics/__init__.py": "",
+        "jax/sample.py": "",
+        "primitives/points.py": "",
+        "warp/native/abi.h": '#include "geometry/native/vectors.h"\n',
+        "geometry/native/vectors.h": "",
+    }
+    for relative, contents in files.items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(contents)
+    monkeypatch.setitem(globals(), "SOURCE", root)
+
+    edges = package_edges()
+    assert edges == {
+        ("geometry", "warp"),
+        ("queries", "bvh"), ("queries", "metrics"), ("queries", "geometry"),
+        ("queries", "jax"), ("queries", "boundary"), ("queries", "primitives"),
+    }
+    assert current_violations() == {("src/sengi/queries/extension.pyi", "provider-import",
+                                    "sengi.primitives.points"): 1}
+    dependencies = _native_package_edges(_native_dependencies())
+    assert cycle_edges(edges | dependencies) == {("geometry", "warp"), ("warp", "geometry")}
+
+
+def test_dynamic_imports_detect_unresolved_targets_and_provider_imports():
+    path = SOURCE / "queries" / "__init__.py"
+    tree = ast.parse(
+        "from importlib import import_module as load\n"
+        'load(f"{__name__}.{name}")\n'
+        'load(f"sengi.bvh.{name}")\n'
+        "__import__(name)\n"
+        "load('..primitives.points', 'sengi.queries')\n"
+    )
+    assert Counter(rule for rule, _ in _violations(path, tree)) == {
+        "dynamic-import": 2,
+        "provider-import": 1,
+    }
 
 
 def test_native_rules_detect_primitive_includes_and_package_cycles():

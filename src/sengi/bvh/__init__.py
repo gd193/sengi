@@ -8,4 +8,3 @@ from .index import Index as Index
 from .index import IndexData as IndexData
 from .index import IndexSpec as IndexSpec
 from .index import build as build
-from .index import prepare_boundary as prepare_boundary

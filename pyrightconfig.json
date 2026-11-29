@@ -16,6 +16,8 @@
     "src/sengi/queries/robin_radius.pyi",
     "src/sengi/queries/region_classify.pyi",
     "src/sengi/boundary/sampling.pyi",
+    "src/sengi/boundary/classification.py",
+    "src/sengi/boundary/prepare.py",
     "src/sengi/boundary/robin.pyi",
     "src/sengi/queries/classification.pyi",
     "src/sengi/boundary/data.pyi",

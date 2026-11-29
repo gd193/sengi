@@ -201,25 +201,25 @@ Run the baseline defined above with 3 independent runs.
 - Interleaved GPU timings of the cases flagged by an uncontrolled run (Bunny
   1.3M rays, sphere boundary sampling) matched fd061d1.
 
-### 3. Remove package import cycles
+### 3. Remove package import cycles (implemented)
 
-- `warp ↔ bvh`:
-  - `warp/launch.py` stops importing `DeviceTree`. `bind_query` and
-    `ArrayQuery.launch` receive the tree schema from their callers.
-  - Traversal owns the stack interface (`STACK_CAPACITY` lives in
-    `bvh/device_tree.py`) and its headers, and supplies its native
-    requirements to query binding.
-  - `warp.native` only combines the requirements it receives.
-  - Verify JAX-entry kernels and caller-owned device kernels.
-- `bvh ↔ boundary`:
-  - Move `prepare_boundary` and `_validate_source` out of `bvh/index.py`
-    into `boundary/`, and update `bvh/__init__.py`.
-  - Change `bvh.build` to `build(primitive: P, ...) -> Index[P, ...]`, so
-    `bvh` no longer imports `BoundaryPrimitive`. The phase 7 proposal
-    verifies the exact typing.
-- Resolve every remaining cycle edge.
-- Change the checker: the package graph must be acyclic, with an empty
-  `CYCLE_EDGE_BASELINE`.
+- Query binders supply `DeviceTree` to `bind_query` and
+  `ArrayQuery.launch`. Traversal owns the stack ABI and header options in
+  `bvh/traversal/abi.py`, using `STACK_CAPACITY` from `bvh/device_tree.py`.
+  Traversal converts its header declaration with `NativeHeaders.to_build_options()`.
+  Array and device-only binders supply those options to `warp.native`.
+  Caller-owned kernels receive them through bound queries and
+  `TraversalPolicy.build_options`.
+- `boundary.prepare.prepare_boundary` validates the source and prepares
+  metadata over the packed index. `bvh.build` returns `Index[P, GeometryT]`
+  with the concrete primitive type and the source argument's type. Python
+  typing cannot express the relationship between the independently inferred
+  types in this signature.
+- `ClassificationOps` moved from `queries.domain` to
+  `boundary.classification`, and `RobinOps` moved from `queries.robin_radius`
+  to `boundary.robin`, with no aliases.
+- The checker requires an acyclic package graph across Python source, typing
+  stubs, and native includes. `CYCLE_EDGE_BASELINE` is empty.
 
 ### 4. Ray spilling rule
 
@@ -445,7 +445,6 @@ Implementation:
   - `_IndexSchema`, `_validate_tree`, and the `_schema` field accessed by
     `queries/silhouette.py` (from `bvh/`)
   - `_check_functions` (from `boundary/`)
-  - `NativeHeaders._build_options()`, used by `queries/`
   - the `_check_batch` keyword passed to `warp/launch.py`
 - Add a checker rule with an empty baseline that covers private imports and
   private attribute and keyword access. `kd/` and `octree/` are excluded.
@@ -478,7 +477,9 @@ Benchmark boundary sampling against FCPW.
       `FusedNearestOps`
     - removed hint fields
     - `IndexData.spec` removed
-    - `prepare_boundary` moved to `boundary/`
+    - `prepare_boundary` moved to `sengi.boundary.prepare`
+    - `ClassificationOps` moved to `sengi.boundary.classification`, and
+      `RobinOps` to `sengi.boundary.robin`
     - moved modules: `primitives.data`, `items`, `packing`, `geometry`,
       `device`, `region`, `spec`, and `boundary.silhouette_edges`
   - **Behaviour changes:** float32 triangle scoring for kNN, radius, and

@@ -86,4 +86,4 @@ def candidate_build_options(candidates: CandidateFunctions, k: int, track_slots:
     preamble = (f"namespace bvh {{ using {name} = KnnCandidates<{k}, {small}, {tracked}>; }}\n"
                 f"static_assert(sizeof(bvh::{name}) == {ctypes.sizeof(candidates.storage)});\n"
                 f"static_assert(alignof(bvh::{name}) == {ctypes.alignment(candidates.storage)});\n")
-    return _CANDIDATE_HEADERS._build_options().merged(native_options(preamble=preamble))
+    return _CANDIDATE_HEADERS.to_build_options().merged(native_options(preamble=preamble))

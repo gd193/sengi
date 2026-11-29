@@ -2,7 +2,8 @@
 
 import numpy as np
 
-from sengi import bvh, queries
+from sengi import queries
+from sengi.boundary.prepare import prepare_boundary
 
 from tests.support._harness import parametrize_builders, build_index
 from tests.support._warp_helpers import _oracle_silhouette
@@ -14,7 +15,7 @@ def test_closest_silhouette_matches_oracle_and_invariants(tri_fixture, builder):
     points = tri_fixture.query_points
     mesh = tri_fixture.mesh
     source = index.spec.primitive.indexed(mesh.vertices, mesh.faces)
-    boundary = bvh.prepare_boundary(index, source)
+    boundary = prepare_boundary(index, source)
     query = queries.silhouette.bind(index.spec)
     cp, distance, edge, _ = map(np.asarray, query(boundary, points))
     _, expected = _oracle_silhouette(

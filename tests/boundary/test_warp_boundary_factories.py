@@ -1,5 +1,4 @@
 """Indexed boundary features and metric-independent visibility."""
-from sengi import bvh
 from dataclasses import replace
 from typing import Any
 
@@ -8,6 +7,8 @@ import pytest
 
 wp = pytest.importorskip("warp")
 
+from sengi import bvh
+from sengi.boundary.prepare import prepare_boundary as prepare_index_boundary
 from benchmarks.adapters.sengi import prepare, prepare_boundary  # noqa: E402
 from benchmarks.workloads import builtin_geometry  # noqa: E402
 
@@ -49,7 +50,7 @@ def test_boundary_feature_enclosure_and_leaf_order(dimension):
     data = primitive.indexed(vertices[:, :dimension], indices)
     index = bvh.build(primitive, data, config=Config(leaf_size_threshold=1))
     tree, geometry = index.data
-    boundary = bvh.prepare_boundary(index, data)
+    boundary = prepare_index_boundary(index, data)
     assert boundary.core.indices is geometry.indices
     if dimension == 3:
         assert boundary.core.vertices is geometry.vertices
@@ -66,16 +67,16 @@ def test_boundary_feature_enclosure_and_leaf_order(dimension):
     with np.errstate(divide="raise", invalid="raise"):
         with pytest.raises(ValueError, match="non-degenerate"):
             index = bvh.build(primitive, collapsed)
-            bvh.prepare_boundary(index, collapsed)
+            prepare_index_boundary(index, collapsed)
         index = bvh.build(primitive, collapsed)
-        invalid = bvh.prepare_boundary(index, collapsed, silhouettes=False)
+        invalid = prepare_index_boundary(index, collapsed, silhouettes=False)
     np.testing.assert_array_equal(invalid.core.primitive_measure, 0.)
     np.testing.assert_array_equal(invalid.core.closed, 0)
     assert np.isfinite(invalid.core.primitive_normal).all()
     if dimension == 2:
         source = primitive.indexed([[0., 0], [1e-30, 0]], [[0, 1]])
         index = bvh.build(primitive, source)
-        tiny = bvh.prepare_boundary(index, source)
+        tiny = prepare_index_boundary(index, source)
         np.testing.assert_allclose(tiny.core.primitive_measure, [1e-30], rtol=1e-6, atol=0)
         np.testing.assert_array_equal(tiny.core.primitive_normal, [[0., -1., 0.]])
 
@@ -91,7 +92,7 @@ def test_boundary_preparation_rejects_a_crossed_source_with_the_same_shape():
                   primitive.indexed(vertices, [[0, 2, 1]]),
                   primitive.indexed(vertices, faces * 2)):
         with pytest.raises(ValueError, match="source geometry does not match"):
-            bvh.prepare_boundary(index, wrong)
+            prepare_index_boundary(index, wrong)
 
-    boundary = bvh.prepare_boundary(index, primitive.indexed(vertices.copy(), faces))
+    boundary = prepare_index_boundary(index, primitive.indexed(vertices.copy(), faces))
     assert boundary.data is index.data

@@ -19,6 +19,7 @@ from sengi.warp.arrays import load_array
 from sengi.bvh.traversal.scheduling import make_walk
 from sengi.warp.contracts import make_struct
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
+from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 
 
 HostDataT = TypeVar("HostDataT")
@@ -182,7 +183,8 @@ def _make_knn(primitive, k, metric, *, predicate=None,
     native_requirements = (candidate_build_options(candidates, k, track_slots),)
     if result_policy is not None:
         return bind_device_query(SelectedKnnQuery, primitive, block_dim,
-                                 device=knn, ops=ops, k=k, result_policy=result_policy,
+                                 device=knn, abi=TRAVERSAL_ABI,
+                                 ops=ops, k=k, result_policy=result_policy,
                                  components=components,
                                  native_providers=(ops, metric, predicate, result_policy),
                                  native_requirements=native_requirements)
@@ -193,7 +195,7 @@ def _make_knn(primitive, k, metric, *, predicate=None,
     body = ["count, status = wp.static(knn)(load_array(queries, i), load_array(caps, i), tree, geometry, out_score, out_id, i)",
             "store_array(out_count, i, count)", "store_array(out_status, i, status)"]
     return bind_query(KnnQuery, "knn_kernel", primitive, inputs, outputs, body, {"knn": knn},
-                      block_dim, device=knn, _check_batch=partial(validate_batch_size, k=k),
+                      block_dim, abi=TRAVERSAL_ABI, device=knn, _check_batch=partial(validate_batch_size, k=k),
                       ops=ops, k=k, return_points=return_points, components=components,
                       native_providers=(ops, metric, predicate),
                       native_requirements=native_requirements)

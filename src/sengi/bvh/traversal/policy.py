@@ -6,9 +6,9 @@ from typing import Any
 import warp as wp
 
 from sengi.bvh.device_tree import STACK_CAPACITY
+from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 from sengi.bvh.traversal.scheduling import make_walk
 from sengi.warp.contracts import make_struct
-from sengi.warp.native import query_build_options
 
 
 def make_traversal_state(name: str, extra_fields: dict[str, Any] | None = None):
@@ -30,7 +30,7 @@ class TraversalPolicy:
     @property
     def build_options(self) -> wp.ModuleBuildOptions:
         """Shared traversal headers and stack declarations for caller-owned kernels."""
-        return query_build_options()
+        return TRAVERSAL_ABI.build_options
 
 
 @lru_cache(maxsize=None)

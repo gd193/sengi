@@ -1,8 +1,12 @@
 """All query families retain concrete third-party callback and payload types."""
+from typing import assert_type
+
 from sengi.bvh.device_tree import TreeData
 from sengi import bvh
+from sengi.boundary.prepare import prepare_boundary
 import warp as wp
-from sengi.queries.domain import ClassificationOps, RayOps
+from sengi.boundary.classification import ClassificationOps
+from sengi.queries.domain import RayOps
 from sengi.boundary.sampling import MeasureOps, SamplingData
 from sengi.queries.boundary_sample import RegionOps
 from sengi.queries.boundary_sample import bind as bind_boundary_sample
@@ -15,7 +19,7 @@ from tests.typing.warp_api.query_extension import (
     next_hit, region_contains, region_overlaps, region_valid, sample,
 )
 from sengi.boundary.data import BoundaryCore, BoundaryData, SilhouetteMeta
-from sengi.queries.robin_radius import RobinOps
+from sengi.boundary.robin import RobinOps
 from sengi.queries.robin_radius import bind as bind_robin_radius
 from tests.typing.warp_api.query_extension import (
     radius_to_score, robin_feature, robin_node, robin_primitive,
@@ -82,5 +86,7 @@ def invoke_robin(metadata: RobinData[ExternalArrays, BoundaryCoreData, Silhouett
 
 def construct_boundary(geometry: ExternalArrays) -> tuple[BoundaryCoreData, FeatureArrays | None]:
     index = bvh.build(primitive, geometry)
-    boundary = bvh.prepare_boundary(index, geometry, adapter=external_adapter)
+    assert_type(index, bvh.Index[ExternalPoints, ExternalArrays])
+    assert_type(index.spec.primitive, ExternalPoints)
+    boundary = prepare_boundary(index, geometry, adapter=external_adapter)
     return boundary.core, boundary.silhouette

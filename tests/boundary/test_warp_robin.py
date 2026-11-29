@@ -11,6 +11,7 @@ import trimesh
 from functools import partial
 
 from sengi import bvh, queries
+from sengi.boundary.prepare import prepare_boundary
 from sengi.bvh import Config
 from sengi.boundary.robin import prepare_robin
 from sengi.metrics.nearest import Euclidean
@@ -22,7 +23,7 @@ from tests.support._warp_helpers import TRIANGLES, _mesh
 def _tree(vertices, faces, leaf_size=1):
     source = _mesh(vertices, faces)[0]
     index = bvh.build(TRIANGLES, source, config=Config(leaf_size_threshold=leaf_size))
-    return index, bvh.prepare_boundary(index, source)
+    return index, prepare_boundary(index, source)
 
 
 def test_robin_mu_zero_is_existing_silhouette_radius():

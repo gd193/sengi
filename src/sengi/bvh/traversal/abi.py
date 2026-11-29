@@ -4,6 +4,19 @@ from functools import lru_cache
 
 import warp as wp
 
+from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
+from sengi.warp.launch import TraversalABI
+from sengi.warp.native import native_options, package_headers
+
+
+_TRAVERSAL_HEADERS = package_headers("bvh/traversal", "traversal.h")
+_STACK_OPTIONS = native_options(preamble="\n".join(
+    f"namespace bvh {{ using Stack_{bits}_{n} = Stack<uint{bits}_t,{n}>; }}"
+    for bits in (32, 64) for n in range(1, STACK_CAPACITY + 1)
+))
+
+TRAVERSAL_ABI = TraversalABI(DeviceTree, _TRAVERSAL_HEADERS.to_build_options().merged(_STACK_OPTIONS))
+
 
 @lru_cache(maxsize=None)
 def stack_functions(capacity, wide):

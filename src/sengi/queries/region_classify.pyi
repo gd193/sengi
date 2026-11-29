@@ -7,7 +7,7 @@ from jax.typing import ArrayLike
 
 from sengi.warp.contracts import PrimitiveSpec, WarpFunction
 from sengi.warp.launch import ArrayQuery
-from sengi.queries.domain import ClassificationOps
+from sengi.boundary.classification import ClassificationOps
 from sengi.bvh.device_tree import DeviceTree
 from sengi.boundary.data import BoundaryAdapter, BoundaryData, BoundaryPrimitive
 from sengi.bvh.index import IndexSpec

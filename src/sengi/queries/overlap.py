@@ -9,6 +9,7 @@ from sengi.jax.ffi import _flatten_vec_queries
 from sengi.warp.contracts import make_struct
 from sengi.bvh.traversal.scheduling import make_walk
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
+from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 
 
 HostDataT = TypeVar("HostDataT")
@@ -70,5 +71,5 @@ def bind(spec, *, stack_capacity=STACK_CAPACITY, block_dim=256):
     body = ["hit, status = wp.static(overlaps)(load_array(lower, i), load_array(upper, i), tree, geometry)",
             "store_array(out_overlap, i, hit)", "store_array(out_status, i, status)"]
     return bind_query(OverlapQuery, "overlap_kernel", primitive, inputs, outputs, body,
-                      {"overlaps": overlaps}, block_dim, device=overlaps,
+                      {"overlaps": overlaps}, block_dim, abi=TRAVERSAL_ABI, device=overlaps,
                       components=(("intersection", "primitive_aabb"),))

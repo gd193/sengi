@@ -1,18 +1,15 @@
 """Typed Robin radius queries and policies."""
-from dataclasses import dataclass
 from typing import Generic, Protocol, TypeVar, overload
 
 import jax
-import warp as wp
 from jax.typing import ArrayLike
 
-from sengi.warp.native import NativeHeaders
 from sengi.boundary.data import BoundaryAdapter, BoundaryPrimitive, BoundaryCoreData, SilhouetteData
-from sengi.boundary.robin import CoefficientMeta, RobinData
+from sengi.boundary.robin import CoefficientMeta, RobinData, RobinOps
 from sengi.bvh.device_tree import DeviceTree
 from sengi.bvh.index import IndexSpec
 from sengi.metrics.nearest import Euclidean, NearestPolicy
-from sengi.warp.contracts import PrimitiveSpec, WarpFunction, WarpType
+from sengi.warp.contracts import PrimitiveSpec, WarpFunction
 from sengi.warp.launch import ArrayQuery
 
 
@@ -28,24 +25,6 @@ FH = TypeVar("FH")
 FD = TypeVar("FD")
 FI = TypeVar("FI")
 
-
-@dataclass(frozen=True)
-class RobinOps(Generic[Q, D, ItemT, CD, FD]):
-    query_type: WarpType[Q]
-    query_shape: tuple[int, ...]
-    valid: WarpFunction[[Q], bool]
-    node_bound: WarpFunction[[Q, wp.vec3, wp.vec3, wp.vec2], float] | None
-    primitive_bound: WarpFunction[[Q, ItemT, float], float] | None
-    feature_bound: WarpFunction[[Q, wp.vec3, wp.vec3, wp.vec3, wp.vec3], float] | None
-    node_bound_with_data: WarpFunction[[Q, DeviceTree, D, CD, FD, CoefficientMeta, int], float] | None = ...
-    feature_bound_with_data: WarpFunction[[Q, DeviceTree, D, CD, FD, CoefficientMeta, int, int], float] | None = ...
-    core_type: WarpType[CD] | None = ...
-    feature_type: WarpType[FD] | None = ...
-    to_score: WarpFunction[[float], float] | None = ...
-    to_distance: WarpFunction[[float], float] | None = ...
-    leaf_bound_with_data: WarpFunction[[Q, D, CD, CoefficientMeta, int, int, float], float] | None = ...
-    node_visit: WarpFunction[[Q, DeviceTree, D, CD, FD, CoefficientMeta, int, wp.vec3, wp.vec3, float], tuple[float, float, bool, bool]] | None = ...
-    native: NativeHeaders | None = None
 
 class RobinPolicy(Protocol[D, ItemT, P, Q, CD, FD]):
     def bind(self, primitive: PrimitiveSpec[H, D, ItemT, P], metric: NearestPolicy[D, ItemT, P, Q]) -> RobinOps[Q, D, ItemT, CD, FD]: ...

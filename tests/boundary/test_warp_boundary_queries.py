@@ -1,6 +1,5 @@
 """Boundary measure/PDF contracts and dimension-specific Robin bounds."""
 from dataclasses import replace
-from sengi import bvh
 from collections import namedtuple
 from typing import Any
 
@@ -11,16 +10,18 @@ import pytest
 
 wp = pytest.importorskip("warp")
 
+from sengi import bvh
+from sengi.boundary.prepare import prepare_boundary
 from sengi.bvh import Config  # noqa: E402
 
 from sengi.primitives.points import Points
 from sengi.primitives.segments import Segments
 from sengi.primitives.triangles import Triangles
 from sengi.metrics.nearest import Angular  # noqa: E402
-from sengi.boundary.robin import prepare_robin, prepare_robin_coefficients
+from sengi.boundary.robin import RobinOps, prepare_robin, prepare_robin_coefficients
 from sengi.boundary.sampling import MeasureOps, prepare_boundary_sample
 from sengi.queries.boundary_sample import RegionOps, bind as bind_boundary_sample
-from sengi.queries.robin_radius import RobinOps, bind as bind_robin_radius
+from sengi.queries.robin_radius import bind as bind_robin_radius
 
 
 def _boundary(dimension, large=False):
@@ -34,7 +35,7 @@ def _boundary(dimension, large=False):
         indices = [[0, 1, 2]]
     source = primitive.indexed(vertices, indices)
     index = bvh.build(primitive, source, config=Config(leaf_size_threshold=1))
-    return index, bvh.prepare_boundary(index, source)
+    return index, prepare_boundary(index, source)
 
 
 @pytest.mark.parametrize("dimension", [2, 3])
@@ -71,7 +72,7 @@ def test_lbvh_boundary_metadata_uses_topology_order():
     source = primitive.indexed(np.vstack((a, b)), indices)
     index = bvh.build(primitive, source, config=Config(leaf_size_threshold=1), builder="lbvh")
     tree = index.data.tree
-    boundary = bvh.prepare_boundary(index, source)
+    boundary = prepare_boundary(index, source)
     left = np.asarray(tree.node_left)
     assert np.any((left >= 0) & (left < np.arange(len(left))))
     ids = np.asarray(tree.prim_ids)
@@ -93,7 +94,7 @@ def test_warp_triangle_boundary_sample_uses_indexed_vertices():
     primitive = Triangles()
     source = primitive.indexed(vertices, [[0, 1, 2]])
     index = bvh.build(primitive, source)
-    boundary = bvh.prepare_boundary(index, source)
+    boundary = prepare_boundary(index, source)
     metadata = prepare_boundary_sample(boundary)
     np.testing.assert_array_equal(boundary.core.primitive_normal, [[0, 0, 1]])
     np.testing.assert_array_equal(boundary.core.primitive_measure, [2**25])
@@ -140,7 +141,7 @@ def test_warp_boundary_custom_measure_and_exact_region_membership():
     source = primitive.indexed([[0, 0], [1, 0], [2, 0], [4, 0]],
         [[0, 1], [2, 3]])
     index = bvh.build(primitive, source, config=Config(leaf_size_threshold=1))
-    boundary = bvh.prepare_boundary(index, source, silhouettes=False)
+    boundary = prepare_boundary(index, source, silhouettes=False)
     measure = MeasureOps(_nonuniform_sample, lambda core: np.where(np.asarray(core.primitive_measure) == 1., 9., 1.))
     region = RegionOps(wp.float32, (), _region_valid, _region_overlaps, _region_contains)
     metadata = prepare_boundary_sample(boundary, measure)

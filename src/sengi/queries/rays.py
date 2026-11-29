@@ -14,6 +14,7 @@ from sengi.warp.contracts import make_struct
 from sengi.warp.arrays import load_array, store_array
 from sengi.bvh.traversal.scheduling import make_walk
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
+from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 
 
 HostDataT = TypeVar("HostDataT")
@@ -297,8 +298,9 @@ def _make_ray_query(primitive, mode, ops, exclude, stack_capacity, block_dim):
             and ops.intersect is getattr(primitive, "intersect", None) and not multiple):
         kernel_options = {"enable_cuda_smem_spilling": True}
     return bind_query(RayQuery, "ray_kernel", primitive, inputs, outputs, body,
-                      {"ray_query": ray_query}, block_dim, device=device, mode=mode, exclusion=exclusion,
-                      kernel_options=kernel_options, native_providers=(ops,), native_requirements=(_RAY_HEADERS._build_options(),),
+                      {"ray_query": ray_query}, block_dim, abi=TRAVERSAL_ABI, device=device, mode=mode, exclusion=exclusion,
+                      kernel_options=kernel_options, native_providers=(ops,),
+                      native_requirements=(_RAY_HEADERS.to_build_options(),),
                       components=(("mode", mode),
                                   ("hit_evaluation", "stateful" if multiple else "single"),
                                   ("output", "times_and_faces" if store_times else "count_and_status")))

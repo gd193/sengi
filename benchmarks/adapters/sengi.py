@@ -10,11 +10,12 @@ import warp as wp
 
 from benchmarks.cases import CATALOG
 from sengi import bvh
+from sengi.boundary.prepare import prepare_boundary as prepare_index_boundary
 from sengi.boundary.robin import prepare_robin
 from sengi.boundary.sampling import prepare_boundary_sample
 from sengi.primitives.silhouette_edges import SilhouetteEdges
 from sengi.bvh import Config
-from sengi.bvh.device_tree import DeviceTree
+from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 from sengi.bvh.traversal.policy import make_traversal_state
 from sengi.metrics.nearest import Angular, Euclidean
 from sengi.primitives.triangles.types import TriangleItem3
@@ -121,7 +122,7 @@ def prepare(geometry, *, builder="sah", leaf_size=4, metadata=None):
 
 def prepare_boundary(index, source, modes):
     if modes & BOUNDARY_MODES:
-        return bvh.prepare_boundary(
+        return prepare_index_boundary(
             index, source, silhouettes=bool(modes & FEATURE_MODES)
         )
     return None
@@ -277,6 +278,7 @@ def _composed_kernel(call, geometry, query, point_type, result_type):
         {"fn": fn},
         call.block_dim,
         device=fn,
+        abi=TRAVERSAL_ABI,
         native_requirements=(call.build_options,),
     )
 
@@ -325,7 +327,7 @@ def kernel_inputs(case, index, inputs, *, block_dim=None, boundary=None, samplin
         metadata = (robin.core, robin.silhouette, robin.coefficients)
     flat = [
         *values,
-        *struct_arrays(tree, DeviceTree),
+        *struct_arrays(tree, call.tree_type),
         *struct_arrays(geometry, call.primitive.data_type),
         *(
             array

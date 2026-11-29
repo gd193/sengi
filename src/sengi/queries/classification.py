@@ -11,6 +11,7 @@ from sengi.warp.contracts import make_struct
 from sengi.warp.arrays import load_array
 from sengi.bvh.traversal.scheduling import make_walk
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
+from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 
 
 HostDataT = TypeVar("HostDataT")
@@ -102,6 +103,6 @@ def _make_classify(primitive, policy=None, *, adapter=None, metadata_host_type=N
     body = ["sign, status = wp.static(classify)(load_array(queries, i), tree, geometry, meta)",
             "store_array(out_sign, i, sign)", "store_array(out_status, i, status)"]
     return bind_query(ClassifyQuery, "classify_kernel", primitive, inputs, outputs, body,
-                      {"classify": classify}, block_dim, device=classify, groups=(("meta", Meta),), policy=policy,
+                      {"classify": classify}, block_dim, abi=TRAVERSAL_ABI, device=classify, groups=(("meta", Meta),), policy=policy,
                       metadata_host_type=metadata_host_type,
                       native_providers=(policy,), components=(("event", "policy"),))

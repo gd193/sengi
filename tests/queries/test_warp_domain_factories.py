@@ -1,6 +1,4 @@
 """Boundary events, broad-phase overlap and multi-root custom primitives."""
-from sengi import bvh
-from sengi.boundary.data import BoundaryData
 from collections import namedtuple
 from dataclasses import dataclass, replace
 
@@ -11,10 +9,14 @@ import pytest
 
 wp = pytest.importorskip("warp")
 
+from sengi import bvh
+from sengi.boundary.prepare import prepare_boundary
+from sengi.boundary.data import BoundaryData
 from sengi.queries.domain import Ray  # noqa: E402
 
 from sengi.boundary.data import resolve_boundary_adapter  # noqa: E402
-from sengi.queries.domain import ClassificationOps, RayOps  # noqa: E402
+from sengi.boundary.classification import ClassificationOps  # noqa: E402
+from sengi.queries.domain import RayOps  # noqa: E402
 from sengi.queries.classification import bind as bind_classification  # noqa: E402
 from sengi.queries.overlap import bind as bind_overlap  # noqa: E402
 from sengi.primitives.points import Points
@@ -144,7 +146,7 @@ def test_warp_classification_factory_boundary_events(dimension):
     with pytest.raises(TypeError, match="BoundaryAdapter"):
         bind_classification(bvh.IndexSpec(Points(dimension)))
     index = bvh.build(primitive, data)
-    boundary = bvh.prepare_boundary(index, data, silhouettes=False)
+    boundary = prepare_boundary(index, data, silhouettes=False)
     points = jnp.asarray(points, jnp.float32)
     query = jax.jit(bind_classification(index.spec, stack_capacity=32))
     sign, status = query(boundary, points)

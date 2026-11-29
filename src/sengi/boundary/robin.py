@@ -1,5 +1,6 @@
-"""Robin boundary coefficients and metadata preparation."""
-from typing import Generic, NamedTuple, TypeVar
+"""Robin bound operations, coefficients, and metadata preparation."""
+from dataclasses import dataclass
+from typing import Any, Generic, NamedTuple, TypeVar
 
 from jax.typing import ArrayLike
 import jax.numpy as jnp
@@ -9,16 +10,42 @@ import warp as wp
 from sengi.bvh.index import IndexData
 from sengi.boundary.metadata import _reduce_nodes
 from sengi.warp.contracts import warp_struct
+from sengi.warp.native import NativeHeaders
 
 H = TypeVar("H")
 CH = TypeVar("CH")
 FH = TypeVar("FH")
+D = TypeVar("D")
+ItemT = TypeVar("ItemT")
+Q = TypeVar("Q")
+CD = TypeVar("CD")
+FD = TypeVar("FD")
 
 
 @warp_struct
 class CoefficientMeta:
     primitive_bounds: wp.array(dtype=wp.vec2)
     node_bounds: wp.array(dtype=wp.vec2)
+
+
+@dataclass(frozen=True)
+class RobinOps(Generic[Q, D, ItemT, CD, FD]):
+    """Node bounds include features; node_visit returns (score, limit, skip_features, accepted). Scores default to radii."""
+    query_type: Any
+    query_shape: tuple
+    valid: Any
+    node_bound: Any
+    primitive_bound: Any
+    feature_bound: Any
+    node_bound_with_data: Any = None
+    feature_bound_with_data: Any = None
+    core_type: Any = None
+    feature_type: Any = None
+    to_score: Any = None
+    to_distance: Any = None
+    leaf_bound_with_data: Any = None
+    node_visit: Any = None
+    native: NativeHeaders | None = None
 
 
 class CoefficientData(NamedTuple):

@@ -10,6 +10,7 @@ from sengi.warp.native import NativeHeaders
 from sengi.boundary.data import _adapter_policy, _check_functions
 from sengi.boundary.sampling import SamplingMeta
 from sengi.bvh.device_tree import DeviceTree
+from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 from sengi.queries.nearest import prepare_nearest
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query
 
@@ -66,7 +67,8 @@ class BoundarySampleQuery(ArrayQuery, Generic[H, D, ItemT, P, Q]):
         if randoms.shape[-1:] != (3,):
             raise ValueError("randoms must have trailing shape (3,)")
         randoms = jnp.broadcast_to(randoms, shape+(3,)).reshape(-1, 3)
-        return self.launch(tree, geometry, shape, queries, caps, randoms, metadata=(metadata,))
+        return self.launch(tree, geometry, shape, queries, caps, randoms,
+                           metadata=(metadata,))
 
 
 def bind(spec, measure=None, region=None, *, adapter=None, block_dim=256):
@@ -159,7 +161,7 @@ def _make_boundary_sample(primitive, measure, region, block_dim):
     body = ["p, n, pdf, index, status = wp.static(sample)(load_array(points, i), load_array(radii, i), load_array(randoms, i), tree, geometry, meta)",
             "store_array(out_point, i, p)", "store_array(out_normal, i, n)", "store_array(out_pdf, i, pdf)", "store_array(out_id, i, index)", "store_array(out_status, i, status)"]
     return bind_query(BoundarySampleQuery, "boundary_sample_kernel", primitive, inputs, outputs, body,
-        {"sample": sample}, block_dim, device=sample, groups=(("meta", SamplingMeta),), region=region,
-        native_providers=(measure, region),
+        {"sample": sample}, block_dim, abi=TRAVERSAL_ABI,
+        device=sample, groups=(("meta", SamplingMeta),), region=region, native_providers=(measure, region),
         components=(("selection", "subtree_weight"), ("region", type(region).__name__),
                     ("measure", type(measure).__name__)))

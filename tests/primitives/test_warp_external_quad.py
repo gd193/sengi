@@ -1,6 +1,4 @@
 """An indexed convex quad supplies its own primitive and boundary operations."""
-from sengi import bvh
-from sengi.queries import boundary_sample, classification, region
 from dataclasses import dataclass
 from pathlib import Path
 import shutil
@@ -13,6 +11,9 @@ import pytest
 
 wp = pytest.importorskip("warp")
 
+from sengi import bvh
+from sengi.boundary.prepare import prepare_boundary
+from sengi.queries import boundary_sample, classification, region
 from sengi.boundary.data import BoundaryAdapter
 from sengi.boundary.sampling import MeasureOps, prepare_boundary_sample
 from sengi.bvh.device_tree import DeviceTree
@@ -145,7 +146,7 @@ def test_external_quad_boundary_sampling():
     source = QuadArrays(jnp.array([[0., 0., 0.], [2., 0., 0.], [3., 2., 0.], [1., 2., 0.]]),
                         jnp.array([[0, 1, 2, 3]], jnp.int32))
     index = bvh.build(PlanarQuads(), source)
-    boundary = bvh.prepare_boundary(index, source, adapter=adapter, silhouettes=False)
+    boundary = prepare_boundary(index, source, adapter=adapter, silhouettes=False)
     with pytest.raises(TypeError, match="classification"):
         classification.bind(index.spec, adapter=adapter)
     sample = boundary_sample.bind(index.spec, adapter=adapter)

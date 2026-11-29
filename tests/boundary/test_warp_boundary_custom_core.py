@@ -1,5 +1,4 @@
 """Boundary construction preserves adapter-owned metadata and leaf packing."""
-from sengi import bvh
 from dataclasses import dataclass, replace
 from typing import Any, NamedTuple
 
@@ -10,8 +9,10 @@ import pytest
 
 wp = pytest.importorskip("warp")
 
+from sengi import bvh
+from sengi.boundary.prepare import prepare_boundary
 from sengi.boundary.data import BoundaryAdapter, resolve_boundary_adapter
-from sengi.queries.domain import ClassificationOps  # noqa: E402
+from sengi.boundary.classification import ClassificationOps  # noqa: E402
 from sengi.boundary.sampling import MeasureOps, prepare_boundary_sample
 from sengi.queries.boundary_sample import bind as bind_boundary_sample  # noqa: E402
 from sengi.queries.classification import bind as bind_classification  # noqa: E402
@@ -82,7 +83,7 @@ def test_custom_build_packs_extra_arrays_and_classifies():
         build_silhouette=build_features, classification=_classification, measure=lambda _: measure)
     index = bvh.build(primitive, data, config=Config(leaf_size_threshold=1))
     tree = index.data.tree
-    boundary = bvh.prepare_boundary(index, data, adapter=adapter)
+    boundary = prepare_boundary(index, data, adapter=adapter)
     ids = np.asarray(tree.prim_ids)
     assert not np.array_equal(ids, np.arange(3))
     assert len(calls) == 1
@@ -102,7 +103,7 @@ def test_custom_build_packs_extra_arrays_and_classifies():
     np.testing.assert_array_equal(sample_status, [1])
     # A separate build must also use the callback when features are disabled.
     index = bvh.build(primitive, data)
-    without_features = bvh.prepare_boundary(index, data, adapter=adapter, silhouettes=False)
+    without_features = prepare_boundary(index, data, adapter=adapter, silhouettes=False)
     assert isinstance(without_features.core, CustomCore)
     assert without_features.silhouette is None
 
@@ -119,6 +120,6 @@ def test_builtin_distinct_connectivity_is_not_reused():
     adapter = replace(builtin, prepare=prepare)
     index = bvh.build(primitive, data, config=Config(leaf_size_threshold=1))
     tree = index.data.tree
-    boundary = bvh.prepare_boundary(index, data, adapter=adapter, silhouettes=False)
+    boundary = prepare_boundary(index, data, adapter=adapter, silhouettes=False)
     assert boundary.core.indices is not index.data.geometry.indices
     np.testing.assert_array_equal(boundary.core.indices, np.asarray(data.indices)[tree.prim_ids])

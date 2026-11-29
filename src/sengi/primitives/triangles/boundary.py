@@ -7,12 +7,11 @@ import warp as wp
 
 from sengi.boundary.data import BoundaryAdapter, BoundaryCore, SilhouetteMeta, cone_visibility
 from sengi.boundary.indexed import closed, feature_primitive, indexed_core, indexed_facets, indexed_silhouette, pack_core, robin_bounds
-from sengi.boundary.robin import CoefficientMeta
+from sengi.boundary.robin import CoefficientMeta, RobinOps
 from sengi.boundary.sampling import MeasureOps
 from sengi.bvh.device_tree import DeviceTree
 from sengi.metrics.nearest import Silhouette
-from sengi.queries.domain import ClassificationOps
-from sengi.queries.robin_radius import RobinOps
+from sengi.boundary.classification import ClassificationOps
 from sengi.warp.native import package_headers
 
 

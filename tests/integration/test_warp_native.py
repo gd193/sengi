@@ -13,6 +13,7 @@ import pytest
 wp = pytest.importorskip("warp")
 
 from sengi import bvh
+from sengi.boundary.prepare import prepare_boundary
 from sengi.boundary.robin import prepare_robin
 from sengi.bvh.traversal.policy import make_traversal_state
 from sengi.bvh.device_tree import DeviceTree
@@ -23,13 +24,14 @@ from sengi.primitives.points import Points
 from sengi.primitives.segments import Segments
 from sengi.primitives.triangles import Triangles
 from sengi.queries.classification import bind as bind_classification
-from sengi.queries.domain import ClassificationOps
+from sengi.boundary.classification import ClassificationOps
 from sengi.queries.knn import bind as bind_knn
 from sengi.queries.nearest import bind as bind_nearest
 from sengi.queries.radius import RadiusAccumulator
 from sengi.queries.radius import bind as bind_radius
 from sengi.queries.results import ResultPolicy
-from sengi.queries.robin_radius import RobinOps, bind as bind_robin_radius
+from sengi.boundary.robin import RobinOps
+from sengi.queries.robin_radius import bind as bind_robin_radius
 from sengi.queries.silhouette import bind as bind_silhouette
 from sengi.queries import star_radius
 from sengi.warp.device import configure_query_kernel
@@ -100,7 +102,7 @@ def _open_boundary(dimension):
         primitive = Triangles()
         source = primitive.indexed([[0., 0., 0.], [2., 0., 0.], [0., 2., 0.]], [[0, 1, 2]])
     index = bvh.build(primitive, source)
-    return index, bvh.prepare_boundary(index, source)
+    return index, prepare_boundary(index, source)
 
 
 @pytest.mark.parametrize("dimension", [2, 3])

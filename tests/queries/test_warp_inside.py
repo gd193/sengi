@@ -9,13 +9,14 @@ import pytest
 import trimesh
 
 from sengi import bvh, queries
+from sengi.boundary.prepare import prepare_boundary
 from tests.support._warp_helpers import BUILDERS, TRIANGLES, _mesh, _build_mesh
 
 
 def _build(mesh, builder="sah", leaf=4):
     index = _build_mesh(mesh, builder, leaf)
     source = _mesh(mesh.vertices, mesh.faces)[0]
-    return index, bvh.prepare_boundary(index, source, silhouettes=False)
+    return index, prepare_boundary(index, source, silhouettes=False)
 
 
 def _winding(vertices, faces, points):
@@ -155,7 +156,7 @@ def test_warp_inside_invalid_points_empty_mesh_and_batch():
     np.testing.assert_array_equal(status, -1)
     source = _mesh(np.zeros((0, 3)), np.zeros((0, 3), np.int32))[0]
     empty = bvh.build(TRIANGLES, source)
-    empty_boundary = bvh.prepare_boundary(empty, source, silhouettes=False)
+    empty_boundary = prepare_boundary(empty, source, silhouettes=False)
     sign, status = queries.classification.bind(empty.spec)(
         empty_boundary, jnp.zeros((3, 3))
     )
@@ -204,7 +205,7 @@ def test_warp_inside_vertex_rays_and_rotated_contacts():
     faces = np.array([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]])
     source = _mesh(vertices, faces)[0]
     a = bvh.build(TRIANGLES, source)
-    boundary = bvh.prepare_boundary(a, source, silhouettes=False)
+    boundary = prepare_boundary(a, source, silhouettes=False)
     points = np.array(
         [[0.5, 0.5, 0.5], [1, 1, 1], [0.25, 0.25, 1], [1, 1, 0.5]], np.float32
     )

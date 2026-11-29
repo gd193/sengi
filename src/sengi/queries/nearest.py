@@ -10,6 +10,7 @@ from sengi.warp.arrays import load_array
 from sengi.bvh.traversal.scheduling import make_walk
 from sengi.warp.contracts import make_struct
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
+from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 from sengi.metrics.specialization import (
     bind_nearest, nearest_functions, resolve_metric,
 )
@@ -206,7 +207,8 @@ def _make_nearest(primitive, metric, *, predicate=None,
             return result, 1
 
         return bind_device_query(SelectedNearestQuery, primitive, block_dim,
-                                 device=selected, ops=ops, result_policy=result_policy,
+                                 device=selected, abi=TRAVERSAL_ABI,
+                                 ops=ops, result_policy=result_policy,
                                  components=(*components, ("output", "custom_struct")),
                                  native_providers=(ops, metric, predicate, result_policy, fused))
 
@@ -243,5 +245,6 @@ def _make_nearest(primitive, metric, *, predicate=None,
     body = ["p, d, index, status = wp.static(nearest)(load_array(queries, i), load_array(caps, i), tree, geometry)",
             "store_array(out_point, i, p)", "store_array(out_distance, i, d)", "store_array(out_id, i, index)", "store_array(out_status, i, status)"]
     return bind_query(NearestQuery, "nearest_kernel", primitive, inputs, outputs, body, {"nearest": nearest},
-                       block_dim, device=nearest, ops=ops, components=(*components, ("output", "coordinates")),
+                       block_dim, abi=TRAVERSAL_ABI,
+                       device=nearest, ops=ops, components=(*components, ("output", "coordinates")),
                        native_providers=(ops, metric, predicate, fused))

@@ -7,7 +7,9 @@ import numpy as np
 import pytest
 
 from sengi import bvh
-from sengi.queries.domain import ClassificationOps, RayOps
+from sengi.boundary.prepare import prepare_boundary
+from sengi.boundary.classification import ClassificationOps
+from sengi.queries.domain import RayOps
 from sengi.queries.boundary_sample import RegionOps
 from sengi.boundary.data import BoundaryData
 from sengi.boundary.sampling import MeasureOps, SamplingData
@@ -94,7 +96,7 @@ def test_external_robin_policy_compiles_and_fuses():
     import warp as wp
     from sengi.boundary.data import BoundaryCore, SilhouetteMeta
     from sengi.boundary.robin import RobinData
-    from sengi.queries.robin_radius import RobinOps
+    from sengi.boundary.robin import RobinOps
     from sengi.queries.robin_radius import bind as bind_robin_radius
     from sengi.boundary.robin import prepare_robin_coefficients
     from tests.typing.warp_api.query_extension import (
@@ -140,7 +142,7 @@ def test_external_silhouette_and_star_adapter_compile():
     primitive = ExternalPoints()
     source = ExternalArrays(jnp.array([[0., 0., 0.]]))
     index = bvh.build(primitive, source)
-    boundary = bvh.prepare_boundary(index, source, adapter=external_adapter)
+    boundary = prepare_boundary(index, source, adapter=external_adapter)
     custom = bind_silhouette(index.spec, NearestCallbacks(external_evaluate, external_bound),
                              adapter=external_adapter)
     point, score, primitive_id, status = _fused(custom, boundary, jnp.array([[0., 2., 0.]]))

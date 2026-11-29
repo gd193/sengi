@@ -11,6 +11,7 @@ wp = pytest.importorskip("warp")
 from dataclasses import replace
 
 from sengi import bvh
+from sengi.boundary.prepare import prepare_boundary
 from sengi.bvh.device_tree import DeviceTree
 from sengi.primitives.points.types import PointsData3
 from sengi.primitives.points import Points
@@ -207,7 +208,7 @@ def test_closed_surface_inside_outside_intersects():
     mesh = trimesh.creation.box(extents=(2, 2, 2))
     source = primitive.indexed(mesh.vertices, mesh.faces)
     index = bvh.build(primitive, source)
-    boundary = bvh.prepare_boundary(index, source, silhouettes=False)
+    boundary = prepare_boundary(index, source, silhouettes=False)
     q = bind_region_classify(index.spec,
                              metadata_host_type=type(boundary.core))
     lo = np.array([[0, 0, 0], [2, 2, 2], [.9, 0, 0], [1, 0, 0]], np.float32)

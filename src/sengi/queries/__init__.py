@@ -37,4 +37,4 @@ __all__ = [
 def __getattr__(name):
     if name not in __all__:
         raise AttributeError(f"{__name__!r} has no attribute {name!r}")
-    return import_module(f".{name}", __name__)
+    return import_module(f"{__name__}.{name}")

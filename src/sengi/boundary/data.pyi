@@ -6,9 +6,9 @@ from sengi.warp.contracts import DeviceArray, PrimitiveSpec, WarpFunction
 from sengi.bvh.index import IndexData
 from sengi.bvh.device_tree import DeviceTree, TreeData
 from sengi.boundary.sampling import MeasureOps
-from sengi.queries.robin_radius import RobinOps
+from sengi.boundary.robin import RobinOps
 from sengi.metrics.nearest import NearestPredicate
-from sengi.queries.domain import ClassificationOps
+from sengi.boundary.classification import ClassificationOps
 H = TypeVar("H")
 D = TypeVar("D")
 ItemT = TypeVar("ItemT")

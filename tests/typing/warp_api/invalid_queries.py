@@ -3,7 +3,8 @@ from sengi.bvh.device_tree import TreeData
 from sengi import bvh
 import jax
 import warp as wp
-from sengi.queries.domain import ClassificationOps, Ray, RayOps
+from sengi.boundary.classification import ClassificationOps
+from sengi.queries.domain import Ray, RayOps
 from sengi.boundary.sampling import MeasureOps
 from sengi.queries.boundary_sample import RegionOps
 from sengi.warp.contracts import warp_func
@@ -15,7 +16,6 @@ from tests.typing.warp_api.query_extension import (
     region_overlaps, region_valid,
 )
 from sengi.boundary.data import BoundaryCore, SilhouetteMeta
-from sengi.queries.robin_radius import RobinOps
 from sengi.queries.boundary_sample import bind as bind_boundary_sample
 from sengi.queries.classification import bind as bind_classification
 from sengi.queries.robin_radius import bind as bind_robin_radius
@@ -25,7 +25,7 @@ from sengi.primitives.points.types import PointsData3
 from tests.typing.warp_api.query_extension import builtin_intersect
 from sengi.primitives.spec import Primitive
 from sengi.bvh.device_tree import DeviceTree
-from sengi.boundary.robin import CoefficientMeta
+from sengi.boundary.robin import CoefficientMeta, RobinOps
 from tests.typing.warp_api.real_extension import ExternalArrays, external_load, external_bounds
 
 class OtherData: ...

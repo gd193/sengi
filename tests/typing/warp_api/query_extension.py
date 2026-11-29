@@ -14,7 +14,7 @@ from dataclasses import dataclass
 import numpy as np
 from sengi.boundary.data import BoundaryAdapter, BoundaryCore, BoundaryCoreData, SilhouetteMeta
 from sengi.warp.contracts import PrimitiveSpec, WarpFunction, WarpType
-from sengi.queries.robin_radius import RobinOps
+from sengi.boundary.robin import RobinOps
 from sengi.bvh.device_tree import TreeData
 from tests.typing.warp_api.real_extension import (
     ExternalArrays, VectorArray, external_bounds,

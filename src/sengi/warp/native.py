@@ -4,8 +4,6 @@ from pathlib import Path
 
 import warp as wp
 
-from sengi.bvh.device_tree import STACK_CAPACITY
-
 
 @dataclass(frozen=True)
 class NativeHeaders:
@@ -49,7 +47,8 @@ class NativeHeaders:
             entries.append(header)
         return tuple(entries)
 
-    def _build_options(self) -> wp.ModuleBuildOptions:
+    def to_build_options(self) -> wp.ModuleBuildOptions:
+        """Convert these headers to Warp include and dependency options."""
         return native_options(self.include_dirs,
                               "".join(f'#include "{header.as_posix()}"\n' for header in self._entries),
                               (*self._entries, *self.dependencies))
@@ -69,13 +68,6 @@ _PACKAGE = Path(__file__).resolve().parents[1]
 def package_headers(owner, *headers, dependencies=(), include_owners=()):
     directories = tuple(_PACKAGE / name / "native" for name in (owner, *include_owners))
     return NativeHeaders(directories, headers, tuple(_PACKAGE / path for path in dependencies))
-
-
-TRAVERSAL_HEADERS = package_headers("bvh/traversal", "traversal.h")
-_STACK_OPTIONS = native_options(preamble="\n".join(
-    f"namespace bvh {{ using Stack_{bits}_{n} = Stack<uint{bits}_t,{n}>; }}"
-    for bits in (32, 64) for n in range(1, STACK_CAPACITY + 1)
-))
 
 
 def _missing_lines(existing, addition):
@@ -104,10 +96,12 @@ def resolve_native_headers(provider: object) -> NativeHeaders | None:
     return declaration
 
 
-def query_build_options(*providers, requirements=()):
-    build = TRAVERSAL_HEADERS._build_options().merged(_STACK_OPTIONS)
+def query_build_options(*providers: object, base: wp.ModuleBuildOptions,
+                        requirements: tuple[wp.ModuleBuildOptions, ...] = ()) -> wp.ModuleBuildOptions:
+    """Combine the caller's native base, provider headers and additional requirements."""
+    build = base
     for provider in providers:
         declaration = resolve_native_headers(provider)
         if declaration is not None:
-            build = merge_native_options(build, declaration._build_options())
+            build = merge_native_options(build, declaration.to_build_options())
     return merge_native_options(build, *requirements)

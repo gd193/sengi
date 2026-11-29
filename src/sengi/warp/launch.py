@@ -15,10 +15,22 @@ import warp as wp
 from sengi.jax.ffi import batched_kernel
 from sengi.warp.native import query_build_options
 from sengi.warp.arrays import load_array, store_array
-from sengi.bvh.device_tree import DeviceTree
 
 
 _names = count()
+
+
+@dataclass(frozen=True)
+class TraversalABI:
+    """Warp tree schema and native options supplied by the traversal engine."""
+
+    tree_type: Any
+    _build_options: wp.ModuleBuildOptions = field(repr=False)
+
+    @property
+    def build_options(self) -> wp.ModuleBuildOptions:
+        """Return a copy of the ABI's native build options."""
+        return self._build_options.merged()
 
 
 @dataclass(frozen=True)
@@ -48,10 +60,12 @@ class ArrayQuery(BoundQuery):
     kernel: wp.Kernel
     num_query_args: int
     num_outputs: int
+    tree_type: Any = field(kw_only=True, repr=False)
     _check_batch: Callable[[int], None] | None = field(default=None, kw_only=True)
     group_types: tuple = field(default=(), kw_only=True)
 
     def launch(self, tree, geometry, shape, *args, output_shapes=None, metadata=()):
+        """Flatten query and tree payloads for the bound JAX kernel."""
         tree.validate_geometry(geometry, self.primitive)
         if len(metadata) != len(self.group_types):
             raise ValueError("query metadata does not match its static schema")
@@ -59,7 +73,8 @@ class ArrayQuery(BoundQuery):
                               output_shapes, self._check_batch)
         extra = tuple(a for value, schema in zip(metadata, self.group_types, strict=True)
                       for a in struct_arrays(value, schema))
-        values = call(*args, *struct_arrays(tree, DeviceTree), *struct_arrays(geometry, self.primitive.data_type), *extra)
+        values = call(*args, *struct_arrays(tree, self.tree_type),
+                      *struct_arrays(geometry, self.primitive.data_type), *extra)
         return tuple(v.reshape(shape+v.shape[1:]) for v in values)
 
 
@@ -92,23 +107,27 @@ def struct_arrays(value, struct_type):
 
 
 def bind_query(query_type, name, primitive, inputs, outputs, body, bindings, block_dim, *,
-               device, groups=(), native_providers=(), native_requirements=(), kernel_options=None, **options):
-    schemas = (("tree", DeviceTree), ("geometry", primitive.data_type), *groups)
+               device, abi: TraversalABI, groups=(), native_providers=(), native_requirements=(),
+               kernel_options=None, **options):
+    """Bind an array kernel using the supplied traversal ABI."""
+    schemas = (("tree", abi.tree_type), ("geometry", primitive.data_type), *groups)
     arguments = [*inputs, *(arg for prefix, schema in schemas for arg in struct_arguments(prefix, schema)), *outputs]
     body = [*(line for prefix, schema in schemas for line in struct_body(prefix, schema, prefix+"_type")), *body]
     bindings = {**{prefix+"_type": schema for prefix, schema in schemas}, **bindings}
-    build = query_build_options(primitive, *native_providers, requirements=native_requirements)
+    build = query_build_options(primitive, *native_providers, base=abi.build_options,
+                                requirements=native_requirements)
     kernel = array_kernel(name, arguments, ["i = wp.tid()", *body], bindings,
                           build=build, kernel_options=kernel_options)
     return query_type(primitive, block_dim, kernel, len(inputs), len(outputs),
-                      device=device, build_options=build,
+                      device=device, build_options=build, tree_type=abi.tree_type,
                       group_types=tuple(schema for _, schema in groups), **options)
 
 
-def bind_device_query(query_type, primitive, block_dim, *, device,
+def bind_device_query(query_type, primitive, block_dim, *, device, abi: TraversalABI,
                       native_providers=(), native_requirements=(), **options):
     """Bind a device call and register its build requirements on the query."""
-    build = query_build_options(primitive, *native_providers, requirements=native_requirements)
+    build = query_build_options(primitive, *native_providers, base=abi.build_options,
+                                requirements=native_requirements)
     return query_type(primitive, block_dim, device=device, build_options=build, **options)
 
 

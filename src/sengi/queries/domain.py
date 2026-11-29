@@ -1,4 +1,4 @@
-"""Static crossing and classification operations."""
+"""Static ray crossing operations."""
 from dataclasses import dataclass
 from typing import Generic, TypeVar, cast
 
@@ -53,8 +53,6 @@ def prepare_ray(origin: wp.vec3, direction: wp.vec3, dimension: int) -> Ray:
 
 DeviceDataT = TypeVar("DeviceDataT")
 StateT = TypeVar("StateT")
-PointT = TypeVar("PointT")
-MetaT = TypeVar("MetaT")
 
 
 @dataclass(frozen=True)
@@ -63,15 +61,5 @@ class RayOps(Generic[DeviceDataT, StateT]):
     intersect: WarpFunction[[Ray, float, float, DeviceDataT, int, bool, bool], wp.vec2] | None = None
     state_type: WarpType[StateT] = cast(WarpType[StateT], wp.int32)
     next_hit: WarpFunction[[Ray, float, float, DeviceDataT, int, StateT, bool, bool], tuple[StateT, float, int]] | None = None
-
-    native: NativeHeaders | None = None
-
-
-@dataclass(frozen=True)
-class ClassificationOps(Generic[PointT, DeviceDataT, MetaT]):
-    """event(point, data, slot, id, meta): 0 miss, 1 parity, 2 contact, -1 failure."""
-    metadata_type: WarpType[MetaT]
-    valid: WarpFunction[[MetaT], bool]
-    event: WarpFunction[[PointT, DeviceDataT, int, int, MetaT], int]
 
     native: NativeHeaders | None = None

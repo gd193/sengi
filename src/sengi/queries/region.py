@@ -12,6 +12,7 @@ from sengi.warp.launch import ArrayQuery, bind_query, cache_query
 from sengi.geometry.boxes import boxes_overlap
 from sengi.bvh.traversal.policy import make_traversal
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
+from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 
 HostDataT = TypeVar("HostDataT")
 DeviceDataT = TypeVar("DeviceDataT")
@@ -116,5 +117,5 @@ def _make_region(primitive, policy, mode, count_limit, stack_capacity, block_dim
     body = ["result, status = wp.static(region)(load_array(lower, i), load_array(upper, i), tree, geometry)",
             "store_array(out_result, i, result)", "store_array(out_status, i, status)"]
     return bind_query(RegionQuery, "region_kernel", primitive, inputs, outputs, body,
-                      {"region": region}, block_dim, device=region, mode=mode,
+                      {"region": region}, block_dim, abi=TRAVERSAL_ABI, device=region, mode=mode,
                       native_providers=(policy,), components=(("intersection", "exact_policy"), ("result", mode)))

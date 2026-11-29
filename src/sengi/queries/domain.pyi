@@ -1,4 +1,4 @@
-"""Typed contracts for native ray and classification operations."""
+"""Typed contracts for native ray crossing operations."""
 from dataclasses import dataclass
 from typing import Generic, TypeVar, overload
 import warp as wp
@@ -6,9 +6,7 @@ from sengi.warp.native import NativeHeaders
 from sengi.warp.contracts import WarpFunction, WarpType
 
 D = TypeVar("D")
-P = TypeVar("P")
 S = TypeVar("S")
-M = TypeVar("M")
 
 class Ray:
     origin: wp.vec3
@@ -35,10 +33,3 @@ class RayOps(Generic[D, S]):
     def __init__(self, intersect: WarpFunction[[Ray, float, float, D, int, bool, bool], wp.vec2] | None, state_type: WarpType[S], next_hit: WarpFunction[[Ray, float, float, D, int, S, bool, bool], tuple[S, float, int]] | None = ..., *, native: NativeHeaders | None = ...) -> None: ...
     @overload
     def __init__(self, intersect: WarpFunction[[Ray, float, float, D, int, bool, bool], wp.vec2] | None = ..., *, next_hit: None = ..., native: NativeHeaders | None = ...) -> None: ...  # pyright: ignore[reportInvalidTypeVarUse]
-
-@dataclass(frozen=True)
-class ClassificationOps(Generic[P, D, M]):
-    metadata_type: WarpType[M]
-    valid: WarpFunction[[M], bool]
-    event: WarpFunction[[P, D, int, int, M], int]
-    native: NativeHeaders | None = None
