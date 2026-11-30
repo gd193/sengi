@@ -1,16 +1,19 @@
 """Shared operations for indexed boundaries with vertex or edge silhouettes."""
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Protocol
+from typing import Callable, Generic, Protocol, TypeVar
 
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 import numpy as np
 import warp as wp
 
-from sengi.boundary.data import BoundaryCore, BoundaryCoreData, SilhouetteData, SilhouetteMeta
+from sengi.boundary.data import BoundaryCore, BoundaryCoreData, CONE_VISIBILITY_HEADERS, FeatureSchema, SilhouetteData, SilhouetteMeta, cone_visibility
+from sengi.metrics.robin import ConeGeometry
+from sengi.metrics.nearest import AdjacentNormalOps, EndpointOps, EuclideanOps, projected_euclidean
+from sengi.warp.contracts import SpaceSpec, WarpFunction, WarpType, as_warp_function, warp_struct
 from sengi.warp.arrays import load_array
-from sengi.warp.native import NativeHeaders, package_headers
+from sengi.warp.native import package_headers, resolve_native_headers
 from sengi.bvh.device_tree import TreeData
 
 
@@ -115,41 +118,42 @@ def indexed_silhouette(core, tree, feature_keys):
     return SilhouetteData(*(jnp.asarray(v) for v in arrays))
 
 
-_SILHOUETTE_HEADERS = package_headers(
-    "boundary", "silhouette.h",
-    dependencies=("geometry/native/segment_distance.h",),
-)
+_SEGMENT_DISTANCE_HEADERS = package_headers("geometry", "segment_distance.h")
+
+
+P = TypeVar("P")
+H = TypeVar("H")
+
+
+@warp_struct
+class SilhouetteFeature:
+    index: wp.int32
+    data: SilhouetteMeta
 
 
 @dataclass(frozen=True)
-class _FeaturePrimitive:
-    space: object
-    data_type: object
-    load: object
-    bounds_of_item: object
-    item_type: object
-    euclidean: object
-    segment_endpoints: object
-    normal_sides: object
-    native: NativeHeaders = _SILHOUETTE_HEADERS
+class _FeatureBinding(Generic[P]):
+    item_type: WarpType[SilhouetteFeature]
+    load: WarpFunction[[SilhouetteMeta, int], SilhouetteFeature]
+    bounds_of_item: WarpFunction[[SilhouetteFeature], tuple[wp.vec3, wp.vec3]]
+    euclidean: EuclideanOps[SilhouetteMeta, SilhouetteFeature, P, P]
+    endpoints: EndpointOps[SilhouetteFeature, P]
+    adjacent_normals: AdjacentNormalOps[SilhouetteFeature]
 
 
 @lru_cache(maxsize=None)
-def feature_primitive(space, edge_feature):
-    from sengi.metrics.nearest import projected_euclidean
-    from sengi.warp.contracts import make_struct
+def _bind_feature(space: SpaceSpec[P], edge_feature: bool) -> _FeatureBinding[P]:
     Vec, project_point = space.point_type, space.project_point
-    Feature = make_struct("SilhouetteFeature", {"index": wp.int32, "data": SilhouetteMeta})
 
     @wp.func
     def load(data: SilhouetteMeta, slot: int):
-        value = Feature()
+        value = SilhouetteFeature()
         value.index = load_array(data.feature_refs, slot)
         value.data = data
         return value
 
     @wp.func
-    def endpoints(item: Feature):
+    def endpoints(item: SilhouetteFeature):
         a = wp.static(project_point)(load_array(item.data.feature_a, item.index))
         if wp.static(edge_feature):
             return a, wp.static(project_point)(load_array(item.data.feature_b, item.index))
@@ -157,7 +161,7 @@ def feature_primitive(space, edge_feature):
             return a, a
 
     @wp.func
-    def bounds(item: Feature):
+    def bounds(item: SilhouetteFeature):
         a = load_array(item.data.feature_a, item.index)
         b = a
         if wp.static(edge_feature):
@@ -169,60 +173,146 @@ def feature_primitive(space, edge_feature):
         def project(query: Vec, a: Vec, b: Vec) -> Vec: ...
 
         @wp.func
-        def closest(query: Vec, item: Feature):
+        def closest(query: Vec, item: SilhouetteFeature):
             a, b = endpoints(item)
             return project(query, a, b)
     else:
         @wp.func
-        def closest(query: Vec, item: Feature):
+        def closest(query: Vec, item: SilhouetteFeature):
             point, _ = endpoints(item)
             return point
 
     @wp.func
-    def sides(item: Feature):
+    def sides(item: SilhouetteFeature):
         return (load_array(item.data.feature_a, item.index), load_array(item.data.feature_n0, item.index),
                 load_array(item.data.feature_n1, item.index))
 
-    return _FeaturePrimitive(space, SilhouetteMeta, load, bounds, Feature, projected_euclidean(space, SilhouetteMeta, load, closest), endpoints, sides)
+    return _FeatureBinding(SilhouetteFeature, as_warp_function(load), as_warp_function(bounds),
+                           projected_euclidean(space, SilhouetteMeta, load, closest,
+                                               native=_SEGMENT_DISTANCE_HEADERS if edge_feature else None),
+                           EndpointOps(as_warp_function(endpoints), resolve_native_headers(space)),
+                           AdjacentNormalOps(as_warp_function(sides)))
 
 
-def pack_core(core: BoundaryCoreData, data: IndexedBoundaryArrays, tree: TreeData,
-              geometry: IndexedBoundaryArrays) -> BoundaryCoreData:
-    """Pack prepared core arrays in leaf order, reusing indexed arrays when shared."""
-    ids = tree.prim_ids
-    indices = geometry.indices if core.indices is data.indices else jnp.asarray(core.indices)[ids]
-    vertices = geometry.vertices if core.vertices is data.vertices else jnp.asarray(core.vertices)
-    return BoundaryCoreData(vertices, indices, jnp.asarray(core.closed),
-                            jnp.asarray(core.primitive_normal)[ids],
-                            jnp.asarray(core.primitive_measure)[ids])
+@dataclass(frozen=True)
+class _FeaturePrimitive(Generic[P]):
+    space: SpaceSpec[P]
+    native = None
+    data_type = SilhouetteMeta
+
+    @property
+    def _binding(self) -> _FeatureBinding[P]:
+        raise NotImplementedError
+
+    @property
+    def item_type(self) -> WarpType[SilhouetteFeature]:
+        return self._binding.item_type
+
+    @property
+    def load(self) -> WarpFunction[[SilhouetteMeta, int], SilhouetteFeature]:
+        return self._binding.load
+
+    @property
+    def bounds_of_item(self) -> WarpFunction[[SilhouetteFeature], tuple[wp.vec3, wp.vec3]]:
+        return self._binding.bounds_of_item
+
+    @property
+    def euclidean(self) -> EuclideanOps[SilhouetteMeta, SilhouetteFeature, P, P]:
+        return self._binding.euclidean
+
+    @property
+    def endpoints(self) -> EndpointOps[SilhouetteFeature, P]:
+        return self._binding.endpoints
+
+    @property
+    def adjacent_normals(self) -> AdjacentNormalOps[SilhouetteFeature]:
+        return self._binding.adjacent_normals
 
 
+@dataclass(frozen=True)
+class VertexFeatures(_FeaturePrimitive[wp.vec2]):
+    @property
+    def _binding(self) -> _FeatureBinding[wp.vec2]:
+        return _bind_feature(self.space, False)
 
-@lru_cache(maxsize=None)
-def robin_bounds(primitive):
-    from sengi.metrics.nearest import Euclidean
-    Vec, embed_point = primitive.space.point_type, primitive.space.embed_point
-    nearest = Euclidean().bind(primitive)
 
-    @wp.func
-    def valid(query: Vec):
-        return wp.isfinite(query)
+@dataclass(frozen=True)
+class EdgeFeatures(_FeaturePrimitive[wp.vec3]):
+    @property
+    def _binding(self) -> _FeatureBinding[wp.vec3]:
+        return _bind_feature(self.space, True)
 
-    @wp.func
-    def node_bound(query: Vec, lower: wp.vec3, upper: wp.vec3, coefficients: wp.vec2):
-        return wp.static(nearest.node_bound)(query, lower, upper)
 
-    @wp.func_native("return bvh::closest_segment(query, a, b);")
-    def project(query: wp.vec3, a: wp.vec3, b: wp.vec3) -> wp.vec3: ...
+@wp.func
+def feature_offset(meta: SilhouetteMeta, node: int) -> int:
+    return load_array(meta.node_feature_offset, node)
 
-    @wp.func
-    def feature_bound(query: Vec, a: wp.vec3, b: wp.vec3, n0: wp.vec3, n1: wp.vec3):
-        point = wp.static(embed_point)(query)
-        view = point-a
-        side0, side1 = wp.dot(view, n0), wp.dot(view, n1)
-        if (side0 < 0.0 and side1 < 0.0) or (side0 > 0.0 and side1 > 0.0):
-            return wp.inf
-        delta = point - project(point, a, b)
-        return wp.dot(delta, delta)
 
-    return nearest, valid, node_bound, feature_bound
+@wp.func
+def feature_count(meta: SilhouetteMeta, node: int) -> int:
+    return load_array(meta.node_feature_count, node)
+
+
+@wp.func
+def feature_reference(meta: SilhouetteMeta, slot: int) -> int:
+    return load_array(meta.feature_refs, slot)
+
+
+@wp.func
+def feature_arrays(meta: SilhouetteMeta):
+    return meta.node_feature_offset, meta.node_feature_count, meta.feature_refs
+
+
+INDEXED_FEATURE_SCHEMA = FeatureSchema(
+    lambda meta: meta.node_feature_offset, lambda meta: meta.node_feature_count, lambda meta: meta.feature_refs,
+    as_warp_function(feature_offset), as_warp_function(feature_count), as_warp_function(feature_reference),
+    as_warp_function(feature_arrays),
+)
+
+
+@dataclass(frozen=True)
+class Connectivity(Generic[H]):
+    source_vertices: Callable[[H], ArrayLike]
+    source_indices: Callable[[H], ArrayLike]
+    packed_vertices: Callable[[H], ArrayLike]
+    packed_indices: Callable[[H], ArrayLike]
+
+
+def indexed_core_packer(connectivity: Connectivity[H]) -> Callable[[BoundaryCoreData, H, TreeData, H], BoundaryCoreData]:
+    """Pack source-order metadata, preserving shared indexed arrays by identity."""
+    def pack(core: BoundaryCoreData, source: H, tree: TreeData, geometry: H) -> BoundaryCoreData:
+        ids = tree.prim_ids
+        indices = (connectivity.packed_indices(geometry) if core.indices is connectivity.source_indices(source)
+                   else jnp.asarray(core.indices)[ids])
+        vertices = (connectivity.packed_vertices(geometry) if core.vertices is connectivity.source_vertices(source)
+                    else jnp.asarray(core.vertices))
+        return BoundaryCoreData(vertices, indices, jnp.asarray(core.closed),
+                                jnp.asarray(core.primitive_normal)[ids],
+                                jnp.asarray(core.primitive_measure)[ids])
+
+    return pack
+
+
+@wp.func
+def feature_points(meta: SilhouetteMeta, index: int):
+    return (load_array(meta.feature_a, index), load_array(meta.feature_b, index),
+            load_array(meta.feature_n0, index), load_array(meta.feature_n1, index))
+
+
+@wp.func
+def cone_angles(meta: SilhouetteMeta, node: int) -> wp.vec2:
+    return meta.node_cone_sin_cos[node]
+
+
+@wp.func
+def cone_axis(meta: SilhouetteMeta, node: int) -> wp.vec3:
+    return meta.node_cone_axis[node]
+
+
+@wp.func
+def cone_radius(meta: SilhouetteMeta, node: int) -> float:
+    return meta.node_cone_radius[node]
+
+
+INDEXED_CONE = ConeGeometry(as_warp_function(cone_visibility), as_warp_function(cone_angles),
+                            as_warp_function(cone_axis), as_warp_function(cone_radius), native=CONE_VISIBILITY_HEADERS)

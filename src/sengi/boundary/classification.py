@@ -1,21 +1,49 @@
 """Static boundary classification operations."""
 from dataclasses import dataclass
-from typing import Generic, TypeVar
+from typing import Any, Generic, Protocol, TypeVar, runtime_checkable
 
-from sengi.warp.contracts import WarpFunction, WarpType
-from sengi.warp.native import NativeHeaders
+from sengi.warp.contracts import Capability, DevicePrimitiveSpec, PrimitiveSpec, WarpFunction, WarpType, as_warp_function
+from sengi.warp.native import NativeHeaders, resolve_native_headers
 
 
-PointT = TypeVar("PointT")
-DeviceDataT = TypeVar("DeviceDataT")
-MetaT = TypeVar("MetaT")
+H = TypeVar("H")
+I = TypeVar("I")
+P = TypeVar("P")
+D = TypeVar("D")
+CD = TypeVar("CD")
 
 
 @dataclass(frozen=True)
-class ClassificationOps(Generic[PointT, DeviceDataT, MetaT]):
+class ClassificationOps(Generic[P, D, CD]):
     """event(point, data, slot, id, meta): 0 miss, 1 parity, 2 contact, -1 failure."""
-    metadata_type: WarpType[MetaT]
-    valid: WarpFunction[[MetaT], bool]
-    event: WarpFunction[[PointT, DeviceDataT, int, int, MetaT], int]
+    metadata_type: WarpType[CD]
+    valid: WarpFunction[[CD], bool]
+    event: WarpFunction[[P, D, int, int, CD], int]
 
     native: NativeHeaders | None = None
+
+
+    def __post_init__(self):
+        resolve_native_headers(self)
+        as_warp_function(self.valid)
+        as_warp_function(self.event)
+
+
+@runtime_checkable
+class _HasClassification(Protocol):
+    @property
+    def classification(self) -> ClassificationOps[Any, Any, Any]: ...
+
+
+CLASSIFICATION = Capability(_HasClassification, lambda provider: provider.classification, ClassificationOps)
+
+
+@runtime_checkable
+class ClassificationDevicePrimitive(DevicePrimitiveSpec[D, I, P], Protocol[D, I, P, CD]):
+    @property
+    def classification(self) -> ClassificationOps[P, D, CD]: ...
+
+
+class ClassificationPrimitive(PrimitiveSpec[H, D, I, P], ClassificationDevicePrimitive[D, I, P, CD],
+                       Protocol[H, D, I, P, CD]):
+    """Host-packable provider of classification operations."""

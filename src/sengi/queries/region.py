@@ -1,12 +1,12 @@
 """Exact primitive versus closed-box queries with static intersection policies."""
 
 from dataclasses import dataclass
-from typing import Generic, TypeVar
+from typing import Any, Generic, Protocol, TypeVar, runtime_checkable
 
 import warp as wp
 
-from sengi.warp.native import NativeHeaders
-from sengi.warp.contracts import WarpFunction, make_struct
+from sengi.warp.native import NativeHeaders, resolve_native_headers
+from sengi.warp.contracts import Capability, DevicePrimitiveSpec, PrimitiveSpec, WarpFunction, make_struct, resolve_capability
 from sengi.jax.ffi import flatten_vector_queries
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query
 from sengi.geometry.boxes import boxes_overlap
@@ -26,8 +26,35 @@ class RegionIntersectionPolicy(Generic[DeviceDataT]):
     native: NativeHeaders | None = None
 
     def __post_init__(self):
+        resolve_native_headers(self)
         if not isinstance(self.intersects, wp.Function):
             raise TypeError("intersection callback must be a decorated Warp function")
+
+
+H = TypeVar("H")
+D = TypeVar("D")
+I = TypeVar("I")
+P = TypeVar("P")
+
+
+@runtime_checkable
+class _HasRegion(Protocol):
+    @property
+    def region(self) -> RegionIntersectionPolicy[Any]: ...
+
+
+REGION = Capability(_HasRegion, lambda provider: provider.region, RegionIntersectionPolicy)
+
+
+@runtime_checkable
+class RegionDevicePrimitive(DevicePrimitiveSpec[D, I, P], Protocol[D, I, P]):
+    @property
+    def region(self) -> RegionIntersectionPolicy[D]: ...
+
+
+class RegionPrimitive(PrimitiveSpec[H, D, I, P], RegionDevicePrimitive[D, I, P],
+                       Protocol[H, D, I, P]):
+    """Host-packable provider of region operations."""
 
 
 @dataclass(frozen=True)
@@ -45,14 +72,6 @@ class RegionQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, PointT]):
         return result, status
 
 
-def _resolve_policy(primitive, policy):
-    if policy is None:
-        policy = getattr(primitive, "region_policy", None)
-        if policy is None:
-            raise TypeError("exact region queries require a region intersection policy")
-    return policy
-
-
 def bind(spec, policy: RegionIntersectionPolicy | None = None, *, mode="any", count_limit=None,
                 stack_capacity=STACK_CAPACITY, block_dim=256):
     """Count exact hits or test for any exact hit; a limit returns a saturated count."""
@@ -61,7 +80,7 @@ def bind(spec, policy: RegionIntersectionPolicy | None = None, *, mode="any", co
         raise ValueError("mode must be 'any' or 'count'")
     if count_limit is not None and (mode != "count" or type(count_limit) is not int or not 1 <= count_limit <= 2147483647):
         raise ValueError("count_limit requires count mode and a positive static int32 integer")
-    policy = _resolve_policy(primitive, policy)
+    policy = resolve_capability(primitive, REGION, policy)
     return _make_region(primitive, policy, mode, count_limit, stack_capacity, block_dim)
 
 

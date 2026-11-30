@@ -1,6 +1,6 @@
 """Boundary sampling metadata and measure preparation."""
 from dataclasses import dataclass
-from typing import Any, Generic, TypeVar
+from typing import Any, Callable, Generic, Protocol, TypeVar, runtime_checkable
 
 import jax
 from jax.typing import ArrayLike
@@ -8,13 +8,14 @@ import jax.numpy as jnp
 import numpy as np
 import warp as wp
 
-from sengi.warp.native import NativeHeaders
+from sengi.warp.native import NativeHeaders, resolve_native_headers
 from sengi.bvh.index import IndexData
 from sengi.boundary.metadata import _reduce_nodes
-from sengi.warp.contracts import warp_struct
+from sengi.warp.contracts import Capability, DevicePrimitiveSpec, PrimitiveSpec, WarpFunction, as_warp_function, resolve_capability, warp_struct
 
-ItemT = TypeVar("ItemT")
+I = TypeVar("I")
 P = TypeVar("P")
+D = TypeVar("D")
 H = TypeVar("H")
 CH = TypeVar("CH")
 
@@ -34,31 +35,51 @@ class SamplingData(Generic[H]):
 
 
 @dataclass(frozen=True)
-class MeasureOps(Generic[ItemT, P, CH]):
+class MeasureOps(Generic[I, P, CH]):
     """sample(item, uniforms2) returns point, normal and conditional density."""
-    sample: Any
-    weights: Any = None
+    sample: WarpFunction[[I, wp.vec2], tuple[P, P, float]]
+    weights: Callable[[CH], ArrayLike]
     native: NativeHeaders | None = None
 
+    def __post_init__(self):
+        resolve_native_headers(self)
+        as_warp_function(self.sample)
 
-def prepare_boundary_sample(boundary, measure=None):
-    """Use the same static measure policy when preparing and querying."""
+
+@runtime_checkable
+class _HasSampling(Protocol):
+    @property
+    def measure(self) -> MeasureOps[Any, Any, Any]: ...
+
+
+MEASURE = Capability(_HasSampling, lambda provider: provider.measure, MeasureOps)
+
+
+@runtime_checkable
+class SamplingDevicePrimitive(DevicePrimitiveSpec[D, I, P], Protocol[D, I, P, CH]):
+    @property
+    def measure(self) -> MeasureOps[I, P, CH]: ...
+
+
+class SamplingPrimitive(PrimitiveSpec[H, D, I, P], SamplingDevicePrimitive[D, I, P, CH],
+                       Protocol[H, D, I, P, CH]):
+    """Host-packable provider of measure operations."""
+
+
+def prepare_boundary_sample(spec, boundary, measure=None):
+    """Use the same measure record when preparing weights and querying."""
     tree = boundary.data.tree
-    core = boundary.core
-    if measure is not None and measure.weights is not None:
-        raw = measure.weights(core)
-        if np.iscomplexobj(raw):
-            raise ValueError("sampling weights must be real")
-        raw = np.asarray(raw, np.float64)
-        if (raw.shape != tree.prim_ids.shape or not np.isfinite(raw).all() or np.any(raw < 0)
-                or np.any(raw > np.finfo(np.float32).max)):
-            raise ValueError("sampling weights must have one finite float32 value per leaf primitive")
-        primitive_weight = jnp.asarray(raw, jnp.float32, device=tree.node_lower.sharding)
-    else:
-        primitive_weight = core.primitive_measure
-    values = np.asarray(primitive_weight)
-    if values.shape != tree.prim_ids.shape or not np.isfinite(values).all() or np.any(values < 0):
-        raise ValueError("primitive measure must be finite, nonnegative and match tree slots")
+    tree.validate_geometry(boundary.data.geometry, spec.primitive)
+    measure = resolve_capability(spec.primitive, MEASURE, measure)
+    raw = measure.weights(boundary.core)
+    if np.iscomplexobj(raw):
+        raise ValueError("sampling weights must be real")
+    checked = np.asarray(raw, np.float64)
+    if (checked.shape != tree.prim_ids.shape or not np.isfinite(checked).all() or np.any(checked < 0)
+            or np.any(checked > np.finfo(np.float32).max)):
+        raise ValueError("sampling weights must have one finite float32 value per leaf primitive")
+    values = checked.astype(np.float32)
+    primitive_weight = jnp.asarray(raw, dtype=jnp.float32, device=tree.node_lower.sharding)
     nodes = _reduce_nodes(tree, values, lambda a: a.sum(axis=0, dtype=np.float32))
     if not np.isfinite(nodes).all():
         raise ValueError("subtree sampling weight exceeds float32 range")

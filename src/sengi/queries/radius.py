@@ -13,7 +13,7 @@ from sengi.warp.arrays import load_array
 from sengi.warp.launch import ArrayQuery, BoundQuery, bind_device_query, bind_query, cache_query
 from sengi.bvh.traversal.policy import make_traversal, make_traversal_state
 from sengi.queries.nearest import prepare_nearest
-from sengi.metrics.specialization import bind_metric, metric_functions, metric_native_providers, resolve_metric
+from sengi.metrics.specialization import bind_metric, bind_predicate, metric_functions, metric_native_providers, resolve_metric
 
 
 HostDataT = TypeVar("HostDataT")
@@ -84,17 +84,18 @@ def bind(spec, metric=None, *, evaluate=None, lower_bound=None,
     if accumulator is not None and not isinstance(accumulator, RadiusAccumulator):
         raise TypeError("accumulator must be a RadiusAccumulator")
     ops = bind_metric(primitive, metric)
+    predicate = bind_predicate(primitive, predicate, ops)
     hints = ops.traversal_hints
     cache_bounds = "radius" in hints.cached_bounds_for if cache_bounds is None else bool(cache_bounds)
     group_leaves = hints.grouped_leaves if group_leaves is None else bool(group_leaves)
     packed_nodes = bool(packed_nodes)
-    return _make_radius(primitive, metric, ops, predicate, mode, accumulator,
+    return _make_radius(primitive, ops, predicate, mode, accumulator,
                         stack_capacity, block_dim, cache_bounds, packed_nodes,
                         group_leaves)
 
 
 @cache_query
-def _make_radius(primitive, metric, ops, predicate, mode, accumulator, stack_capacity,
+def _make_radius(primitive, ops, predicate, mode, accumulator, stack_capacity,
                  block_dim, cache_bounds, packed_nodes, group_leaves):
     if not 1 <= stack_capacity <= STACK_CAPACITY or not 1 <= block_dim <= 1024:
         raise ValueError("invalid stack capacity or block dimension")
@@ -105,8 +106,9 @@ def _make_radius(primitive, metric, ops, predicate, mode, accumulator, stack_cap
         State = accumulator.state_type
     else:
         State = make_traversal_state("RadiusState", {"value": wp.int32})
-    functions = metric_functions(primitive, ops, predicate, Context, State)
-    accepts, item_test = functions.accepts, functions.item_test
+    functions = metric_functions(primitive, ops, Context, State)
+    accepts = None if predicate is None else predicate.accepts
+    item_test = functions.item_test
     bounds, resume = functions.bounds, functions.resume
 
     load_item = accepts is not None or item_test is not None or mode == "accumulate"
@@ -198,7 +200,7 @@ def _make_radius(primitive, metric, ops, predicate, mode, accumulator, stack_cap
                   ("scheduling", "grouped" if group_leaves else "flat"),
                   ("deferred", "cached_bound" if cache_bounds else "recomputed_bound"),
                   ("selection", mode))
-    native_providers = metric_native_providers(ops, metric, predicate)
+    native_providers = metric_native_providers(ops, predicate)
     if mode == "accumulate":
         return bind_device_query(RadiusReduction, primitive, block_dim,
                                  device=radius, abi=TRAVERSAL_ABI, ops=ops, mode=mode,

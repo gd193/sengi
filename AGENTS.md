@@ -59,8 +59,7 @@ before editing it.
   `geometry/packing.py`, SAH surface measures in `geometry/surface.py`, the
   `Space2` and `Space3` records in `geometry/space.py`, and shared math
   headers in `geometry/native/`.
-  `primitives/` contains only primitives except for `primitives/spec.py`,
-  which holds the descriptor hierarchy that is being removed. Each primitive
+  `primitives/` contains concrete primitives and their operations. Each primitive
   owns its device data, item, and host array types and declares its own device
   load and bounds operations.
 - **Generic algorithms** work for any primitive that supplies the operations
@@ -91,18 +90,16 @@ before editing it.
   `Discs2` are filled discs. `PlanarQuads3` implements the same
   capabilities as `Triangles3`, for convex planar quadrilaterals.
 
-  The migration is in progress. Today the constructors are
-  `Points(dimension)`, `Segments(dimension)`, and `Triangles()`. The planar
-  quad lives in `tests/primitives/test_warp_external_quad.py`, and
-  `SilhouetteEdges` lives in `primitives/silhouette_edges/`. Boundary
-  operations and native headers live in `primitives/segments/` and
-  `primitives/triangles/`. Triangle crossings and fused projection live in
-  `primitives/triangles/`.
+  Phase 7 migrated the existing geometry to `Points2`, `Points3`,
+  `Segments2`, `Segments3`, `Triangles3` and `SilhouetteEdges3`.
+  The disc and quad primitives follow in separate changes. The separately
+  importable quad fixture covers foreign native headers and specialization.
+  Indexed boundary operations and native headers belong to their primitives.
+  Triangle crossings and fused projection live in `primitives/triangles/`.
 
   Phase 8 validates native header declarations, policy inputs and Warp
   structs during host binding. It also makes the packed tree's implicit root
-  and indexed boundary connectivity explicit. The remaining capability
-  lookups belong to phase 7.
+  explicit. Phase 7 uses declared indexed connectivity and capability records.
 
   Phase 9 promotes shared host helpers and metadata to public interfaces in
   their owning packages. The architecture checker enforces private access
@@ -138,9 +135,9 @@ module first.
    capability adds two parts. The first is a **capability protocol** that
    extends `PrimitiveSpec` with one read-only attribute. The second is a
    frozen, hashable **instance record** that bundles the capability's
-   operations, such as `RayOps`, `RegionIntersectionPolicy`, or
-   `EuclideanOps`. `BoundaryPrimitive` in `boundary/data.py` is the existing
-   example of the pattern.
+   operations, such as `SingleRayOps`, `RegionIntersectionPolicy`, or
+   `EuclideanOps`. See `BoundaryPreparationPrimitive` and
+   `BoundaryPreparationOps` in `boundary/data.py` for the host pattern.
    - A primitive has a capability when it declares the attribute.
      Capabilities are absent, never `None`. An instance record has no
      optional `None` operations. Its `native: NativeHeaders | None` field is
@@ -149,7 +146,7 @@ module first.
      ray intersection and stateful multi-hit iteration are two capabilities.
      Triangles support Euclidean distance, rays, region tests, and the
      boundary capabilities, but not segment endpoints or adjacent normals.
-     Today's test quad supports only Euclidean distance.
+     The foreign quad fixture supplies Euclidean distance.
    - Boundary capabilities are classification, sampling measure, Robin
      geometry, and silhouette features. Together with source preparation,
      core packing, and connectivity, they are generic in the metric.
@@ -173,23 +170,16 @@ module first.
      class in `Index[P, ...]`. Static typing then rejects binding a query to
      a primitive without the capability.
    - At runtime, instances are resolved by one capability resolver in
-     `warp/contracts.py`. That resolver generalizes `resolve_boundary_adapter`.
+     `warp/contracts.py`.
      It takes a typed capability descriptor defined next to the capability
      protocol, never an attribute-name string. It returns the explicit
      instance when one is given, reads the declared attribute otherwise, checks the record type, and raises `TypeError` when
      the capability is missing. It is the only place that looks up an
      optional attribute on a primitive. Do not add `getattr` or `hasattr`
      probes elsewhere.
-   - Every primitive, wherever it is defined, is a frozen dataclass class
-     that declares exactly its capabilities. Host constructors such as
-     `data` and `indexed` are ordinary methods, not capabilities. There is no separate descriptor
-     hierarchy. `Primitive`, `ArrayPrimitive`, `IndexedBoundaryPrimitive`, and
-     `ArrayBoundaryPrimitive` are being removed. Optional capability fields
-     with `None` defaults are not allowed.
+   - Every primitive is a frozen dataclass that declares the capabilities it
+     supports. Host constructors `data` and `indexed` are ordinary methods.
 
-   The migration to this design is in progress. Remaining `Primitive`
-   optional fields and probes are listed in the baselines of
-   `tests/test_architecture.py`. Do not add new ones.
 3. **Specialize at bind time.** Choose algorithms in Python before
    compilation, with `wp.static(...)` and factory arguments. Kernels do not
    receive mode or policy flags as launch arguments. Data-dependent numeric
@@ -325,7 +315,7 @@ Search for an existing helper before adding one. The common building blocks
 are `bind_query`, `cache_query`, `array_kernel`, `make_struct`, `make_walk`,
 `make_traversal`, `load_array`, `store_array`, `candidate_functions`,
 `selected_result_writer`, `resolve_result`, `resolve_metric`, `bind_metric`,
-`metric_functions`, `resolve_capability`, `resolve_boundary_adapter`,
+`metric_functions`, `resolve_capability`,
 `bind_device_query`, the `geometry/`
 helpers, and the headers in each `native/` directory.
 
@@ -424,8 +414,8 @@ boundary cases, including ties and values exactly at the cap.
   with different item layouts that satisfy its required capabilities, in
   each supported dimension. For Euclidean distance the target pairs are
   `Triangles3` with `Quads3`, and `Segments2` with `Discs2`. Until those
-  classes exist, use `Triangles()` with the test quad, and `Segments(2)` with
-  `Points(2)`. Use a test primitive when the library primitives do not cover
+  classes exist, use `Triangles3()` with the foreign quad fixture, and
+  `Segments2()` with `Points2()`. Use a test primitive when the library primitives do not cover
   a capability twice. Give a test primitive device data and item fields with
   names different from the primitive it is paired with. Test absent
   capabilities separately. Run tests through the public `bind` entry points, and through
@@ -454,7 +444,7 @@ boundary cases, including ties and values exactly at the cap.
   AttributeError`, `getattr` with a computed name, struct field probing,
   assumptions about item layout, or a violation moved within the same
   baseline key. Review these by hand. The checker recognizes every module under
-  `primitives/` except `spec.py` as a primitive module and checks native
+  `primitives/` as a primitive module and checks native
   includes for primitive dependencies and package cycles. Do not add baseline
   entries or weaken rules to make a change
   pass. When you remove a baselined violation, delete its entry. The test

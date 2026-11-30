@@ -7,7 +7,8 @@ the data into the bound query. The same specialization works with data built
 by SAH and LBVH when both use the same primitive specification.
 `bvh.build` retains the concrete primitive type in `index.spec` and infers the
 packed geometry type from `source`. Static typing treats those two arguments
-independently.
+independently. Bind from the enclosing `index.spec`. The dynamic
+`IndexData(tree, geometry)` exposes only those two fields.
 
 ```python
 import jax
@@ -15,9 +16,9 @@ import jax.numpy as jnp
 
 from sengi import bvh, queries
 from sengi.metrics.nearest import Euclidean
-from sengi.primitives.points import Points
+from sengi.primitives.points import Points3
 
-primitive = Points(3)
+primitive = Points3()
 source = primitive.data(jnp.asarray([[0., 0., 0.], [2., 0., 0.]]))
 sah = bvh.build(primitive, source)
 lbvh = bvh.build(primitive, source, builder="lbvh")
@@ -53,10 +54,11 @@ can cross JIT and vmap boundaries.
   and a node postorder. It accepts a host `BVHPayload` or a packed `TreeData`.
   `sengi.bvh.device_tree.pack_built_tree` validates a host builder payload
   against the embedded primitive bounds before packing it and its geometry.
-- `sengi.boundary.data.resolve_boundary_policy` binds the adapter's
-  `"classification"`, `"measure"`, or `"robin"` policy for a primitive. Pass an
-  explicit adapter to override the primitive's declaration. A missing policy
-  raises `TypeError`.
+- Boundary binders resolve the primitive’s declared capability records through
+  `sengi.warp.contracts.resolve_capability`. Pass a `ClassificationOps` or
+  `MeasureOps` record to override the declaration. Robin radius accepts a
+  `RobinMetric` or bound `RobinOps`. A missing required capability raises
+  `TypeError`.
 - `sengi.warp.contracts.validate_warp_callbacks` checks that each supplied
   callback is a Warp function and skips `None` entries for optional callbacks.
   `sengi.warp.launch.bind_query(check_batch=...)` accepts a host validator that
@@ -97,30 +99,31 @@ use Euclidean distance by default. Nearest and kNN rank by internal metric score
 reported distance. Any equally scoring primitive can win. kNN can return any
 tied subset in any order within that score. Custom metrics can define the units of
 the score and cap.
-Exact region queries bind the primitive’s `region_policy`. Pass a
+Exact region queries bind the primitive’s `region` capability. Pass a
 `RegionIntersectionPolicy` explicitly to override it. Closed-box classification
 combines that operation with the boundary provider’s point classification.
 
 ## Indexed boundaries
 
-A boundary provider supplies the primitive's classification, silhouette features,
-sampling measure and Robin bounds. A query binds the operation supplied by the
-provider. Two primitives with 3D coordinates can therefore use different
-geometry and metadata in the same query. For example, an indexed quad can
-sample its surface using its own area measure. `PrimitiveSpec` requires the
-build and item-access operations. Each query checks its additional operations
-when bound. A sampling-only boundary adapter is valid. Binding classification
-to it raises `TypeError`. With an indexed triangle provider, classification
-binds successfully and reports status `-1` for an open mesh.
+Boundary preparation, classification, sampling, silhouette features, and
+Robin geometry are independent capabilities. A primitive can supply
+preparation and sampling measure for a sampling-only index. Binding any
+query that needs an absent capability raises `TypeError`. Classification
+binds for indexed triangles and segments and reports status `-1` for an
+open boundary.
 
-Pass the same indexed source used to build the BVH to
-`sengi.boundary.prepare.prepare_boundary`. The prepared boundary holds the
-packed index data alongside its adjacency and core attributes. Pass it
-directly to boundary queries.
-The default also prepares silhouette features. Use `silhouettes=False`
-for classification or sampling without silhouette features. For a primitive
-without a declared boundary adapter, pass `adapter=` to prepare the boundary
-and to bind queries that use adapter-supplied operations.
+Pass the same source used to build the BVH to
+`sengi.boundary.prepare.prepare_boundary`. Preparation uses
+`BoundaryPreparationOps` to compute source-order core attributes and pack
+them in BVH leaf order. By default it builds silhouette features from the
+source-order core. Use `silhouettes=False` for classification or sampling
+alone. Supply explicit preparation and feature records via `preparation=`
+and `features=`. Silhouette and star query binding also accept `features=`.
+
+Sampling uses `MeasureOps.sample` for the conditional sample and density
+and `MeasureOps.weights` for the packed core's leaf weights. When overriding
+the measure, pass the same record as `measure=` to both
+`prepare_boundary_sample(index.spec, boundary)` and the query binder.
 
 ```python
 import jax.numpy as jnp
@@ -129,9 +132,9 @@ from sengi import bvh, queries
 from sengi.boundary.prepare import prepare_boundary
 from sengi.boundary.robin import prepare_robin
 from sengi.boundary.sampling import prepare_boundary_sample
-from sengi.primitives.triangles import Triangles
+from sengi.primitives.triangles import Triangles3
 
-primitive = Triangles()
+primitive = Triangles3()
 source = primitive.indexed(
     [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
     [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]],
@@ -141,7 +144,7 @@ boundary = prepare_boundary(index, source)
 points = jnp.array([[0.1, 0.1, 0.1]])
 
 sign, status = queries.classification.bind(index.spec)(boundary, points)
-sampling = prepare_boundary_sample(boundary)
+sampling = prepare_boundary_sample(index.spec, boundary)
 sample = queries.boundary_sample.bind(index.spec)
 point, normal, pdf, face, status = sample(
     sampling, points, jnp.inf, jnp.array([[.2, .3, .4]]),
@@ -170,20 +173,64 @@ requires the host operations. Declare `space = Space2()` or `space = Space3()` u
 records in `sengi.geometry.space`. The space supplies the Warp point type,
 query shapes, coordinate embedding and projection, and geometry operations
 for box scoring, rays and SAH measures. The point type flows through the
-primitive's typed query signatures. The immutable `Primitive` descriptor
-from `sengi.primitives.spec` takes these operations and the space as
-constructor arguments. Ray callbacks use the `Ray` struct from
-`sengi.warp.contracts`. Add a geometric callback only when a query needs it. Each built-in primitive defines its concrete host payload,
+primitive's typed query signatures. Define custom providers as frozen
+dataclasses with read-only capability records. Ray callbacks use the
+`Ray` struct from `sengi.warp.contracts`. Each built-in primitive defines its concrete host payload,
 device data, and item types in its `types` module. For example, use
 `sengi.primitives.triangles.types.TriangleItem3` for callbacks that access
 original triangle vertices through `a`, `b` and `c`. The
 `sengi.geometry.packing` module provides shared host validation and packing.
 
+### Built-in primitive capabilities
+
+| Primitive | Euclidean | Endpoints | Adjacent normals | Single-event rays | Exact region | Boundary preparation, classification, sampling, features, Robin geometry |
+| --- | --- | --- | --- | --- | --- | --- |
+| `Points2`, `Points3` | Yes | Yes | | | Yes | |
+| `Segments2` | Yes | Yes | | Yes | Yes | Yes |
+| `Segments3` | Yes | Yes | | | Yes | |
+| `Triangles3` | Yes | | | Yes | Yes | Yes |
+| `SilhouetteEdges3` | Yes | Yes | Yes | | | |
+
+The later Phase 7 additions are filled `Discs2` with Euclidean distance,
+rays, and exact region tests, and `PlanarQuads3` with the capabilities of
+`Triangles3`. Bilinear `Quads3` is gated on its precision proof, closed-cap
+and ray behavior, and GPU cost. Exact box intersection and area sampling for
+bilinear quads are deferred.
+
+Former `Points(2)` and `Points(3)` calls become `Points2()` and
+`Points3()`. Former `Segments(2)` and `Segments(3)` become
+`Segments2()` and `Segments3()`. The no-argument point and segment
+constructors previously used 3D. Use `Triangles3()` and
+`SilhouetteEdges3()` for the former `Triangles()` and
+`SilhouetteEdges()` constructors. Host `data` and `indexed` are ordinary
+methods. Read the dimension from the primitive's `space`.
+
+`EuclideanOps` supplies the fused metric's node bound, evaluators and
+finalizer. `Angular` requires `EndpointOps`, and the `Silhouette` predicate
+requires `AdjacentNormalOps` and a metric viewpoint. Use
+`Euclidean.with_ops(ops)`, `Angular.with_endpoints(ops)` or
+`Silhouette.with_adjacent_normals(ops)` for explicit records.
+Angular embeds the viewpoint with `space.embed_point` and transforms the
+direction with `space.embed_direction`, the linear part of the point
+embedding. A translated space applies its offset only to points.
+
+A primitive can supply `SingleRayOps` as `ray` and independently supply
+`RayIteratorOps` as `ray_iterator`. First/any prefer single-event
+intersection. Count/all prefer iteration. If the preferred capability is
+absent, binding uses the other declared capability. An explicit `ops=`
+selects the record directly. Each iterator starts with zero-initialized state
+and returns `(state, time, flag)`, where `1` is a hit, `0` is exhaustion
+and `-1` is failure. Emit distinct item events in ascending time. A
+single-event record used in count/all must describe the item's sole reportable
+event.
+
 ### Native provider headers
 
 For callbacks implemented with `@wp.func_native`, ship the C++ headers in your
-wheel and attach a `NativeHeaders` declaration to your primitive's `native`
-attribute or the `native=` field of its `Primitive` descriptor. Each provider
+wheel. Attach the declaration to the primitive for its core callbacks and to
+the owning capability or strategy record for each reusable callback. An
+explicitly bound record must supply its headers when used with another
+primitive. Each provider
 must declare `native: NativeHeaders | None` to satisfy the
 `NativeHeaderProvider` protocol. Set `native = None` when a provider has no
 headers. Binding raises `TypeError` for a missing declaration or a value of
@@ -210,9 +257,9 @@ Sengi passes the same declaration to Warp's CPU and
 CUDA compilers and tracks both entry and dependency contents. Use your own C++
 namespace and make the headers safe to include more than once. A metric can
 declare its headers in the `MetricOps` returned by its `bind` method or in
-`NearestCallbacks`. Static query operation descriptors such as `RayOps`,
+`NearestCallbacks`. Records such as `SingleRayOps`, `RayIteratorOps`,
 `sengi.boundary.classification.ClassificationOps` and
-`sengi.boundary.robin.RobinOps` also accept `native=`. The primitive, its space,
+`sengi.metrics.robin.RobinOps` also accept `native=`. The primitive, its space,
 bound metric operations and node stages, metric, predicate, and result policy or radius
 accumulator all contribute their declared build requirements to the query.
 
@@ -232,7 +279,23 @@ refreshes its compiled code and registers each shared native dependency once.
 Metric and predicate policies provide a host-side `bind` method. Direct
 evaluation, lower-bound and predicate callbacks must be decorated Warp
 functions. A predicate policy also returns a decorated Warp function from
-`bind`. Robin accepts a `RobinOps` record or a `RobinPolicy` that binds to one.
+`bind`. Robin binds a `RobinMetric` via its `bind_robin(primitive)` method
+or accepts an already-bound `RobinOps` via `policy=`. The default
+`Euclidean()` requires Euclidean projection and `RobinGeometryOps`.
+Use `Euclidean.with_robin_geometry(geometry)` to provide explicit geometry.
+The geometry record declares a `PlanarCurve` or `FlatSurface` model alongside
+typed face and feature accessors. Euclidean binds planar curves with two
+vertices per element in 2D and flat surfaces with at least three vertices
+per face in 3D. A surface model instantiates the metric's native templates
+with policies for its face and feature layouts and declares their headers.
+Node refinement uses the space's embedded query so it shares the frame of
+the BVH boxes and feature cones. Leaf bounds use the primitive's coordinates.
+A custom metric can read the model and use the raw accessors to construct
+its own `RobinOps`.
+`RobinOps` and the Warp `CoefficientMeta` schema live in
+`sengi.metrics.robin`. Coefficient preparation stays in
+`sengi.boundary.robin`. Select the node, leaf, feature, and score strategy
+when constructing bound operations.
 Custom selected-result policies and radius accumulators use decorated Warp
 structs for their result and state types, respectively.
 
@@ -286,7 +349,7 @@ import warp as wp
 from sengi import bvh, queries
 from sengi.metrics.nearest import NearestCallbacks
 from sengi.primitives.points.types import PointItem3
-from sengi.primitives.points import Points
+from sengi.primitives.points import Points3
 from sengi.warp.contracts import warp_func
 
 @warp_func
@@ -298,7 +361,7 @@ def lower_bound(point: wp.vec3, lo: wp.vec3, hi: wp.vec3) -> float:
     delta = wp.max(wp.max(lo - point, wp.vec3(0.0)), point - hi)
     return wp.length_sq(delta)
 
-primitive = Points(3)
+primitive = Points3()
 index = bvh.build(primitive, primitive.data([[0., 0., 0.], [2., 0., 0.]]))
 query = queries.nearest.bind(index.spec, NearestCallbacks(evaluate, lower_bound))
 point, squared_distance, original_id, status = query(index.data, [[1.5, 0., 0.]])
@@ -308,8 +371,15 @@ Use `warp_struct` on device payload types and `warp_func` with concrete
 device annotations to retain callback signatures in Python type checking.
 See the [typed extension example](../tests/typing/warp_api/real_extension.py)
 and [typing checks](../tests/typing/check_warp_api.py). For boundary
-extensions, pair a primitive with a `BoundaryAdapter` from
-`sengi.boundary.data` to prepare core and optional feature metadata.
+extensions, declare `BoundaryPreparationOps` and separately declare any
+classification, sampling, feature, and Robin operations the primitive
+supports. A silhouette feature record carries the feature index spec and
+host and device readers for its feature ranges and references. A cone can
+reject a node only if every feature within it fails the predicate declared
+with the cone. Pass `predicate=` to `silhouette.bind` to supply a Warp
+predicate with the selected metric's concrete query type. An explicit
+predicate override disables the declared cone. To supply a custom predicate
+with an admissible cone, declare both in a `ConePredicateFeatures` record.
 
 ### Calling from Warp kernels
 

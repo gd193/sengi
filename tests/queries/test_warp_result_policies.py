@@ -12,8 +12,8 @@ from sengi.bvh.device_tree import DeviceTree
 from sengi.metrics.nearest import Euclidean
 from sengi.primitives.points.types import PointItem3
 from sengi.primitives.triangles.types import TriangleItem3
-from sengi.primitives.points import Points
-from sengi.primitives.triangles import Triangles
+from sengi.primitives.points import Points3
+from sengi.primitives.triangles import Triangles3
 from sengi.queries.results import IdPoint
 from sengi.queries.knn import bind as bind_knn
 from sengi.queries.nearest import bind as bind_nearest
@@ -57,7 +57,7 @@ def _run_selected_neighbors(nearest, knn, tree, geometry, queries, cap):
 
 @pytest.mark.parametrize("k", [16, 64, 65])
 def test_id_point_selected_results(k):
-    primitive = Points()
+    primitive = Points3()
     points = np.zeros((70, 3), np.float32)
     points[:, 0] = np.arange(70)
     index = bvh.build(primitive, primitive.data(points))
@@ -117,7 +117,7 @@ def weighted_bound(query: wp.vec3, lower: wp.vec3, upper: wp.vec3):
 
 def test_custom_result_uses_original_id_item_and_reported_value():
     from sengi.queries.results import ResultPolicy
-    primitive = Points()
+    primitive = Points3()
     points = np.array([[2., 0., 0.], [0., 1., 0.], [3., 0., 0.]], np.float32)
     tree, geometry = bvh.build(primitive, primitive.data(points)).data
     policy = ResultPolicy(CustomResult, custom_build)
@@ -170,7 +170,7 @@ def test_triangle_predicate_and_selected_result_use_winning_item(k):
     def build(query: wp.vec3, item: TriangleItem3, index: int, point: wp.vec3, value: float):
         return CustomResult(index, point, item.e2[1], value)
 
-    primitive = Triangles()
+    primitive = Triangles3()
     vertices = []
     for z, height in ((0, 1), (1, 2), (2, 3)):
         vertices.extend([[0, 0, z], [2, 0, z], [0, height, z]])
@@ -225,7 +225,7 @@ def test_custom_result_failure_clears_written_slots():
         def bind(self, primitive):
             return replace(Euclidean().bind(primitive), to_distance=invalid_conversion)
 
-    primitive = Points()
+    primitive = Points3()
     points = np.array([[0., 0., 0.], [1., 0., 0.]], np.float32)
     tree, geometry = bvh.build(primitive, primitive.data(points)).data
     query = bind_knn(bvh.IndexSpec(primitive), 3, Conversion(), result_policy=IdPoint())
@@ -257,7 +257,7 @@ def test_custom_result_failure_clears_written_slots():
 
 @pytest.mark.parametrize("k", [16, 64, 65])
 def test_equal_score_custom_results_return_distinct_members(k):
-    primitive = Points()
+    primitive = Points3()
     points = np.zeros((70, 3), np.float32)
     tree, geometry = bvh.build(primitive, primitive.data(points)).data
     query = bind_knn(bvh.IndexSpec(primitive), k, Euclidean(), result_policy=IdPoint())
@@ -297,7 +297,7 @@ def lower_bound(query: wp.vec3, lower: wp.vec3, upper: wp.vec3):
 
 
 def test_invalid_selected_point_fails_both_nearest_result_paths():
-    primitive = Points()
+    primitive = Points3()
     positions = np.array([[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]], np.float32)
     index = bvh.build(primitive, primitive.data(positions))
     tree, geometry = index.data

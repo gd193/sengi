@@ -15,11 +15,11 @@ calling it.
 import jax.numpy as jnp
 
 from sengi import bvh
-from sengi.primitives import Points
+from sengi.primitives import Points3
 from sengi.queries import nearest
 from sengi.metrics.nearest import Euclidean
 
-points = Points()
+points = Points3()
 source = points.data(jnp.asarray([[0., 0., 0.], [1., 1., 1.]]))
 index = bvh.build(points, source)
 closest = nearest.bind(index.spec, Euclidean())

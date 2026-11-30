@@ -1,6 +1,6 @@
 """Triangle primitive specification and distance operations."""
-from functools import lru_cache
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -12,17 +12,14 @@ from numpy.typing import NDArray
 from sengi.geometry.space import Space3
 from sengi.geometry.packing import indexed_items, validate_finite
 from sengi.primitives.triangles.crossings import native_triangle_crossing
-from sengi.primitives.spec import IndexedBoundaryPrimitive
+from sengi.primitives.triangles import boundary
+from sengi.queries.domain import SingleRayOps
+from sengi.queries.region import RegionIntersectionPolicy
 from sengi.metrics.nearest import EuclideanOps, point_finalizer
 from sengi.primitives.triangles.types import TriangleItem3, TrianglesArrays3, TrianglesData3
 from sengi.warp.arrays import load_array
 from sengi.warp.contracts import TraversalHints, Ray, as_warp_function
 from sengi.warp.native import package_headers
-
-if TYPE_CHECKING:
-    from sengi.boundary.data import BoundaryCore, BoundaryCoreData, SilhouetteData, SilhouetteMeta
-    from sengi.primitives.silhouette_edges.types import SilhouetteItem3
-
 
 @wp.func
 def _separated(axis: wp.vec3d, a: wp.vec3d, b: wp.vec3d, c: wp.vec3d,
@@ -89,69 +86,70 @@ _NATIVE = package_headers(
 )
 
 
-def _triangle_data(vertices: ArrayLike, indices: ArrayLike) -> TrianglesArrays3:
-    items, connectivity = indexed_items(vertices, indices, 3, 3)
-    a, b, c = items[:, 0], items[:, 1], items[:, 2]
-    e1, e2 = b - a, c - a
-    validate_finite((a, e1, e2))
-    source_vertices = jnp.asarray(vertices, dtype=jnp.float32)
-    connectivity = connectivity.astype(np.int32)
-    return TrianglesArrays3(jnp.asarray(a), jnp.asarray(e1), jnp.asarray(e2), source_vertices,
-                            jnp.asarray(connectivity), jnp.asarray(b), jnp.asarray(c))
+@wp.func_native("return bvh::triangle_nearest_at(query, data, slot, limit);")
+def nearest_at(query: wp.vec3, data: TrianglesData3, slot: int, limit: float) -> wp.vec4: ...
+
+@wp.func_native("return bvh::triangle_nearest_candidate(query, item.a, item.b, item.c, limit);")
+def nearest_item(query: wp.vec3, item: TriangleItem3, limit: float) -> wp.vec4: ...
+
+@wp.func
+def candidate_at(query: wp.vec3, data: TrianglesData3, slot: int, limit: float):
+    evaluated = nearest_at(query, data, slot, limit)
+    return wp.vec3(evaluated[0], evaluated[1], evaluated[2]), evaluated[3]
+
+@wp.func
+def candidate_item(query: wp.vec3, item: TriangleItem3, limit: float):
+    evaluated = nearest_item(query, item, limit)
+    return wp.vec3(evaluated[0], evaluated[1], evaluated[2]), evaluated[3]
+
+@wp.func
+def intersect(ray: Ray, minimum: float, maximum: float,
+              data: TrianglesData3, slot: int, half_open: bool, store_times: bool):
+    return native_triangle_crossing(ray, minimum, maximum, data.a[slot],
+                                    data.b[slot], data.c[slot], half_open, store_times)
 
 
-def _triangle_bounds(data: TrianglesArrays3) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
-    facets = np.asarray(data.vertices)[np.asarray(data.indices)]
-    return facets.min(axis=1), facets.max(axis=1)
+
+_SPACE = Space3()
 
 
-def _triangle_pack(data: TrianglesArrays3, ids: NDArray[np.integer[Any]] | jax.Array) -> TrianglesArrays3:
-    return type(data)(data.a[ids], data.e1[ids], data.e2[ids], data.vertices, data.indices[ids],
-                      data.b[ids], data.c[ids])
+@dataclass(frozen=True)
+class Triangles3:
+    """Indexed 3D triangles."""
 
+    space = _SPACE
+    data_type = TrianglesData3
+    item_type = TriangleItem3
+    load = as_warp_function(load)
+    bounds_of_item = as_warp_function(bounds_of_item)
+    euclidean = EuclideanOps(wp.vec3, space.conservative_box_score, as_warp_function(candidate_at),
+                             as_warp_function(candidate_item), point_finalizer(wp.vec3, TrianglesData3, wp.vec3),
+                             native=_NATIVE)
+    ray = SingleRayOps(as_warp_function(intersect), native=_NATIVE)
+    region = RegionIntersectionPolicy(as_warp_function(triangle3_intersects))
+    traversal_hints = TraversalHints(True, frozenset(("knn",)))
+    native = _NATIVE
+    boundary_preparation = boundary.PREPARATION
+    silhouette_features = boundary.FEATURES
+    classification = boundary.CLASSIFY
+    measure = boundary.MEASURE
+    robin_geometry = boundary.robin_geometry(load)
 
-@lru_cache(maxsize=None)
-def Triangles() -> "IndexedBoundaryPrimitive[TrianglesArrays3, TrianglesData3, TriangleItem3, wp.vec3, BoundaryCoreData, BoundaryCore, SilhouetteData, SilhouetteMeta, SilhouetteItem3]":
-    from sengi.primitives.triangles.boundary import boundary_adapter as triangle_boundary_adapter
+    def indexed(self, vertices: ArrayLike, faces: ArrayLike) -> TrianglesArrays3:
+        items, connectivity = indexed_items(vertices, faces, 3, 3)
+        a, b, c = items[:, 0], items[:, 1], items[:, 2]
+        e1, e2 = b - a, c - a
+        validate_finite((a, e1, e2))
+        source_vertices = jnp.asarray(vertices, dtype=jnp.float32)
+        connectivity = connectivity.astype(np.int32)
+        return TrianglesArrays3(jnp.asarray(a), jnp.asarray(e1), jnp.asarray(e2), source_vertices,
+                               jnp.asarray(connectivity), jnp.asarray(b), jnp.asarray(c))
 
-    space = Space3()
-    Vec, Data, Item = wp.vec3, TrianglesData3, TriangleItem3
-    from sengi.queries.region import RegionIntersectionPolicy
+    def bounds(self, data: TrianglesArrays3) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+        facets = np.asarray(data.vertices)[np.asarray(data.indices)]
+        return facets.min(axis=1), facets.max(axis=1)
 
-    item_bounds = as_warp_function(bounds_of_item)
-    host_bounds, host_pack = _triangle_bounds, _triangle_pack
-
-    @wp.func_native("return bvh::triangle_nearest_at(query, data, slot, limit);")
-    def nearest_at(query: Vec, data: Data, slot: int, limit: float) -> wp.vec4: ...
-
-    @wp.func_native("return bvh::triangle_nearest_candidate(query, item.a, item.b, item.c, limit);")
-    def nearest_item(query: Vec, item: Item, limit: float) -> wp.vec4: ...
-
-    @wp.func
-    def candidate_at(query: Vec, data: Data, slot: int, limit: float):
-        evaluated = nearest_at(query, data, slot, limit)
-        return wp.vec3(evaluated[0], evaluated[1], evaluated[2]), evaluated[3]
-
-    @wp.func
-    def candidate_item(query: Vec, item: Item, limit: float):
-        evaluated = nearest_item(query, item, limit)
-        return wp.vec3(evaluated[0], evaluated[1], evaluated[2]), evaluated[3]
-
-    @wp.func
-    def intersect(ray: Ray, minimum: float, maximum: float,
-                  data: Data, slot: int, half_open: bool, store_times: bool):
-        return native_triangle_crossing(ray, minimum, maximum, data.a[slot],
-                                        data.b[slot], data.c[slot], half_open, store_times)
-
-    return IndexedBoundaryPrimitive(
-        space=space, data_type=Data, item_type=Item,
-        region_policy=RegionIntersectionPolicy(as_warp_function(triangle3_intersects)),
-        load=as_warp_function(load), bounds_of_item=item_bounds, host_bounds=host_bounds, host_pack=host_pack,
-        euclidean=EuclideanOps(Vec, space.conservative_box_score, as_warp_function(candidate_at),
-                               as_warp_function(candidate_item), point_finalizer(Vec, Data, Vec),
-                               native=_NATIVE),
-        intersect=as_warp_function(intersect),
-        traversal_hints=TraversalHints(True, frozenset(("knn",))), name="triangles",
-        prepare_indexed=_triangle_data,
-        boundary_adapter=triangle_boundary_adapter(space), native=_NATIVE,
-    )
+    def pack(self, data: TrianglesArrays3,
+             ids: NDArray[np.integer[Any]] | jax.Array) -> TrianglesArrays3:
+        return TrianglesArrays3(data.a[ids], data.e1[ids], data.e2[ids], data.vertices, data.indices[ids],
+                               data.b[ids], data.c[ids])

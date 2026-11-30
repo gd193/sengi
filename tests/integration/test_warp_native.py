@@ -1,9 +1,11 @@
 """Native build requirements follow their owning query components."""
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, is_dataclass, replace
 import gc
 from importlib.resources import files
 from pathlib import Path
+import re
 from unittest.mock import patch
+from typing import NamedTuple
 from weakref import ref
 
 import jax
@@ -16,15 +18,18 @@ wp = pytest.importorskip("warp")
 from sengi import bvh
 from sengi.boundary.prepare import prepare_boundary
 from sengi.boundary.robin import prepare_robin
+from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 from sengi.bvh.traversal.policy import make_traversal_state
 from sengi.bvh.device_tree import DeviceTree
-from sengi.geometry.space import Space3
-from sengi.metrics.nearest import Euclidean
+from sengi.geometry.space import Space2, Space3
+from sengi.metrics.nearest import Angular, Euclidean, EuclideanRobinPrimitiveSpec, PredicateContext, Silhouette, projected_euclidean
 from sengi.primitives.points.types import PointsData3
 from sengi.primitives.points.types import PointItem3
-from sengi.primitives.points import Points
-from sengi.primitives.segments import Segments
-from sengi.primitives.triangles import Triangles
+from sengi.primitives.points import Points2, Points3
+from sengi.primitives.segments import Segments2, Segments3
+from sengi.primitives.silhouette_edges import SilhouetteEdges3
+from sengi.primitives.triangles import Triangles3
+from sengi.queries.boundary_sample import bind as bind_boundary_sample
 from sengi.queries.classification import bind as bind_classification
 from sengi.boundary.classification import ClassificationOps
 from sengi.queries.knn import bind as bind_knn
@@ -32,13 +37,18 @@ from sengi.queries.nearest import bind as bind_nearest
 from sengi.queries.radius import RadiusAccumulator
 from sengi.queries.radius import bind as bind_radius
 from sengi.queries.results import ResultPolicy
-from sengi.boundary.robin import RobinOps
+from sengi.metrics.robin import (
+    CoarseNode, CoefficientMeta, ConvertedScores, DataNode, FusedNode, GeometryFeature, ItemLeaf,
+    RobinOps, bind_euclidean_robin,
+)
+from sengi.boundary.data import BoundaryCore, PredicateFeatures, SilhouetteMeta
+from sengi.boundary.indexed import INDEXED_CONE, INDEXED_FEATURE_SCHEMA, VertexFeatures, feature_points
 from sengi.queries.robin_radius import bind as bind_robin_radius
 from sengi.queries.silhouette import bind as bind_silhouette
 from sengi.queries import star_radius
 from sengi.warp.device import configure_query_kernel
-from sengi.warp.native import NativeHeaders
-from tests.primitives.test_warp_external_quad import PlanarQuads, QuadArrays
+from sengi.warp.native import NativeHeaderProvider, NativeHeaders, merge_native_headers, native_record_providers, resolve_native_headers
+from tests.primitives.foreign_quad import NativeQuads, PlanarQuads, QuadArrays
 from tests.support._warp_device import device_payload, run_kernel
 
 
@@ -53,7 +63,7 @@ def _native_provider(tmp_path, namespace, declaration):
 
 def test_builtin_native_requirements_follow_owners():
     root = files("sengi")
-    points = bind_nearest(bvh.IndexSpec(Points(2)))
+    points = bind_nearest(bvh.IndexSpec(Points2()))
     assert wp.get_module_options(points.kernel.module)["extra_build_options"] is points.build_options
     assert set(map(Path, points.build_options.extra_build_dependencies)) == {
         root / "bvh/traversal/native/traversal.h",
@@ -61,11 +71,162 @@ def test_builtin_native_requirements_follow_owners():
         root / "geometry/native/box_distance.h",
         root / "geometry/native/rounding.h",
     }
-    triangles = bind_nearest(bvh.IndexSpec(Triangles()))
+    triangles = bind_nearest(bvh.IndexSpec(Triangles3()))
     triangle_headers = set(map(Path, triangles.build_options.extra_build_dependencies))
     assert root / "primitives/triangles/native/triangle_nearest.h" in triangle_headers
     assert root / "primitives/triangles/native/triangle_distance.h" in triangle_headers
     assert root / "primitives/triangles/native/triangle_robin.h" not in triangle_headers
+
+
+def test_native_header_merge_is_idempotent_and_associative(tmp_path):
+    a, _ = _native_provider(tmp_path, "first", "int value() { return 1; }")
+    b, _ = _native_provider(tmp_path, "second", "int value() { return 2; }")
+    c, _ = _native_provider(tmp_path, "third", "int value() { return 3; }")
+    ab = a.merged(b)
+    abc = a.merged(b, c)
+    assert ab.merged(a) == ab
+    assert ab.merged(ab) == ab
+    assert a.merged(b.merged(c)) == abc
+    assert tuple(abc.to_build_options().extra_cuda_include_dirs) == (*a.include_dirs, *b.include_dirs, *c.include_dirs)
+
+
+@pytest.mark.parametrize("invalid", [object(), []])
+def test_header_merge_and_projected_euclidean_reject_invalid_native(invalid):
+    headers = Space2().native
+    primitive = Points2()
+    with pytest.raises(TypeError, match="native must be a NativeHeaders declaration"):
+        headers.merged(invalid)
+    with pytest.raises(TypeError, match="native must be a NativeHeaders declaration"):
+        merge_native_headers(invalid, headers)
+    with pytest.raises(TypeError, match="native must be a NativeHeaders declaration"):
+        projected_euclidean(primitive.space, primitive.data_type, primitive.load, primitive.load, native=invalid)
+
+
+def _included_source(options):
+    preamble = options.extra_cuda_preamble
+    include = re.compile(r'^\s*#\s*include\s*([<"])([^">]+)[">]', re.MULTILINE)
+    paths = set()
+    sources = [preamble]
+
+    def follow(source, parent=None):
+        for quote, name in include.findall(source):
+            dirs = tuple(map(Path, options.extra_cuda_include_dirs))
+            if quote == '"' and parent is not None:
+                dirs = (parent, *dirs)
+            candidates = (Path(name),) if Path(name).is_absolute() else (directory / name for directory in dirs)
+            path = next((candidate.resolve() for candidate in candidates if candidate.is_file()), None)
+            if path is not None and path not in paths:
+                paths.add(path)
+                content = path.read_text()
+                sources.append(content)
+                follow(content, path.parent)
+
+    follow(preamble)
+    return "\n".join(sources)
+
+
+def _audit_native_symbols(record, callbacks, query_type=None, item_type=None):
+    from warp._src.context import Module, ModuleBuilder
+    from warp._src.types import type_is_generic
+
+    module = Module("native_record_audit", None)
+    builder = ModuleBuilder(module, module.options | {"output_arch": None})
+    for callback in callbacks:
+        if any(type_is_generic(arg) for arg in callback.input_types.values()):
+            argument_types = {"query": query_type, "item": item_type}
+            signature = [argument_types[name] if type_is_generic(arg) else arg
+                         for name, arg in callback.input_types.items()]
+            callback = callback.get_overload(signature, {})
+            assert callback is not None
+        builder.build_function(callback)
+    native = resolve_native_headers(record) if isinstance(record, NativeHeaderProvider) else None
+    build = TRAVERSAL_ABI.build_options
+    if native is not None:
+        build = build.merged(native.to_build_options())
+    source = _included_source(build)
+    for callback in builder.functions:
+        for symbol in re.findall(r"\b(?:bvh|external_quad)::(\w+)", callback.native_snippet or ""):
+            assert re.search(rf"\b{symbol}\b", source), (
+                f"{type(record).__name__} does not declare the header for {symbol}"
+            )
+
+
+def test_native_symbol_audit_rejects_an_unincluded_dependency(tmp_path):
+    dependency = tmp_path / "orphan.h"
+    dependency.write_text("namespace bvh { inline int orphan_native_symbol() { return 1; } }")
+    entry = tmp_path / "entry.h"
+    entry.write_text("#pragma once\n")
+
+    @wp.func_native("return bvh::orphan_native_symbol();")
+    def orphan() -> int: ...
+
+    orphan.native = NativeHeaders((tmp_path,), (entry.name,), (dependency,))
+    with pytest.raises(AssertionError, match="orphan_native_symbol"):
+        _audit_native_symbols(orphan, [orphan])
+    entry.write_text('#pragma once\n#include "orphan.h"\n')
+    _audit_native_symbols(orphan, [orphan])
+
+
+def test_builtin_records_declare_the_native_symbols_their_callbacks_emit():
+    primitives = (Points2(), Points3(), Segments2(), Segments3(), Triangles3(),
+                  SilhouetteEdges3(), NativeQuads())
+    feature_primitives = (Segments2().silhouette_features.feature_spec.primitive,
+                          Triangles3().silhouette_features.feature_spec.primitive)
+    euclidean, angular = Euclidean(), Angular()
+    records = [(INDEXED_CONE, None, None)]
+    for primitive in (*primitives, *feature_primitives):
+        point, item = primitive.space.point_type, primitive.item_type
+        records.append((primitive, point, item))
+        ops = bind_nearest(bvh.IndexSpec(primitive)).ops
+        records.append((ops, ops.query_type, item))
+        if hasattr(primitive, "endpoints"):
+            ops = bind_nearest(bvh.IndexSpec(primitive), angular).ops
+            records.append((ops, ops.query_type, item))
+        if hasattr(primitive, "robin_geometry"):
+            spec = bvh.IndexSpec(primitive)
+            records.append((bind_robin_radius(spec).ops, point, item))
+            records.append((bind_boundary_sample(spec).region, point, item))
+            for metric in (euclidean, angular):
+                composed = bind_silhouette(spec, metric)
+                feature = composed.query.primitive
+                ops = composed.query.ops
+                records.append((ops, ops.query_type, feature.item_type))
+                predicate = Silhouette().bind(feature, PredicateContext(ops.query_type, ops.viewpoint))
+                records.append((predicate, ops.query_type, feature.item_type))
+
+    visited = set()
+    while records:
+        record, query_type, item_type = records.pop()
+        if hasattr(record, "item_type"):
+            query_type, item_type = record.space.point_type, record.item_type
+        key = (id(record), query_type, item_type)
+        if key in visited:
+            continue
+        visited.add(key)
+        if isinstance(record, wp.Function):
+            _audit_native_symbols(record, [record], query_type, item_type)
+            continue
+        callbacks = []
+        for name in dir(record):
+            if name.startswith("_") or name == "native":
+                continue
+            value = getattr(record, name)
+            if isinstance(value, wp.Function):
+                callbacks.append(value)
+            else:
+                values = value if isinstance(value, tuple) and not isinstance(value, NativeHeaderProvider) else (value,)
+                records.extend((child, query_type, item_type) for child in values
+                               if not isinstance(child, type)
+                               and (is_dataclass(child) or isinstance(child, NativeHeaderProvider)))
+        if callbacks:
+            _audit_native_symbols(record, callbacks, query_type, item_type)
+
+
+def test_composed_euclidean_robin_protocol_is_importable():
+    def bind_ops(primitive: EuclideanRobinPrimitiveSpec):
+        return Euclidean().bind_robin(primitive)
+
+    assert bind_ops(Triangles3()) is Euclidean().bind_robin(Triangles3())
 
 
 def test_space_header_invalidates_array_and_device_queries(tmp_path):
@@ -81,7 +242,12 @@ def test_space_header_invalidates_array_and_device_queries(tmp_path):
         base_headers.headers + headers.headers,
         base_headers.dependencies + headers.dependencies,
     ))
-    primitive = replace(Points(3), space=space)
+    class CustomPoints(Points3):
+        @property
+        def space(self):
+            return space
+
+    primitive = CustomPoints()
     index = bvh.build(primitive, primitive.data([[0., 0., 0.]]))
 
     @wp.struct
@@ -144,8 +310,8 @@ def test_configure_query_kernel_replaces_registered_requirements(tmp_path):
                                 extra_cuda_preamble="#define CALLER_CUDA 1\n",
                                 extra_build_dependencies=(own_header,))
     wp.set_module_options({"extra_build_options": own, "enable_backward": False}, module=caller.module)
-    triangles = bind_nearest(bvh.IndexSpec(Triangles()))
-    points = bind_nearest(bvh.IndexSpec(Points(3)))
+    triangles = bind_nearest(bvh.IndexSpec(Triangles3()))
+    points = bind_nearest(bvh.IndexSpec(Points3()))
     configure_query_kernel(caller, triangles)
     first = wp.get_module_options(caller.module)["extra_build_options"]
     assert set(triangles.build_options.extra_build_dependencies) <= set(first.extra_build_dependencies)
@@ -162,12 +328,12 @@ def test_configure_query_kernel_replaces_registered_requirements(tmp_path):
     assert updated.extra_cuda_preamble == expected.extra_cuda_preamble
 
 
-def _open_boundary(dimension):
+def _open_boundary(dimension, primitive=None):
     if dimension == 2:
-        primitive = Segments(2)
+        primitive = Segments2() if primitive is None else primitive
         source = primitive.indexed([[0., 0.], [2., 0.]], [[0, 1]])
     else:
-        primitive = Triangles()
+        primitive = Triangles3() if primitive is None else primitive
         source = primitive.indexed([[0., 0., 0.], [2., 0., 0.], [0., 2., 0.]], [[0, 1, 2]])
     index = bvh.build(primitive, source)
     return index, prepare_boundary(index, source)
@@ -198,7 +364,8 @@ def test_silhouette_reloads_metric_header_in_both_entry_points(tmp_path, dimensi
         native: NativeHeaders
 
         def bind(self, primitive):
-            return replace(Euclidean().bind(primitive), native=ops_headers,
+            ops = Euclidean().bind(primitive)
+            return replace(ops, native=merge_native_headers(ops.native, ops_headers),
                            to_score=to_score, to_distance=to_distance)
 
     metric = Metric(metric_headers)
@@ -240,6 +407,97 @@ def test_silhouette_reloads_metric_header_in_both_entry_points(tmp_path, dimensi
     check(updated, 4.)
 
 
+@pytest.mark.parametrize("dimension", [2, 3])
+def test_robin_strategies_compile_without_geometry_headers(dimension):
+    if not wp.is_cuda_available():
+        pytest.skip("CUDA device required")
+    with jax.default_device(jax.devices("cuda")[0]):
+        index, boundary = _open_boundary(dimension)
+
+        class HeaderlessPrimitive(type(index.spec.primitive)):
+            native = None
+
+        point = jnp.array([1., 1.] if dimension == 2 else [0.5, 0.5, 1.])
+        expected = bind_robin_radius(index.spec)(prepare_robin(boundary, 1.), point, 10.)
+        primitive = HeaderlessPrimitive()
+        index, boundary = _open_boundary(dimension, primitive)
+        geometry = replace(primitive.robin_geometry, native=None)
+        metric = Euclidean.with_robin_geometry(geometry)
+        ops = metric.bind_robin(primitive)
+        assert ops.native is None
+        fresh = bind_robin_radius(index.spec, policy=ops)
+        assert bind_robin_radius(index.spec, metric=metric) is fresh
+        metadata = prepare_robin(boundary, 1.)
+        np.testing.assert_array_equal(fresh(metadata, point, 10.), expected)
+
+    closest = fresh.device
+    Geometry, Query = primitive.data_type, primitive.space.point_type
+
+    @wp.kernel(module="unique", enable_backward=False)
+    def caller(tree: DeviceTree, geometry: Geometry, core: BoundaryCore, features: SilhouetteMeta,
+               coefficients: CoefficientMeta, query: Query, values: wp.array(dtype=float)):
+        value, status = wp.static(closest)(query, 10., tree, geometry, core, features, coefficients)
+        values[0] = value
+        values[1] = float(status)
+
+    device = wp.get_device("cuda:0")
+    tree, geometry = metadata.data
+    args = (device_payload(DeviceTree, tree, device), device_payload(Geometry, geometry, device),
+            device_payload(BoundaryCore, metadata.core, device),
+            device_payload(SilhouetteMeta, metadata.silhouette, device),
+            device_payload(CoefficientMeta, metadata.coefficients, device), Query(*map(float, point)))
+    values, = run_kernel(caller, 1, args, [(2, float)], queries=(fresh,), device=device)
+    np.testing.assert_array_equal(values, expected)
+
+
+def test_silhouette_feature_record_headers_reach_array_and_device(tmp_path):
+    if not wp.is_cuda_available():
+        pytest.skip("CUDA device required")
+    device = wp.get_device("cuda:0")
+    headers, _ = _native_provider(tmp_path, "unfiltered_feature", "bool accept() { return true; }")
+
+    @wp.func_native("return unfiltered_feature::accept();")
+    def accept() -> bool: ...
+
+    with jax.default_device(jax.devices("cuda")[0]):
+        index, boundary = _open_boundary(2)
+        original = index.spec.primitive.silhouette_features
+        feature_primitive = original.feature_spec.primitive
+        Item = feature_primitive.item_type
+
+        @wp.func
+        def predicate(query: wp.vec2, item: Item):
+            return accept()
+
+        @dataclass(frozen=True)
+        class Predicate:
+            native = None
+
+            def bind(self, primitive, context):
+                return predicate
+
+        features = PredicateFeatures(original.build, original.feature_spec, original.schema,
+                                     native=headers, predicate=Predicate())
+        bound = bind_silhouette(index.spec, features=features)
+        expected = bind_silhouette(index.spec)(boundary, jnp.array([0., 1.]), 8.)
+        result = jax.jit(bound)(boundary, jnp.array([0., 1.]), 8.)
+        for actual, want in zip(result, expected, strict=True):
+            np.testing.assert_array_equal(actual, want)
+
+    closest = bound.device
+
+    @wp.kernel(module="unique", enable_backward=False)
+    def caller(tree: DeviceTree, meta: SilhouetteMeta, values: wp.array(dtype=float)):
+        point, distance, index, status = wp.static(closest)(wp.vec2(0., 1.), 8., tree, meta)
+        values[0] = distance
+        values[1] = float(status)
+
+    args = (device_payload(DeviceTree, index.data.tree, device),
+            device_payload(SilhouetteMeta, boundary.silhouette, device))
+    values, = run_kernel(caller, 1, args, [(2, float)], queries=(bound,), device=device)
+    np.testing.assert_array_equal(values, [1., 1.])
+
+
 def test_robin_reloads_metric_and_policy_headers(tmp_path):
     index, boundary = _open_boundary(2)
     metric_headers, metric_helper = _native_provider(
@@ -263,21 +521,16 @@ def test_robin_reloads_metric_and_policy_headers(tmp_path):
     class Metric:
         native: NativeHeaders
 
-        def bind(self, primitive):
-            return Euclidean().bind(primitive)
+        def bind_robin(self, primitive):
+            return RobinOps(wp.vec2, (2,), BoundaryCore, SilhouetteMeta, INDEXED_FEATURE_SCHEMA,
+                            Euclidean().bind(primitive).valid, CoarseNode(node), ItemLeaf(leaf),
+                            GeometryFeature(feature, feature_points), native=policy_headers)
 
-    @dataclass(frozen=True)
-    class Policy:
-        native: NativeHeaders
-
-        def bind(self, primitive, metric):
-            return RobinOps(wp.vec2, (2,), metric.bind(primitive).valid, node, leaf, feature)
-
-    metric, policy = Metric(metric_headers), Policy(policy_headers)
+    metric = Metric(metric_headers)
     metadata = prepare_robin(boundary, 1.)
 
     def bind():
-        return bind_robin_radius(index.spec, policy, metric)
+        return bind_robin_radius(index.spec, metric=metric)
 
     def check(query, expected):
         assert {metric_helper, policy_helper} <= set(query.build_options.extra_build_dependencies)
@@ -298,9 +551,9 @@ def test_robin_reloads_metric_and_policy_headers(tmp_path):
 
 
 def test_star_radius_replaces_cached_query_after_header_edit(tmp_path):
-    spec = bvh.IndexSpec(Segments(2))
-    adapter = spec.primitive.boundary_adapter
-    builtin_predicate = adapter.predicate
+    spec = bvh.IndexSpec(Segments2())
+    features = spec.primitive.silhouette_features
+    builtin_predicate = features.predicate
     headers, helper = _native_provider(tmp_path, "star_predicate", "bool enabled() { return true; }")
 
     @dataclass(frozen=True)
@@ -310,16 +563,16 @@ def test_star_radius_replaces_cached_query_after_header_edit(tmp_path):
         def bind(self, primitive, ops):
             return builtin_predicate.bind(primitive, ops)
 
-    adapter = replace(adapter, predicate=Predicate(headers))
-    bound = star_radius.bind(spec, adapter=adapter)
-    assert star_radius.bind(spec, adapter=adapter) is bound
+    features = replace(features, predicate=Predicate(headers))
+    bound = star_radius.bind(spec, features=features)
+    assert star_radius.bind(spec, features=features) is bound
     assert helper in bound.build_options.extra_build_dependencies
     previous = ref(bound)
     helper.write_text(helper.read_text().replace("true", "false"))
-    updated = star_radius.bind(spec, adapter=adapter)
+    updated = star_radius.bind(spec, features=features)
     assert updated is not bound
     assert updated.silhouette is not bound.silhouette
-    assert star_radius.bind(spec, adapter=adapter) is updated
+    assert star_radius.bind(spec, features=features) is updated
     del bound
     gc.collect()
     assert previous() is None
@@ -358,7 +611,7 @@ def test_native_result_and_boundary_policies_compose(tmp_path):
 
     result = ResultPolicy(Result, build, native=result_headers)
     classify = ClassificationOps(Meta, valid, event, native=boundary_headers)
-    primitive = Points(3)
+    primitive = Points3()
     index = bvh.build(primitive, primitive.data([[0., 0., 0.]]))
     tree, data = index.data
     with patch.object(wp, "kernel", side_effect=AssertionError("device-only binding created a Warp kernel")):
@@ -422,7 +675,7 @@ def test_native_radius_reduction_reloads_transitive_header(tmp_path, primitive_n
     if device_name == "cuda:0" and not wp.is_cuda_available():
         pytest.skip("CUDA device required")
     if primitive_name == "triangles":
-        primitive = Triangles()
+        primitive = Triangles3()
         face = np.array([[1., 0., 0.], [1., 1., 0.], [1., 0., 1.]], dtype=np.float32)
         raw = primitive.indexed(np.vstack((face, -face)), np.arange(6).reshape(2, 3))
     elif primitive_name == "quads":
@@ -430,10 +683,10 @@ def test_native_radius_reduction_reloads_transitive_header(tmp_path, primitive_n
         face = np.array([[1., 0., 0.], [1., 1., 0.], [1., 1., 1.], [1., 0., 1.]], dtype=np.float32)
         raw = QuadArrays(np.vstack((face, -face)), np.arange(8, dtype=np.int32).reshape(2, 4))
     elif primitive_name == "points2":
-        primitive = Points(2)
+        primitive = Points2()
         raw = primitive.data([[1., 0.], [-1., 0.]])
     else:
-        primitive = Segments(2)
+        primitive = Segments2()
         raw = primitive.data([[1., 0.], [-1., 0.]], [[1., 1.], [-1., -1.]])
     index = bvh.build(primitive, raw)
     Vec, Item, Geometry = primitive.space.point_type, primitive.item_type, primitive.data_type
@@ -535,3 +788,209 @@ def test_native_radius_reduction_reloads_transitive_header(tmp_path, primitive_n
     assert bind() is updated
     np.testing.assert_array_equal(run(updated), [7, 1])
     assert caller.module.get_module_hash() != caller_hash
+
+
+def test_robin_tuple_references_contribute_native_headers_and_cache_fingerprint(tmp_path):
+    headers, dependency = _native_provider(tmp_path, "tuple_refs", "int offset(int value) { return value; }")
+
+    @wp.func_native("return tuple_refs::offset(value);")
+    def offset(value: int) -> int: ...
+
+    @wp.func
+    def offset_at(features: SilhouetteMeta, node: int):
+        return offset(INDEXED_FEATURE_SCHEMA.offset_at(features, node))
+
+    class References(NamedTuple):
+        offset_at: wp.Function
+        count_at: wp.Function
+        reference_at: wp.Function
+        native: NativeHeaders
+
+    index, boundary = _open_boundary(2)
+    ops = Euclidean().bind_robin(index.spec.primitive)
+    schema = ops.references
+    references = References(offset_at, schema.count_at, schema.reference_at, headers)
+    policy = replace(ops, references=references)
+    first = bind_robin_radius(index.spec, policy)
+    assert bind_robin_radius(index.spec, policy) is first
+    assert dependency in first.build_options.extra_build_dependencies
+    metadata = prepare_robin(boundary, 0.)
+    point = jnp.array([0., 1.])
+    np.testing.assert_array_equal(first(metadata, point, 10.), [1., 1.])
+    dependency.write_text(dependency.read_text() + "\n")
+    second = bind_robin_radius(index.spec, policy)
+    assert second is not first
+    np.testing.assert_array_equal(second(metadata, point, 10.), [1., 1.])
+
+
+def test_native_record_providers_skip_classes():
+    @dataclass(frozen=True)
+    class Provider:
+        direct: object
+        sequence: tuple
+        native = None
+
+    instance = CoarseNode(Euclidean().bind_robin(Segments2()).node.coarse.bound)
+    root = Provider(CoarseNode, (CoarseNode, instance))
+    assert isinstance(CoarseNode, NativeHeaderProvider)
+    assert tuple(native_record_providers(CoarseNode)) == ()
+    assert tuple(native_record_providers(root)) == (root, instance)
+
+
+def test_native_record_providers_traverse_tuple_providers():
+    class Provider(NamedTuple):
+        nested: tuple
+        native: NativeHeaders | None
+
+    child = Provider((), Space2().native)
+    root = Provider(((child,), child), None)
+    assert tuple(native_record_providers(root)) == (root, child)
+
+
+def test_native_record_providers_traverse_dataclasses_without_native():
+    geometry = Segments2().robin_geometry
+    assert geometry.model.cone is INDEXED_CONE
+    assert tuple(native_record_providers(geometry)) == (geometry, INDEXED_CONE, INDEXED_FEATURE_SCHEMA)
+
+
+def test_native_record_providers_visit_back_references_once():
+    @dataclass(frozen=True)
+    class Provider:
+        native: NativeHeaders | None
+        parent: object = field(default=None, compare=False)
+
+    root = Provider(None)
+    child = Provider(Space2().native, root)
+    object.__setattr__(root, "parent", child)
+    assert tuple(native_record_providers(root)) == (root, child)
+
+
+def test_native_record_providers_keep_transient_fields_alive_during_walk():
+    @dataclass(frozen=True)
+    class Provider:
+        native = None
+
+    @dataclass
+    class Root:
+        first: object = None
+        second: object = None
+
+        def __getattribute__(self, name):
+            if name in ("first", "second"):
+                return Provider()
+            return super().__getattribute__(name)
+
+    walk = native_record_providers(Root())
+    first = ref(next(walk))
+    second = next(walk)
+    assert first() is not None
+    assert first() is not second
+    assert tuple(walk) == ()
+    assert first() is None
+
+
+def test_reused_robin_feature_carries_native_embedding_on_cuda(tmp_path):
+    if not wp.is_cuda_available():
+        pytest.skip("CUDA device required")
+    headers, dependency = _native_provider(tmp_path, "robin_embed", "float z() { return 0.0f; }")
+
+    @wp.func_native("return robin_embed::z();")
+    def z() -> float: ...
+
+    @wp.func
+    def embed(point: wp.vec2):
+        return wp.vec3(point[0], point[1], z())
+
+    class NativeSpace(Space2):
+        embed_point = embed
+        native = headers
+
+    class Source(Segments2):
+        space = NativeSpace()
+
+    class Target(Segments2):
+        native = None
+
+    with jax.default_device(jax.devices("cuda")[0]):
+        index, boundary = _open_boundary(2, Target())
+        policy = Euclidean().bind_robin(index.spec.primitive)
+        feature = Euclidean().bind_robin(Source()).feature
+        query = bind_robin_radius(index.spec, replace(policy, feature=feature))
+        assert dependency in query.build_options.extra_build_dependencies
+        np.testing.assert_array_equal(query(prepare_robin(boundary, 0.), jnp.array([0., 1.]), 10.), [1., 1.])
+
+
+def test_reused_angular_endpoints_carry_native_projection_on_cuda(tmp_path):
+    if not wp.is_cuda_available():
+        pytest.skip("CUDA device required")
+    headers, dependency = _native_provider(tmp_path, "endpoint_project", "float x(float value) { return value; }")
+
+    @wp.func_native("return endpoint_project::x(value);")
+    def x(value: float) -> float: ...
+
+    @wp.func
+    def project(point: wp.vec3):
+        return wp.vec2(x(point[0]), point[1])
+
+    class NativeSpace(Space2):
+        project_point = project
+        native = headers
+
+    with jax.default_device(jax.devices("cuda")[0]):
+        index, boundary = _open_boundary(2)
+        features = index.spec.primitive.silhouette_features
+        target = VertexFeatures(Space2())
+        features = replace(features, feature_spec=bvh.IndexSpec(target))
+        metric = Angular.with_endpoints(VertexFeatures(NativeSpace()).endpoints)
+        query = bind_silhouette(index.spec, metric, features=features)
+        assert target.native is None
+        assert dependency in query.build_options.extra_build_dependencies
+        point = jnp.array([[0., 1.], [0., -1.]])
+        expected = bind_silhouette(index.spec, Angular())(boundary, point, 10.)
+        result = query(boundary, point, 10.)
+        for actual, want in zip(result, expected, strict=True):
+            np.testing.assert_array_equal(actual, want)
+        assert int(result[-1]) == 1
+
+
+def test_composed_binders_validate_native_declarations_before_merging(tmp_path):
+    headers, _ = _native_provider(tmp_path, "validated", "int value() { return 1; }")
+    primitive = Segments2()
+    spec = bvh.IndexSpec(primitive)
+    metric_ops = Euclidean().bind(primitive)
+    robin_ops = Euclidean().bind_robin(primitive)
+
+    class InvalidMetric:
+        native = headers
+
+        def bind(self, primitive):
+            return replace(metric_ops, native=False)
+
+        def bind_robin(self, primitive):
+            return replace(robin_ops, native=False)
+
+    with pytest.raises(TypeError, match="native must be a NativeHeaders declaration"):
+        bind_nearest(spec, InvalidMetric())
+    with pytest.raises(TypeError, match="native must be a NativeHeaders declaration"):
+        bind_robin_radius(spec, metric=InvalidMetric())
+    with pytest.raises(TypeError, match="native must be a NativeHeaders declaration"):
+        bind_euclidean_robin(primitive, metric_ops, replace(primitive.robin_geometry, native=False))
+    with pytest.raises(TypeError, match="require MetricOps"):
+        bind_euclidean_robin(primitive, object(), primitive.robin_geometry)
+
+
+def test_robin_records_validate_native_declarations_at_construction():
+    ops = Euclidean().bind_robin(Segments2())
+    surface = Euclidean().bind_robin(Triangles3())
+    @wp.func
+    def convert(value: float):
+        return value
+
+    for record in (ops, ops.node, ops.node.coarse, ops.leaf, ops.feature, INDEXED_CONE,
+                   surface.node, surface.leaf, surface.feature, ConvertedScores(convert, convert)):
+        with pytest.raises(TypeError, match="native must be a NativeHeaders declaration"):
+            replace(record, native=False)
+    with pytest.raises(TypeError, match="native must be a NativeHeaders declaration"):
+        DataNode(ops.node.refine, native=False)
+    with pytest.raises(TypeError, match="native must be a NativeHeaders declaration"):
+        FusedNode(surface.node.visit, native=False)

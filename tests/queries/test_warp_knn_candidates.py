@@ -10,7 +10,7 @@ import pytest
 wp = pytest.importorskip("warp")
 
 from sengi.metrics.nearest import Euclidean
-from sengi.primitives.points import Points
+from sengi.primitives.points import Points3
 from sengi.queries.knn import bind as bind_knn  # noqa: E402
 from sengi.bvh import Config  # noqa: E402
 
@@ -29,7 +29,7 @@ def zero_bound(query: wp.vec3, lower: wp.vec3, upper: wp.vec3):
 @pytest.mark.parametrize("cache_bounds", [False, True])
 @pytest.mark.parametrize("return_points", [False, True])
 def test_signed_zero_ties_across_candidate_storage_sizes(k, cache_bounds, return_points):
-    primitive = Points()
+    primitive = Points3()
     rng = np.random.default_rng(248)
     points = rng.normal(size=(97, 3)).astype(np.float32)
     index = bvh.build(primitive, primitive.data(points), config=Config(leaf_size_threshold=1))
@@ -63,7 +63,7 @@ class InvalidConversion:
 
 @pytest.mark.parametrize("k", [3, 65])
 def test_conversion_failure_clears_previously_written_results(k):
-    primitive = Points()
+    primitive = Points3()
     points = np.zeros((97, 3), np.float32)
     points[:, 0] = np.arange(len(points))
     index = bvh.build(primitive, primitive.data(points))

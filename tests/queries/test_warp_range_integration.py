@@ -7,7 +7,7 @@ import pytest
 import warp as wp
 from sengi.bvh.device_tree import DeviceTree
 from sengi.metrics.nearest import Euclidean
-from sengi.primitives.points import Points
+from sengi.primitives.points import Points2, Points3
 from sengi.queries.radius import bind as bind_radius
 from sengi.bvh import Config
 from sengi.warp.device import configure_query_kernel
@@ -22,7 +22,7 @@ def test_counts_against_brute_force_and_vmap(dimension, cached, packed, grouped)
     points = rng.uniform(-1, 1, (67, dimension)).astype(np.float32)
     queries = rng.uniform(-1.5, 1.5, (2, 17, dimension)).astype(np.float32)
     radii = np.linspace(0.0, 1.7, 34, dtype=np.float32).reshape(2, 17)
-    primitive = Points(dimension)
+    primitive = (Points2() if dimension == 2 else Points3())
     index = bvh.build(primitive, primitive.data(points), config=Config(leaf_size_threshold=3))
     query = bind_radius(index.spec, Euclidean(), mode="count", cache_bounds=cached,
                         packed_nodes=packed, group_leaves=grouped)
@@ -36,7 +36,7 @@ def test_counts_against_brute_force_and_vmap(dimension, cached, packed, grouped)
 
 
 def test_typed_reference_callbacks_compile_and_mutate_caller_state():
-    primitive = Points()
+    primitive = Points3()
     tree, geometry = bvh.build(primitive, primitive.data([[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]])).data
     Geometry = primitive.data_type
     reduce_fn, walk_fn = reduction.device, traversal.device
@@ -66,7 +66,7 @@ def test_configure_kernel_with_standalone_traversal(device):
     if device == "cuda:0" and not wp.is_cuda_available():
         pytest.skip("CUDA device required")
 
-    primitive = Points()
+    primitive = Points3()
     points = primitive.data([[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]])
     tree, _ = bvh.build(primitive, points, config=Config(leaf_size_threshold=1)).data
     walk = traversal.device

@@ -1,16 +1,20 @@
 """Point primitive specifications."""
-from functools import lru_cache
-from typing import Any, Literal, overload
+from dataclasses import dataclass
+from typing import Any, Callable, Generic, TypeVar
 
 import warp as wp
+import jax
+from jax.typing import ArrayLike
+from numpy.typing import NDArray
+import numpy as np
 
-from sengi.metrics.nearest import projected_euclidean
+from sengi.metrics.nearest import EndpointOps, EuclideanOps, projected_euclidean
 from sengi.geometry.packing import array_bounds, array_data, array_pack
 from sengi.geometry.space import Space2, Space3
 from sengi.primitives.points.types import PointsData2, PointsData3, PointsArrays2, PointsArrays3, PointItem2, PointItem3
-from sengi.primitives.spec import ArrayPrimitive
+from sengi.queries.region import RegionIntersectionPolicy
 from sengi.warp.arrays import load_array
-from sengi.warp.contracts import TraversalHints, as_warp_function
+from sengi.warp.contracts import SpaceSpec, TraversalHints, WarpFunction, WarpType, as_warp_function
 
 
 @wp.func
@@ -20,44 +24,26 @@ def _inside(p: wp.vec3, lo: wp.vec3, hi: wp.vec3) -> bool:
             lo[2] <= p[2] and p[2] <= hi[2])
 
 
-@wp.func
-def point2_intersects(data: PointsData2, slot: int, lo: wp.vec3, hi: wp.vec3) -> bool:
-    a = load_array(data.a, slot)
-    return _inside(wp.vec3(a[0], a[1], 0.0), lo, hi)
+H = TypeVar("H", PointsArrays2, PointsArrays3)
+D = TypeVar("D")
+I = TypeVar("I")
+P = TypeVar("P")
 
 
-@wp.func
-def point3_intersects(data: PointsData3, slot: int, lo: wp.vec3, hi: wp.vec3) -> bool:
-    return _inside(load_array(data.a, slot), lo, hi)
+@dataclass(frozen=True)
+class _Binding(Generic[H, D, I, P]):
+    prepare_data: Callable[[ArrayLike], H]
+    data_type: WarpType[D]
+    item_type: WarpType[I]
+    load: WarpFunction[[D, int], I]
+    bounds_of_item: WarpFunction[[I], tuple[wp.vec3, wp.vec3]]
+    euclidean: EuclideanOps[D, I, P, P]
+    endpoints: EndpointOps[I, P]
+    region: RegionIntersectionPolicy[D]
 
 
-def _point_bounds(data: PointsArrays2 | PointsArrays3):
-    return array_bounds(data.a)
-
-
-@overload
-def Points(dimension: Literal[2]) -> ArrayPrimitive[PointsArrays2, PointsData2, PointItem2, wp.vec2]: ...
-@overload
-def Points(dimension: Literal[3] = 3) -> ArrayPrimitive[PointsArrays3, PointsData3, PointItem3, wp.vec3]: ...
-@overload
-def Points(dimension: int) -> ArrayPrimitive[Any, Any, Any, Any]: ...
-def Points(dimension: int = 3) -> ArrayPrimitive[Any, Any, Any, Any]:
-    return _points(dimension)
-
-
-@lru_cache(maxsize=None)
-def _points(dimension: int) -> ArrayPrimitive[Any, Any, Any, Any]:
-    if dimension not in (2, 3):
-        raise ValueError("points support 2D or 3D")
-    space = Space2() if dimension == 2 else Space3()
-    Vec = space.point_type
-    Data, Payload, Item = (
-        (PointsData2, PointsArrays2, PointItem2) if dimension == 2
-        else (PointsData3, PointsArrays3, PointItem3)
-    )
-    from sengi.queries.region import RegionIntersectionPolicy
-
-    embed = space.embed_point
+def _bind(space: SpaceSpec[P], Payload: Callable[..., H], Data: WarpType[D], Item: WarpType[I]) -> _Binding[H, D, I, P]:
+    Vec, embed = space.point_type, space.embed_point
 
     @wp.func
     def load(data: Data, index: int):
@@ -71,19 +57,100 @@ def _points(dimension: int) -> ArrayPrimitive[Any, Any, Any, Any]:
         return point, point
 
     @wp.func
-    def endpoints(item: Any):
+    def intersects(data: Data, slot: int, lo: wp.vec3, hi: wp.vec3) -> bool:
+        point = embed(load_array(data.a, slot))
+        return _inside(point, lo, hi)
+
+    @wp.func
+    def endpoints(item: Item):
         return item.a, item.a
 
     @wp.func
-    def closest(query: Vec, item: Any):
+    def closest(query: Vec, item: Item):
         return item.a
 
-    return ArrayPrimitive(
-        space=space, data_type=Data, item_type=Item,
-        region_policy=RegionIntersectionPolicy(as_warp_function(point2_intersects if dimension == 2 else point3_intersects)),
-        load=as_warp_function(load), bounds_of_item=as_warp_function(bounds_of_item),
-        host_bounds=_point_bounds, host_pack=array_pack,
-        euclidean=projected_euclidean(space, Data, load, closest), segment_endpoints=as_warp_function(endpoints),
-        traversal_hints=TraversalHints(grouped_leaves=True), name="points",
-        prepare_data=array_data(Payload, dimension, 1, "points"),
-    )
+    prepare = array_data(Payload, space.dimension, 1, "points")
+    return _Binding(prepare, Data, Item, as_warp_function(load), as_warp_function(bounds_of_item),
+                    projected_euclidean(space, Data, load, closest),
+                    EndpointOps(as_warp_function(endpoints)), RegionIntersectionPolicy(as_warp_function(intersects)))
+
+
+@dataclass(frozen=True)
+class _Points(Generic[H, D, I, P]):
+    @property
+    def _binding(self) -> _Binding[H, D, I, P]:
+        raise NotImplementedError
+
+    @property
+    def data_type(self) -> WarpType[D]:
+        return self._binding.data_type
+
+    @property
+    def item_type(self) -> WarpType[I]:
+        return self._binding.item_type
+
+    @property
+    def load(self) -> WarpFunction[[D, int], I]:
+        return self._binding.load
+
+    @property
+    def bounds_of_item(self) -> WarpFunction[[I], tuple[wp.vec3, wp.vec3]]:
+        return self._binding.bounds_of_item
+
+    @property
+    def euclidean(self) -> EuclideanOps[D, I, P, P]:
+        return self._binding.euclidean
+
+    @property
+    def endpoints(self) -> EndpointOps[I, P]:
+        return self._binding.endpoints
+
+    @property
+    def region(self) -> RegionIntersectionPolicy[D]:
+        return self._binding.region
+
+    traversal_hints = TraversalHints(grouped_leaves=True)
+    native = None
+
+    def data(self, points: ArrayLike) -> H:
+        return self._binding.prepare_data(points)
+
+    def bounds(self, data: H) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+        return array_bounds(data.a)
+
+    def pack(self, data: H, ids: NDArray[np.integer[Any]] | jax.Array) -> H:
+        return array_pack(data, ids)
+
+
+_SPACE2 = Space2()
+_BINDING2 = _bind(_SPACE2, PointsArrays2, PointsData2, PointItem2)
+
+
+@dataclass(frozen=True)
+class Points2(_Points[PointsArrays2, PointsData2, PointItem2, wp.vec2]):
+    """2D points."""
+
+    @property
+    def _binding(self) -> _Binding[PointsArrays2, PointsData2, PointItem2, wp.vec2]:
+        return _BINDING2
+
+    @property
+    def space(self) -> Space2:
+        return _SPACE2
+
+
+_SPACE3 = Space3()
+_BINDING3 = _bind(_SPACE3, PointsArrays3, PointsData3, PointItem3)
+
+
+@dataclass(frozen=True)
+class Points3(_Points[PointsArrays3, PointsData3, PointItem3, wp.vec3]):
+    """3D points."""
+
+    @property
+    def _binding(self) -> _Binding[PointsArrays3, PointsData3, PointItem3, wp.vec3]:
+        return _BINDING3
+
+    @property
+    def space(self) -> Space3:
+        return _SPACE3

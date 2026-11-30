@@ -1,12 +1,13 @@
 """Statically bound metric operations in a common float32 score domain."""
 from dataclasses import dataclass, field
-from typing import Generic, Protocol, TypeVar, runtime_checkable
+from typing import Any, Generic, Protocol, TypeVar, runtime_checkable
 
 import warp as wp
 
 from sengi.warp.contracts import (
-    DevicePrimitiveSpec, PrimitiveSpec, TraversalHints, WarpFunction, WarpType, PointPair, SpaceSpec,
+    Capability, DevicePrimitiveSpec, PrimitiveSpec, TraversalHints, WarpFunction, WarpType, PointPair, SpaceSpec,
 )
+from sengi.metrics.robin import RobinGeometryDevicePrimitive, RobinGeometryOps, RobinOps
 from sengi.warp.native import NativeHeaderProvider, NativeHeaders
 
 from sengi.bvh.device_tree import DeviceTree
@@ -40,6 +41,7 @@ class ItemCull(Generic[QueryT]):
 @dataclass(frozen=True)
 class Viewpoint(Generic[QueryT]):
     project: WarpFunction[[QueryT], wp.vec3]
+    native: NativeHeaders | None = None
 
 
 @dataclass(frozen=True)
@@ -110,6 +112,108 @@ class EuclideanPrimitiveSpec(PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT
     """A host-packable primitive with Euclidean distance operations."""
 
 
+CD = TypeVar("CD")
+FD = TypeVar("FD")
+
+
+class EuclideanRobinPrimitive(EuclideanPrimitive[DeviceDataT, ItemT, CandidateT, PointT],
+                              RobinGeometryDevicePrimitive[DeviceDataT, ItemT, PointT, CD, FD],
+                              Protocol[DeviceDataT, ItemT, CandidateT, PointT, CD, FD]):
+    """Device primitive with Euclidean projection and Robin geometry."""
+
+
+@runtime_checkable
+class _HasEuclidean(Protocol):
+    @property
+    def euclidean(self) -> EuclideanOps[Any, Any, Any, Any]: ...
+
+
+EUCLIDEAN = Capability(_HasEuclidean, lambda provider: provider.euclidean, EuclideanOps)
+
+H = TypeVar("H")
+D = TypeVar("D")
+I = TypeVar("I")
+P = TypeVar("P")
+
+
+@dataclass(frozen=True)
+class EndpointOps(Generic[I, P]):
+    endpoints: WarpFunction[[I], tuple[P, P]]
+    native: NativeHeaders | None = None
+
+@dataclass(frozen=True)
+class AdjacentNormalOps(Generic[I]):
+    sides: WarpFunction[[I], tuple[wp.vec3, wp.vec3, wp.vec3]]
+    native: NativeHeaders | None = None
+
+@runtime_checkable
+class _HasEndpoint(Protocol):
+    @property
+    def endpoints(self) -> EndpointOps[Any, Any]: ...
+
+
+ENDPOINTS = Capability(_HasEndpoint, lambda provider: provider.endpoints, EndpointOps)
+
+
+@runtime_checkable
+class EndpointDevicePrimitive(DevicePrimitiveSpec[D, I, P], Protocol[D, I, P]):
+    @property
+    def endpoints(self) -> EndpointOps[I, P]: ...
+
+
+class EndpointPrimitive(PrimitiveSpec[H, D, I, P], EndpointDevicePrimitive[D, I, P],
+                       Protocol[H, D, I, P]):
+    """Host-packable provider of endpoints operations."""
+
+@runtime_checkable
+class _HasAdjacentNormal(Protocol):
+    @property
+    def adjacent_normals(self) -> AdjacentNormalOps[Any]: ...
+
+
+ADJACENT_NORMALS = Capability(_HasAdjacentNormal, lambda provider: provider.adjacent_normals, AdjacentNormalOps)
+
+
+@runtime_checkable
+class AdjacentNormalDevicePrimitive(DevicePrimitiveSpec[D, I, P], Protocol[D, I, P]):
+    @property
+    def adjacent_normals(self) -> AdjacentNormalOps[I]: ...
+
+
+class AdjacentNormalPrimitive(PrimitiveSpec[H, D, I, P], AdjacentNormalDevicePrimitive[D, I, P],
+                       Protocol[H, D, I, P]):
+    """Host-packable provider of adjacent normals operations."""
+
+
+class EndpointNormalPrimitive(
+    EndpointPrimitive[H, D, I, P], AdjacentNormalPrimitive[H, D, I, P],
+    Protocol[H, D, I, P],
+):
+    """Host-packable endpoints and adjacent normals for Angular and Silhouette."""
+
+
+class EuclideanNormalDevicePrimitive(
+    EuclideanPrimitive[D, I, CandidateT, P], AdjacentNormalDevicePrimitive[D, I, P],
+    Protocol[D, I, CandidateT, P],
+):
+    """Euclidean geometry with adjacent normals for silhouette predicates."""
+
+
+class EuclideanNormalPrimitive(
+    PrimitiveSpec[H, D, I, P], EuclideanNormalDevicePrimitive[D, I, CandidateT, P],
+    Protocol[H, D, I, CandidateT, P],
+):
+    """Host-packable Euclidean geometry with adjacent normals."""
+
+
+class EuclideanRobinPrimitiveSpec(
+    PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT],
+    EuclideanRobinPrimitive[DeviceDataT, ItemT, CandidateT, PointT, CD, FD],
+    Protocol[HostDataT, DeviceDataT, ItemT, CandidateT, PointT, CD, FD],
+):
+    """Host-packable provider of Euclidean and Robin geometry."""
+
+
 @dataclass(frozen=True)
 class NearestCallbacks(Generic[ItemT, PointT]):
     evaluate: WarpFunction[[PointT, ItemT], tuple[PointT, float]]
@@ -121,25 +225,52 @@ class NearestCallbacks(Generic[ItemT, PointT]):
 @dataclass(frozen=True)
 class Euclidean:
     native: NativeHeaders | None = field(default=None, init=False)
+    def bind(self, primitive: EuclideanPrimitive[D, I, CandidateT, P]) -> MetricOps[P, D, I, CandidateT, P]: ...
+    def bind_robin(self, primitive: EuclideanRobinPrimitive[D, I, CandidateT, P, CD, FD]) -> RobinOps[P, D, I, CD, FD]: ...
+    @staticmethod
+    def with_ops(ops: EuclideanOps[D, I, CandidateT, P]) -> Metric[DevicePrimitiveSpec[D, I, P], P, D, I, CandidateT, P]: ...
+    @staticmethod
+    def with_robin_geometry(geometry: RobinGeometryOps[D, I, P, CD, FD]
+                            ) -> _ExplicitRobinGeometry[D, I, P, CD, FD]: ...
 
-    def bind(self, primitive: EuclideanPrimitive[DeviceDataT, ItemT, CandidateT, PointT]) -> MetricOps[PointT, DeviceDataT, ItemT, CandidateT, PointT]: ...
+
+class _ExplicitRobinGeometry(Generic[D, I, P, CD, FD]):
+    native: NativeHeaders | None
+    def bind_robin(self, primitive: EuclideanPrimitive[D, I, CandidateT, P]) -> RobinOps[P, D, I, CD, FD]: ...
+
 
 @dataclass(frozen=True)
 class Angular:
     native: NativeHeaders | None = field(default=None, init=False)
+    def bind(self, primitive: EndpointDevicePrimitive[D, I, P]) -> MetricOps[PointPair, D, I, P, P]: ...
+    @staticmethod
+    def with_endpoints(ops: EndpointOps[I, P]) -> _ExplicitAngular[I, P]: ...
 
-    def bind(self, primitive: DevicePrimitiveSpec[DeviceDataT, ItemT, PointT]) -> MetricOps[PointPair, DeviceDataT, ItemT, PointT, PointT]: ...
+
+class _ExplicitAngular(Generic[I, P]):
+    native: NativeHeaders | None
+    def bind(self, primitive: DevicePrimitiveSpec[D, I, P]) -> MetricOps[PointPair, D, I, P, P]: ...
+
 
 @dataclass(frozen=True)
 class Silhouette:
     native: NativeHeaders | None = field(default=None, init=False)
+    def bind(self, primitive: AdjacentNormalDevicePrimitive[D, I, P],
+             context: PredicateContext[QueryT]) -> WarpFunction[[QueryT, I], bool]: ...
+    @staticmethod
+    def with_adjacent_normals(ops: AdjacentNormalOps[I]) -> _ExplicitSilhouette[I]: ...
 
-    def bind(self, primitive: DevicePrimitiveSpec[DeviceDataT, ItemT, PointT],
-             context: PredicateContext[QueryT]) -> WarpFunction[[QueryT, ItemT], bool]: ...
+
+class _ExplicitSilhouette(Generic[I]):
+    native: NativeHeaders | None
+    def bind(self, primitive: DevicePrimitiveSpec[D, I, P],
+             context: PredicateContext[QueryT]) -> WarpFunction[[QueryT, I], bool]: ...
+
 
 def projected_euclidean(space: SpaceSpec[PointT], Geometry: WarpType[DeviceDataT],
                         load: WarpFunction[[DeviceDataT, int], ItemT],
-                        closest: WarpFunction[[PointT, ItemT], PointT]) -> EuclideanOps[DeviceDataT, ItemT, PointT, PointT]: ...
+                        closest: WarpFunction[[PointT, ItemT], PointT], *,
+                        native: NativeHeaders | None = ...) -> EuclideanOps[DeviceDataT, ItemT, PointT, PointT]: ...
 def slot_evaluator(Query: WarpType[QueryT], Geometry: WarpType[DeviceDataT],
                    load: WarpFunction[[DeviceDataT, int], ItemT],
                    evaluate_item: WarpFunction[[QueryT, ItemT, float], tuple[CandidateT, float]]) -> WarpFunction[[QueryT, DeviceDataT, int, float], tuple[CandidateT, float]]: ...

@@ -1,5 +1,5 @@
 """Host specialization of metric evaluation and traversal callbacks."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from threading import RLock
 from typing import Any, TypeVar
@@ -9,7 +9,9 @@ import warp as wp
 from sengi.metrics.nearest import Euclidean, Metric, MetricOps, NearestCallbacks, Predicate, PredicateContext
 from sengi.bvh.device_tree import DeviceTree
 from sengi.warp.contracts import TraversalHints
-from sengi.warp.native import NativeHeaderProvider
+from sengi.warp.native import (
+    NativeHeaderProvider, NativeHeaders, merge_native_headers, native_record_providers, resolve_native_headers,
+)
 
 
 PrimitiveT = TypeVar("PrimitiveT")
@@ -17,7 +19,6 @@ PrimitiveT = TypeVar("PrimitiveT")
 
 @dataclass(frozen=True)
 class MetricFunctions:
-    accepts: wp.Function | None
     item_test: wp.Function | None
     bounds: wp.Function
     resume: wp.Function
@@ -54,16 +55,52 @@ def _bind_metric(primitive, metric):
         raise TypeError("Metric.bind must return MetricOps")
     if not isinstance(ops.traversal_hints, TraversalHints):
         raise TypeError("MetricOps.traversal_hints must be a TraversalHints record")
-    return ops
+    native = resolve_native_headers(metric)
+    ops_native = resolve_native_headers(ops)
+    if native is None or native == ops_native:
+        return ops
+    return replace(ops, native=merge_native_headers(ops_native, native))
 
 
-def metric_native_providers(ops: MetricOps[Any, Any, Any, Any, Any], metric: NativeHeaderProvider,
-                            predicate: Predicate[Any, Any, Any] | wp.Function | None
-                            ) -> tuple[NativeHeaderProvider, ...]:
-    providers = (ops, *ops.node_filters, *ops.node_refinements, metric)
-    if predicate is None or isinstance(predicate, wp.Function):
-        return providers
-    return (*providers, predicate)
+@dataclass(frozen=True)
+class BoundPredicate:
+    """The item predicate callback and its complete native requirements."""
+
+    accepts: wp.Function
+    native: NativeHeaders | None
+
+
+def bind_predicate(primitive, predicate, ops):
+    if predicate is None or isinstance(predicate, BoundPredicate):
+        return predicate
+    context = PredicateContext(ops.query_type, ops.viewpoint)
+    with _BIND_LOCK:
+        return _bind_predicate(primitive, predicate, context)
+
+
+@lru_cache(maxsize=None)
+def _bind_predicate(primitive, predicate, context):
+    if isinstance(predicate, wp.Function):
+        accepts = predicate
+        native = None
+    else:
+        if not isinstance(predicate, Predicate) or not callable(predicate.bind):
+            raise TypeError("predicate must be a decorated Warp function or implement Predicate.bind "
+                            "and declare a native attribute")
+        accepts = predicate.bind(primitive, context)
+        if not isinstance(accepts, wp.Function):
+            raise TypeError("Predicate.bind must return a decorated Warp function")
+        native = resolve_native_headers(predicate)
+    if isinstance(accepts, NativeHeaderProvider):
+        callback_native = resolve_native_headers(accepts)
+        native = merge_native_headers(native, callback_native)
+    return BoundPredicate(accepts, native)
+
+
+def metric_native_providers(ops: MetricOps[Any, Any, Any, Any, Any],
+                            predicate: BoundPredicate | None) -> tuple[NativeHeaderProvider, ...]:
+    providers = tuple(native_record_providers(ops))
+    return providers if predicate is None else (*providers, predicate)
 
 
 def _node_stage(Query, Geometry, previous, test, refine):
@@ -89,16 +126,7 @@ def _node_stage(Query, Geometry, previous, test, refine):
 
 
 @lru_cache(maxsize=None)
-def metric_functions(primitive, ops, predicate, Context, State):
-    accepts = predicate
-    if predicate is not None and not isinstance(predicate, wp.Function):
-        if not isinstance(predicate, Predicate) or not callable(predicate.bind):
-            raise TypeError("predicate must be a decorated Warp function or implement Predicate.bind "
-                            "and declare a native attribute")
-        accepts = predicate.bind(primitive, PredicateContext(ops.query_type, ops.viewpoint))
-        if not isinstance(accepts, wp.Function):
-            raise TypeError("Predicate.bind must return a decorated Warp function")
-
+def metric_functions(primitive, ops, Context, State):
     node_bound = ops.node_bound
     Query, Geometry = ops.query_type, primitive.data_type
     node_test = None
@@ -137,4 +165,4 @@ def metric_functions(primitive, ops, predicate, Context, State):
 
         item_test = test_item
 
-    return MetricFunctions(accepts, item_test, bounds, resume)
+    return MetricFunctions(item_test, bounds, resume)

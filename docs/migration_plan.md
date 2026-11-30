@@ -444,10 +444,24 @@ The verification commands, per-kernel comparisons, and release notes are in
 
 ### 7. Capabilities and per-dimension primitive classes
 
-Start with a proposal for owner approval. It must include a minimal
-pyright-strict fixture that proves the typing pattern before any code is
-migrated: `bvh.build` keeping `P`, parameterized metric and predicate
-protocols, and the implicit and explicit binder forms.
+Proposal approved by the owner on 2026-11-30. Quads3 lands only after the
+precision proof, closed-cap and ray behavior, and practical GPU cost gates
+pass. Otherwise phase 7 ends after sub-commit 3 and Quads3 is follow-up work.
+Exact box intersection and area sampling for bilinear quads are deferred.
+
+Sub-commit 1 migrates the existing primitives and consumers. It replaces
+the descriptor hierarchy and boundary adapter, types the implicit and
+explicit capability forms, and threads one `IndexSpec` through each build.
+The existing geometry support is exercised through the public binders and
+the foreign extension tests.
+
+Verification passed 883 tests and all 14 architecture checks. Strict Pyright
+reported zero valid diagnostics and 215 expected negative diagnostics.
+Of 103 compiled cases, 88 match the normalized CUDA and 101 match the
+normalized PTX from `e972b10`. The owner accepted the two Robin PTX differences
+and the two device star-radius CUDA-only differences. All 103 normalized CUDA
+and PTX outputs match the sixth-round candidate. The focused GPU timings for
+the accepted kernels found no regression under the three-run threshold.
 
 The proposal also covers:
 - the protocol list and attribute names
@@ -456,7 +470,7 @@ The proposal also covers:
   feature construction, connectivity, and sampling weights, and how a
   sampling-only primitive and an explicit instance reach preparation and
   query binding
-- `RobinOps`' optional hooks
+- `RobinOps` node, leaf, feature, and score strategies
 - the `Quads3` methods listed below
 
 Implementation:
@@ -497,8 +511,6 @@ Implementation:
       method
     - ray intersection (Reshetov, Ray Tracing Gems 2019, as in pbrt-v4)
     - the closest-point solver, with a proven float32 error bound
-    - box overlap for exact region tests
-    - the area measure for sampling
     - its benchmark cost against `PlanarQuads3` and two triangles
   - `Discs2`: filled discs with a center and radius per item. It implements
     Euclidean distance (zero inside), rays, and region without native
@@ -546,8 +558,8 @@ Implemented after phase 6.
   checker covers comparisons on `__name__`. `overlap.bind` passes normalized
   arguments to its cached factory.
 
-Primitive capability probes and the boundary adapter policy lookup remain
-part of phase 7.
+Phase 7 removes the remaining primitive capability probes and replaces
+boundary adapter policy lookup.
 
 Verification on GPU 0 passed with 782 tests and two Warp ctypes deprecation
 warnings. The architecture checker passed all 10 tests with 11 baseline
@@ -631,7 +643,7 @@ Benchmark boundary sampling against FCPW.
     - `IndexData.spec` removed
     - `prepare_boundary` moved to `sengi.boundary.prepare`
     - `ClassificationOps` moved to `sengi.boundary.classification`, and
-      `RobinOps` to `sengi.boundary.robin`
+      `RobinOps` to `sengi.metrics.robin`
     - moved modules: `primitives.data`, `items`, `packing`, `geometry`,
       `device`, `region`, `spec`, and `boundary.silhouette_edges`
   - **Behaviour changes:** float32 triangle scoring for kNN, radius, and

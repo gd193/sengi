@@ -174,10 +174,11 @@ class Space2:
     point_pair_shape: tuple[Literal[2], int] = (2, 2)
     point_pair_type: WarpType[PointPair] = _PAIR2
     embed_point = _embed2
+    embed_direction = _embed2
     project_point = _project2
     point_pair_row = _pair_row2
     prepare_ray = _prepare_ray2
-    ray_box = DirectRayBox("interval", as_warp_function(_ray_box2))
+    ray_box = DirectRayBox("interval", as_warp_function(_ray_box2), native=_SPACE_HEADERS)
     forward_ray_box = ray_box
     valid_ray = as_warp_function(_valid_ray2)
     conservative_box_score = as_warp_function(_conservative_box_score2)
@@ -202,13 +203,14 @@ class Space3:
     point_pair_shape: tuple[Literal[2], int] = (2, 3)
     point_pair_type: WarpType[PointPair] = _PAIR3
     embed_point = _identity3
+    embed_direction = _identity3
     project_point = _identity3
     point_pair_row = _pair_row3
     prepare_ray = _prepare_ray3
-    ray_box = DirectRayBox("interval", as_warp_function(_ray_box3))
+    ray_box = DirectRayBox("interval", as_warp_function(_ray_box3), native=_SPACE_HEADERS)
     forward_ray_box = PreparedRayBox(
         "forward_inverse", wp.vec3, as_warp_function(_first_ray_inverse),
-        _first_ray_needs_fallback, as_warp_function(_first_ray_box), ray_box.intersect,
+        _first_ray_needs_fallback, as_warp_function(_first_ray_box), ray_box.intersect, native=_SPACE_HEADERS,
     )
     valid_ray = as_warp_function(_valid_ray3)
     box_score = _box_score3

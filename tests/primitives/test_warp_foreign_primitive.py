@@ -1,7 +1,7 @@
 """An indexed convex quad supplies its own primitive and boundary operations."""
-from dataclasses import dataclass, field
 from pathlib import Path
 import shutil
+import sys
 from typing import NamedTuple
 
 import jax
@@ -12,15 +12,13 @@ import pytest
 wp = pytest.importorskip("warp")
 
 from sengi import bvh
-from sengi.geometry.space import Space3
 from sengi.boundary.prepare import prepare_boundary
 from sengi.queries import boundary_sample, classification, region
-from sengi.boundary.data import BoundaryAdapter
+from sengi.boundary.data import BoundaryPreparationOps
 from sengi.boundary.sampling import MeasureOps, prepare_boundary_sample
 from sengi.bvh.device_tree import DeviceTree
-from sengi.metrics.nearest import Euclidean, projected_euclidean
+from sengi.metrics.nearest import Euclidean
 from sengi.queries.knn import bind as bind_knn
-from sengi.warp.native import NativeHeaders
 from sengi.queries.nearest import bind as bind_nearest
 from sengi.queries.radius import bind as bind_radius
 from sengi.queries.rays import bind as bind_rays
@@ -28,64 +26,7 @@ from sengi.bvh import Config  # noqa: E402
 from tests.support._warp_device import device_payload, run_kernel  # noqa: E402
 
 
-@wp.struct
-class QuadData:
-    vertices: wp.array(dtype=wp.vec3)
-    indices: wp.array(dtype=wp.vec4i)
-
-
-Quad = wp.types.matrix(shape=(4, 3), dtype=wp.float32)
-
-
-@wp.func
-def load_quad(data: QuadData, slot: int):
-    i = data.indices[slot]
-    return wp.matrix_from_rows(data.vertices[i[0]], data.vertices[i[1]],
-                               data.vertices[i[2]], data.vertices[i[3]])
-
-
-@wp.func
-def quad_bounds(q: Quad):
-    return (wp.min(wp.min(q[0], q[1]), wp.min(q[2], q[3])),
-            wp.max(wp.max(q[0], q[1]), wp.max(q[2], q[3])))
-
-
-@wp.func
-def closest_on_quad(query: wp.vec3, q: Quad):
-    normal = wp.normalize(wp.cross(q[1] - q[0], q[3] - q[0]))
-    inside = True
-    best = q[0]
-    for i in range(4):
-        edge = q[(i + 1) % 4] - q[i]
-        delta = query - q[i]
-        inside = inside and wp.dot(wp.cross(edge, delta), normal) >= 0.
-        candidate = q[i] + edge * wp.clamp(wp.dot(delta, edge) / wp.length_sq(edge), 0., 1.)
-        if wp.length_sq(query - candidate) < wp.length_sq(query - best):
-            best = candidate
-    return query - wp.dot(query - q[0], normal) * normal if inside else best
-
-
-class QuadArrays(NamedTuple):
-    vertices: jax.Array
-    indices: jax.Array
-
-
-@dataclass(frozen=True)
-class PlanarQuads:
-    native: NativeHeaders | None = None
-    space = Space3()
-    data_type = QuadData
-    item_type = Quad
-    load = load_quad
-    bounds_of_item = quad_bounds
-    euclidean = projected_euclidean(space, data_type, load, closest_on_quad)
-
-    def bounds(self, data):
-        corners = np.asarray(data.vertices)[np.asarray(data.indices)]
-        return corners.min(axis=1), corners.max(axis=1)
-
-    def pack(self, data, ids):
-        return QuadArrays(data.vertices, data.indices[ids])
+from tests.primitives.foreign_quad import PlanarQuads, Quad, QuadArrays, QuadData
 
 
 def test_external_indexed_quads_nearest():
@@ -96,9 +37,9 @@ def test_external_indexed_quads_nearest():
     built_index = bvh.build(primitive, raw, config=Config(leaf_size_threshold=1), builder="lbvh")
     tree, data = built_index.data
     np.testing.assert_array_equal(tree.prim_ids, [1, 0])
-    with pytest.raises(TypeError, match="region intersection policy"):
+    with pytest.raises(TypeError, match="RegionIntersectionPolicy"):
         region.bind(built_index.spec)
-    with pytest.raises(TypeError, match="intersection"):
+    with pytest.raises(TypeError, match="RayIteratorOps"):
         bind_rays(built_index.spec)
 
     # Interior at its cap, slanted edge, corner and the same interior just outside its cap.
@@ -147,57 +88,55 @@ def test_external_quad_boundary_sampling():
     class Core(NamedTuple):
         primitive_measure: jax.Array
 
-    def prepare(primitive, data):
-        a, b, _, d = jnp.moveaxis(data.vertices[data.indices], 1, 0)
+    def prepare(data):
+        a, b, _, d = jnp.moveaxis(data.corners[data.facets], 1, 0)
         return Core(jnp.linalg.norm(jnp.cross(b - a, d - a), axis=1))
 
-    adapter = BoundaryAdapter(prepare, lambda core, src, tree, packed: Core(core.primitive_measure[tree.prim_ids]),
-                              measure=lambda primitive: MeasureOps(uniform_parallelogram))
+    preparation = BoundaryPreparationOps(prepare,
+        lambda core, src, tree, packed: Core(core.primitive_measure[tree.prim_ids]))
+    measure = MeasureOps(uniform_parallelogram, lambda core: core.primitive_measure)
     source = QuadArrays(jnp.array([[0., 0., 0.], [2., 0., 0.], [3., 2., 0.], [1., 2., 0.]]),
                         jnp.array([[0, 1, 2, 3]], jnp.int32))
     index = bvh.build(PlanarQuads(), source)
-    boundary = prepare_boundary(index, source, adapter=adapter, silhouettes=False)
-    with pytest.raises(TypeError, match="classification"):
-        classification.bind(index.spec, adapter=adapter)
-    sample = boundary_sample.bind(index.spec, adapter=adapter)
+    boundary = prepare_boundary(index, source, preparation=preparation, silhouettes=False)
+    with pytest.raises(TypeError, match="ClassificationOps"):
+        classification.bind(index.spec)
+    sample = boundary_sample.bind(index.spec, measure)
     point, normal, pdf, face, status = jax.jit(sample)(
-        prepare_boundary_sample(boundary), jnp.zeros(3), 10., jnp.array([0., .25, .75]))
+        prepare_boundary_sample(index.spec, boundary, measure), jnp.zeros(3), 10., jnp.array([0., .25, .75]))
     np.testing.assert_allclose(point, [1.25, 1.5, 0.])
     np.testing.assert_array_equal(normal, [0., 0., 1.])
     assert (float(pdf), int(face), int(status)) == (.25, 0, 1)
 
 
-@wp.func_native("return external_quad::closest(query, item);")
-def closest_native(query: wp.vec3, item: Quad) -> wp.vec3: ...
-
-
-@dataclass(frozen=True)
-class NativeQuads(PlanarQuads):
-    native: NativeHeaders = field()
-    euclidean = projected_euclidean(Space3(), QuadData, load_quad, closest_native)
-
-
 @pytest.mark.parametrize("device_name", ["cpu", "cuda:0"])
-def test_external_native_quads_and_helper_edit(tmp_path, device_name):
+def test_external_native_quads_and_helper_edit(tmp_path, monkeypatch, device_name):
     if device_name == "cuda:0" and not wp.is_cuda_available():
         pytest.skip("CUDA device required")
-    fixtures = Path(__file__).with_name("native")
-    entry = tmp_path / "quad.h"
-    helper = tmp_path / "quad_helper.h"
-    shutil.copy(fixtures / entry.name, entry)
-    shutil.copy(fixtures / helper.name, helper)
-    primitive = NativeQuads(NativeHeaders((tmp_path,), (entry.name,), (helper,)))
+    from importlib import import_module
+    pkg = tmp_path / ("isolated_quad_" + device_name.replace(":", "_"))
+    shutil.copytree(Path(__file__).with_name("foreign_quad"), pkg, ignore=shutil.ignore_patterns("__pycache__"))
+    monkeypatch.syspath_prepend(str(tmp_path))
+    foreign = import_module(pkg.name)
+    monkeypatch.delitem(sys.modules, pkg.name, raising=False)
+    helper = pkg / "native" / "quad_helper.h"
+    primitive = foreign.NativeQuads()
+    QuadData, QuadArrays = foreign.QuadData, foreign.QuadArrays
     device = wp.get_device(device_name)
     jax_device = jax.devices("cuda" if device.is_cuda else "cpu")[0]
     with jax.default_device(jax_device):
         vertices = jnp.array([[0, 0, 0], [3, 0, 0], [2, 2, 0], [0, 2, 0]], dtype=jnp.float32)
         raw = QuadArrays(vertices, jnp.arange(4, dtype=jnp.int32).reshape(1, 4))
         index = bvh.build(primitive, raw, builder="lbvh")
+        explicit_index = bvh.build(foreign.PlanarQuads(), raw, builder="lbvh")
     tree, data = index.data
     args = [device_payload(DeviceTree, tree, device), device_payload(QuadData, data, device)]
     nearest = bind_nearest(index.spec)
     knn = bind_knn(index.spec, 1, Euclidean(), return_points=True)
     assert bind_nearest(index.spec) is nearest
+    explicit_spec = bvh.IndexSpec(foreign.PlanarQuads())
+    explicit_metric = Euclidean.with_ops(primitive.euclidean)
+    explicit_nearest = bind_nearest(explicit_spec, explicit_metric)
     closest, neighbors = nearest.device, knn.device
 
     @wp.kernel(module="unique", enable_backward=False)
@@ -231,6 +170,11 @@ def test_external_native_quads_and_helper_edit(tmp_path, device_name):
     found, neighbors_jax = run_jax(nearest, knn)
     np.testing.assert_allclose(found, initial_point)
     np.testing.assert_allclose(neighbors_jax[:, 0], initial_point)
+    def run_explicit(query):
+        with jax.default_device(jax_device):
+            return jax.jit(query)(explicit_index.data, jnp.array([[1., 1., 2.]], dtype=jnp.float32))[0]
+
+    np.testing.assert_allclose(run_explicit(explicit_nearest), initial_point)
     caller_hash = caller.module.get_module_hash()
     nearest_hash = nearest.kernel.module.get_module_hash()
     helper.write_text(helper.read_text().replace("0.0f", "0.25f"))
@@ -246,3 +190,6 @@ def test_external_native_quads_and_helper_edit(tmp_path, device_name):
     found, neighbors_jax = run_jax(updated_nearest, updated_knn)
     np.testing.assert_allclose(found, changed_point)
     np.testing.assert_allclose(neighbors_jax[:, 0], changed_point)
+    updated_explicit = bind_nearest(explicit_spec, explicit_metric)
+    assert updated_explicit is not explicit_nearest
+    np.testing.assert_allclose(run_explicit(updated_explicit), changed_point)

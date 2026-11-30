@@ -1,5 +1,6 @@
 """Factory specialization against independent geometry and metric oracles."""
 from sengi import bvh
+from sengi.queries.domain import SingleRayOps
 from collections import namedtuple
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -12,15 +13,15 @@ import pytest
 wp = pytest.importorskip("warp")
 
 from sengi.metrics.nearest import projected_euclidean, slot_evaluator, point_finalizer, ItemCull, NodeRefinement
-from sengi.geometry.space import Space3
+from sengi.geometry.space import Space2, Space3
 from sengi.warp.contracts import Ray  # noqa: E402
 from sengi.bvh import Config  # noqa: E402
 
 from sengi.metrics.nearest import Angular, Euclidean, Silhouette
-from sengi.primitives.points import Points
-from sengi.primitives.segments import Segments
-from sengi.primitives.silhouette_edges import SilhouetteEdges
-from sengi.primitives.triangles import Triangles
+from sengi.primitives.points import Points2, Points3
+from sengi.primitives.segments import Segments2, Segments3
+from sengi.primitives.silhouette_edges import SilhouetteEdges3
+from sengi.primitives.triangles import Triangles3
 from sengi.queries.nearest import bind as bind_nearest
 from sengi.queries.rays import bind as bind_rays
 from tests.support.warp_callbacks import Balls, BallArrays, ball_evaluate, ball_lower_bound, weighted_callbacks
@@ -49,7 +50,7 @@ class WeightedMetric:
 
 
 def test_warp_factory_custom_metric_and_static_isolation():
-    primitive = Points()
+    primitive = Points3()
     rng = np.random.default_rng(81)
     data = primitive.data(rng.normal(size=(101, 3)))
     index = bvh.build(primitive, data)
@@ -64,7 +65,7 @@ def test_warp_factory_custom_metric_and_static_isolation():
 
 
 def test_warp_factory_batching_dynamic_data_and_cpu():
-    primitive = Segments(2)
+    primitive = Segments2()
     tree, geometry = bvh.build(primitive, primitive.data([[0., 0]], [[2., 0]])).data
     nearest = bind_nearest(bvh.IndexSpec(primitive), Euclidean())
     q = jnp.array([[[1., 1], [3., 0]], [[-1., 0], [0., 2]]])
@@ -88,7 +89,7 @@ def test_warp_factory_batching_dynamic_data_and_cpu():
 @pytest.mark.parametrize("dimension", [2, 3])
 @pytest.mark.parametrize("cache_bounds", [False, True])
 def test_warp_factory_caps_ties_empty_and_invalid(dimension, cache_bounds):
-    primitive = Points(dimension)
+    primitive = (Points2() if dimension == 2 else Points3())
     points = np.zeros((2, dimension), np.float32)
     points[:, 0] = [-1., 1.]
     index = bvh.build(primitive, primitive.data(points), config=Config(leaf_size_threshold=1))
@@ -105,8 +106,8 @@ def test_warp_factory_caps_ties_empty_and_invalid(dimension, cache_bounds):
     assert int(nearest(built_index.data, jnp.zeros(dimension))[3]) == 0
     with pytest.raises(ValueError, match="trailing shape"):
         nearest(index.data, jnp.zeros(dimension-1))
-    with pytest.raises(TypeError, match="Angular"):
-        bind_nearest(bvh.IndexSpec(Triangles()), Angular())
+    with pytest.raises(TypeError, match="EndpointOps"):
+        bind_nearest(bvh.IndexSpec(Triangles3()), Angular())
 
 
 @wp.struct
@@ -167,12 +168,65 @@ def test_warp_factory_custom_indexed_primitive():
     np.testing.assert_array_equal(point, [[0, 0, 0], [-1, 1, 0], [3, 0, 0]])
 
 
+@pytest.mark.parametrize("primitive_type,space_type", [
+    (Points2, Space2), (Segments2, Space2), (Points3, Space3), (Segments3, Space3),
+])
+def test_angular_direction_in_translated_space_on_cuda(primitive_type, space_type):
+    if not wp.is_cuda_available():
+        pytest.skip("CUDA is required")
+
+    Vec = space_type.point_type
+    embed_point, project_point = space_type.embed_point, space_type.project_point
+    ordinary = primitive_type()
+    Item = ordinary.item_type
+    bounds_of_item = ordinary.bounds_of_item
+
+    @wp.func
+    def embed(point: Vec):
+        return embed_point(point) + wp.vec3(128.0, 0.0, 0.0)
+
+    @wp.func
+    def project(point: wp.vec3):
+        return project_point(point - wp.vec3(128.0, 0.0, 0.0))
+
+    @wp.func
+    def bounds(item: Item):
+        lo, hi = bounds_of_item(item)
+        offset = wp.vec3(128.0, 0.0, 0.0)
+        return lo + offset, hi + offset
+
+    class TranslatedSpace(space_type):
+        embed_point = embed
+        project_point = project
+
+        def embed_points_np(self, points):
+            return super().embed_points_np(points) + np.array([128., 0., 0.], points.dtype)
+
+    class TranslatedPrimitive(primitive_type):
+        space = TranslatedSpace()
+        bounds_of_item = bounds
+
+    with jax.default_device(jax.devices("cuda")[0]):
+        primitive = TranslatedPrimitive()
+        targets = np.array([[0., 1., 0.], [0., -1., 0.]])[:, :space_type.dimension]
+        data = primitive.data(targets) if primitive_type in (Points2, Points3) else primitive.data(targets, 2 * targets)
+        index = bvh.build(primitive, data, config=Config(leaf_size_threshold=1))
+        queries = jnp.array([[[0., 0., 0.], [0., 1., 0.]], [[0., 0., 0.], [1., 1., 0.]]])
+        queries = queries[..., :space_type.dimension]
+        point, angle, ids, status = bind_nearest(index.spec, Angular())(index.data, queries, 1.0)
+    np.testing.assert_allclose(angle, [0., np.pi / 4], atol=1e-6)
+    np.testing.assert_array_equal(ids, [0, 0])
+    np.testing.assert_array_equal(status, [1, 1])
+    np.testing.assert_allclose(point[:, 0], 0.)
+    assert np.all((point[:, 1] >= 1.) & (point[:, 1] <= 2.))
+
+
 @pytest.mark.parametrize("metric,queries", [
     (Euclidean(), jnp.zeros(3)),
     (Angular(), jnp.array([[0., 0, 0], [1., 0, 0]])),
 ])
 def test_warp_factory_silhouette_eligibility(metric, queries):
-    primitive = SilhouetteEdges()
+    primitive = SilhouetteEdges3()
     data = primitive.data([[1., -1, 0], [2., -1, 0]], [[1., 1, 0], [2., 1, 0]],
                           [[-1., 0, 0], [0., 1, 0]], [[-1., 0, 0], [0., -1, 0]])
     index = bvh.build(primitive, data)
@@ -185,7 +239,7 @@ def test_warp_factory_silhouette_eligibility(metric, queries):
 
 @pytest.mark.parametrize("reverse", [False, True])
 def test_segment_nearest_preserves_endpoint_and_nearby_interior(reverse):
-    primitive = Segments(3)
+    primitive = Segments3()
     endpoints = [[[-2**25, 0, 0]], [[1, 0, 0]]]
     if reverse:
         endpoints.reverse()
@@ -198,7 +252,7 @@ def test_segment_nearest_preserves_endpoint_and_nearby_interior(reverse):
 
 
 def test_segment_nearest_far_perpendicular_query():
-    primitive = Segments(3)
+    primitive = Segments3()
     a, b = [[-65., 64., 0.]], [[-64., 65., 0.]]
     for start, end in ((a, b), (b, a)):
         index = bvh.build(primitive, primitive.data(start, end))
@@ -208,7 +262,7 @@ def test_segment_nearest_far_perpendicular_query():
 
 
 def _square_segments():
-    primitive = Segments(2)
+    primitive = Segments2()
     a = jnp.array([[-1., -1], [1., -1], [1., 1], [-1., 1]])
     return bvh.build(primitive, primitive.data(a, jnp.roll(a, -1, axis=0)))
 
@@ -263,7 +317,7 @@ def _assert_ray_hit(mode, result, expected):
 
 @pytest.mark.parametrize("mode", ["first", "any", "count", "all"])
 def test_segment_ray_interval_endpoints(mode):
-    primitive = Segments(2)
+    primitive = Segments2()
     vertices = np.array([[-1., -1], [1., -1], [1., 1], [-1., 1]], np.float32)
     base = np.array([[1., 0], [1., 1e-30], [.75, 1.], [1., 1.]], np.float32)
     directions = np.concatenate([base*s for s in (2.**-30, 1., 2.**30, -1.)])
@@ -293,7 +347,7 @@ def test_ray_narrow_leaf_roundoff(mode, dimension):
                          [0xbf299415, 0x3f3fc767]], np.uint32).view(np.float32)
     origin, direction = np.array([[3193768802, 1019335998], [3204854055, 1062863525]],
                                  np.uint32).view(np.float32)
-    primitive = Segments(2) if dimension == 2 else Triangles()
+    primitive = Segments2() if dimension == 2 else Triangles3()
     a, b = np.vstack((vertices[:2], [10., 10.])), np.vstack((vertices[1:], [11., 11.]))
     if dimension == 2:
         raw = primitive.data(a, b)
@@ -318,7 +372,7 @@ def test_ray_narrow_leaf_roundoff(mode, dimension):
 @pytest.mark.parametrize("scale", [2.**-120, 2.**-100, 1., 2.**100])
 @pytest.mark.parametrize("translated", [False, True])
 def test_segment_ray_filtered_endpoint_neighbours(scale, translated):
-    primitive = Segments(2)
+    primitive = Segments2()
     shift = 2.**20*scale if translated else 0.
     slope = np.float32(2.**-20)
     index = bvh.build(primitive, primitive.data(
@@ -348,7 +402,7 @@ def test_segment_ray_filtered_endpoint_neighbours(scale, translated):
 def test_segment_ray_unbalanced_endpoint_margin_uses_double_fallback(bits, exponent, cpu_hits, gpu_hits):
     a, b, origin, direction = np.array(bits, np.uint32).view(np.float32).reshape(4, 2)
     direction = np.ldexp(direction, exponent)
-    primitive = Segments(2)
+    primitive = Segments2()
     index = bvh.build(primitive, primitive.data(a[None], b[None]))
     # Preserve measured original decisions where double cancellation differs
     # across CPU/CUDA, or root-box rejection differs from the closed predicate.
@@ -361,7 +415,7 @@ def test_segment_ray_unbalanced_endpoint_margin_uses_double_fallback(bits, expon
 
 @pytest.mark.parametrize("mode", ["first", "all"])
 def test_segment_ray_axis_edge_factor_rounding(mode):
-    primitive = Segments(2)
+    primitive = Segments2()
     query = jax.jit(bind_rays(bvh.IndexSpec(primitive), mode), static_argnames=("max_hits",))
     cases = [
         ((0x3f9e402e, 0x32dea7f8, 0x3f57f6f4), 0., 0x3fbb964a),
@@ -384,8 +438,8 @@ def test_segment_ray_axis_edge_factor_rounding(mode):
 
 
 def test_warp_factory_custom_ray_callback():
-    primitive = Segments(2)
-    original = primitive.intersect
+    primitive = Segments2()
+    original = primitive.ray.intersect
 
     @wp.func
     def intersect(ray: Ray, minimum: float, maximum: float,
@@ -394,17 +448,16 @@ def test_warp_factory_custom_ray_callback():
             return wp.vec2(0.0)
         return wp.static(original)(ray, minimum, maximum, data, slot, half_open, store_times)
 
-    custom = replace(primitive, intersect=intersect)
-    geometry = custom.data([[1., -1], [2., -1], [3., -1]], [[1., 1], [2., 1], [3., 1]])
-    index = bvh.build(custom, geometry)
-    result = bind_rays(index.spec, "all")(index.data, jnp.zeros(2), jnp.array([1., 0]), max_hits=3)
+    geometry = primitive.data([[1., -1], [2., -1], [3., -1]], [[1., 1], [2., 1], [3., 1]])
+    index = bvh.build(primitive, geometry)
+    result = bind_rays(index.spec, "all", ops=SingleRayOps(intersect))(index.data, jnp.zeros(2), jnp.array([1., 0]), max_hits=3)
     np.testing.assert_array_equal(result[2:], [2, 1])
     np.testing.assert_array_equal(np.sort(result[1]), [-1, 0, 2])
     np.testing.assert_array_equal(np.sort(result[0]), [1, 3, jnp.inf])
 
 
 def test_warp_factory_numeric_and_stack_failures():
-    primitive = Points()
+    primitive = Points3()
     single = bvh.build(primitive, primitive.data([[0., 0, 0]]))
     nearest = bind_nearest(single.spec, Euclidean())
     assert int(nearest(single.data, jnp.array([1.e30, 0, 0]))[3]) == -1
@@ -430,10 +483,11 @@ def test_warp_factory_numeric_and_stack_failures():
     np.testing.assert_array_equal(result[1], [jnp.inf, 1.])
     np.testing.assert_array_equal(result[2], [-1, 1])
     np.testing.assert_array_equal(result[3], [-1, 1])
-    for make, argument in [(bind_nearest, Euclidean()), (bind_rays, "count")]:
-        for capacity in (0, 65):
-            with pytest.raises(ValueError, match="stack"):
-                make(index.spec, argument, stack_capacity=capacity)
+    for capacity in (0, 65):
+        with pytest.raises(ValueError, match="stack"):
+            bind_nearest(index.spec, stack_capacity=capacity)
+        with pytest.raises(ValueError, match="stack"):
+            bind_rays(bvh.IndexSpec(Segments2()), "count", stack_capacity=capacity)
 
 
 def test_warp_factory_negative_infinite_bound_disables_pruning():
@@ -448,7 +502,7 @@ def test_warp_factory_negative_infinite_bound_disables_pruning():
         def bind(self, primitive):
             return replace(Euclidean().bind(primitive), node_bound=bound)
 
-    primitive = Points()
+    primitive = Points3()
     index = bvh.build(primitive, primitive.data(np.random.default_rng(4).normal(size=(83, 3))))
     queries = jnp.array([[0., 0, 0], [8., 0, 0]])
     normal, unpruned = (jax.jit(bind_nearest(index.spec, metric)) for metric in (Euclidean(), Unpruned()))
@@ -469,19 +523,19 @@ def test_warp_factory_outward_bounds_and_invalid_geometry():
     assert np.all(np.asarray(tree.node_upper, np.float64) >= .7)
     for values in ([[jnp.inf, 0, 0]], [[jnp.nan, 0, 0]]):
         with pytest.raises(ValueError, match="finite"):
-            Points().data(values)
+            Points3().data(values)
     with pytest.raises(ValueError, match="index"):
-        Triangles().indexed([[0., 0, 0]], [[0, 1, 2]])
+        Triangles3().indexed([[0., 0, 0]], [[0, 1, 2]])
 
 
-@pytest.mark.parametrize("primitive", [Points(2), Points(3), Segments(2), Segments(3)], ids=lambda p: f"{p.name}{p.space.point_shape[0]}")
+@pytest.mark.parametrize("primitive", [Points2(), Points3(), Segments2(), Segments3()], ids=lambda p: type(p).__name__)
 def test_warp_tree_splits_collinear_geometry(primitive):
     for scale in (1., 1e-8):
         a = np.zeros((48, *primitive.space.point_shape), np.float32)
         a[:, -1] = np.arange(len(a))*scale
         b = a.copy()
         b[:, -1] += .25*scale
-        raw = primitive.data(a) if primitive.name == "points" else primitive.data(a, b)
+        raw = primitive.data(a) if isinstance(primitive, (Points2, Points3)) else primitive.data(a, b)
         tree, _ = bvh.build(primitive, raw, config=Config(leaf_size_threshold=4)).data
         assert np.max(tree.node_leaf_count) <= 4
         np.testing.assert_array_equal(np.sort(tree.prim_ids), np.arange(len(a)))
@@ -564,7 +618,7 @@ def test_warp_factory_scalar_query_type():
                            finalize=point_finalizer(wp.float32, primitive.data_type, wp.vec3),
                            item_cull=(ItemCull(cull),), viewpoint=())
 
-    primitive = Points()
+    primitive = Points3()
     index = bvh.build(primitive, primitive.data([[0., 0, 0], [2., 0, 0]]))
     nearest = jax.jit(bind_nearest(index.spec, AxisQuery()))
     np.testing.assert_array_equal(nearest(index.data, jnp.array([[0., 1., 2.]]))[2], [[0, 0, 1]])
@@ -575,7 +629,7 @@ def test_warp_factory_scalar_query_type():
 @pytest.mark.parametrize("dimension", [2, 3])
 @pytest.mark.parametrize("cache_bounds", [False, True])
 def test_weighted_callbacks_pruning_and_nested_vmap(dimension, cache_bounds):
-    primitive = Points(dimension)
+    primitive = (Points2() if dimension == 2 else Points3())
     weights = np.array([.01, 16., .5][:dimension], np.float32)
     rng = np.random.default_rng(2026)
     points = rng.uniform(-15, 15, (97, dimension)).astype(np.float32)
@@ -602,7 +656,7 @@ def test_weighted_callbacks_pruning_and_nested_vmap(dimension, cache_bounds):
 
 
 def test_callback_raw_cap_closed_boundary_ties_and_invalid():
-    primitive = Points(2)
+    primitive = Points2()
     evaluate, bound = weighted_callbacks(2, (1., 4.))
     nearest = bind_nearest(bvh.IndexSpec(primitive), evaluate=evaluate, lower_bound=bound)
     index = bvh.build(primitive, primitive.data([[0., 1.], [0., -1.]]), config=Config(leaf_size_threshold=1))
@@ -625,7 +679,7 @@ def test_callback_raw_cap_closed_boundary_ties_and_invalid():
 
 
 def test_callback_specialization_identity_and_separation():
-    primitive = Points(2)
+    primitive = Points2()
     evaluate, bound = weighted_callbacks(2, (.01, 16.))
     other_evaluate, other_bound = weighted_callbacks(2, (16., .01))
     first = bind_nearest(bvh.IndexSpec(primitive), evaluate=evaluate, lower_bound=bound)
@@ -646,7 +700,7 @@ def test_callback_argument_errors():
                    {"metric": Euclidean(), "evaluate": evaluate},
                    {"metric": Euclidean(), "lower_bound": bound}):
         with pytest.raises((TypeError, ValueError)):
-            bind_nearest(bvh.IndexSpec(Points(2)), **kwargs)
+            bind_nearest(bvh.IndexSpec(Points2()), **kwargs)
 
 
 def test_custom_balls_without_euclidean_hook():
@@ -685,7 +739,7 @@ def test_callback_invalid_candidate_scores(kind):
     def lower_bound(q: wp.vec2, lo: wp.vec3, hi: wp.vec3):
         return 0.0
 
-    primitive = Points(2)
+    primitive = Points2()
     built_index = bvh.build(primitive, primitive.data([[0., 0.]]))
     nearest = bind_nearest(built_index.spec, evaluate=evaluate, lower_bound=lower_bound)
     _, score, index, status = jax.jit(nearest)(built_index.data, jnp.zeros(2))
@@ -701,7 +755,7 @@ def native_weighted_bound(q: wp.vec2, lo: wp.vec3, hi: wp.vec3) -> float: ...
 
 
 def test_callback_native_bound_and_single_fused_batched_launch():
-    primitive = Points(2)
+    primitive = Points2()
     evaluate, _ = weighted_callbacks(2, (.01, 16.))
     built_index = bvh.build(primitive, primitive.data([[0., 1.], [5., 0.]]),
                             config=Config(leaf_size_threshold=1))

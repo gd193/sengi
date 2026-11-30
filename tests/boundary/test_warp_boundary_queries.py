@@ -12,25 +12,58 @@ wp = pytest.importorskip("warp")
 
 from sengi import bvh
 from sengi.boundary.prepare import prepare_boundary
+from sengi.bvh.device_tree import DeviceTree
 from sengi.bvh import Config  # noqa: E402
 
-from sengi.primitives.points import Points
-from sengi.primitives.segments import Segments
-from sengi.primitives.triangles import Triangles
-from sengi.metrics.nearest import Angular  # noqa: E402
-from sengi.boundary.robin import RobinOps, prepare_robin, prepare_robin_coefficients
+from sengi.primitives.points import Points3
+from sengi.primitives.segments import Segments2
+from sengi.primitives.triangles import Triangles3
+from sengi.metrics.nearest import Angular, Euclidean
+from sengi.boundary.robin import prepare_robin, prepare_robin_coefficients
+from sengi.metrics.robin import (
+    CoarseNode, CoefficientMeta, DataFeature, FlatSurface, GeometryFeature, ItemLeaf, PlanarCurve, RangeLeaf,
+    RefinedNode, ResumableFusedNode, RobinOps,
+)
+from sengi.boundary.indexed import INDEXED_CONE, INDEXED_FEATURE_SCHEMA, feature_points
+from sengi.geometry.space import Space2, Space3
+from sengi.boundary.data import BoundaryCore, ConePredicateFeatures, FeatureSchema, PredicateFeatures, SilhouetteMeta
 from sengi.boundary.sampling import MeasureOps, prepare_boundary_sample
 from sengi.queries.boundary_sample import RegionOps, bind as bind_boundary_sample
 from sengi.queries.robin_radius import bind as bind_robin_radius
+from sengi.primitives.triangles.types import TrianglesData3
+from sengi.warp.native import NativeHeaders
 
 
-def _boundary(dimension, large=False):
+@pytest.mark.parametrize("cone", [False, True])
+def test_predicate_feature_records_require_a_valid_predicate(cone):
+    features = Segments2().silhouette_features
+    record_type = ConePredicateFeatures if cone else PredicateFeatures
+    visibility = {"visibility": features.visibility} if cone else {}
+
+    class NoncallableBind:
+        native = None
+        bind = False
+
+    class MissingNative:
+        def bind(self, primitive, context):
+            return features.predicate.bind(primitive, context)
+
+    class InvalidNative(MissingNative):
+        native = False
+
+    for invalid in (None, NoncallableBind(), MissingNative(), InvalidNative()):
+        with pytest.raises(TypeError, match="callable bind|NativeHeaders"):
+            record_type(features.build, features.feature_spec, features.schema,
+                        predicate=invalid, **visibility)
+
+
+def _boundary(dimension, large=False, primitive=None):
     if dimension == 2:
-        primitive = Segments(2)
+        primitive = Segments2() if primitive is None else primitive
         vertices = [[-10, 0], [10, 0]] if large else [[0, 0], [2, 0], [2, 1], [0, 1]]
         indices = [[0, 1]] if large else [[0, 1], [1, 2], [2, 3], [3, 0]]
     else:
-        primitive = Triangles()
+        primitive = Triangles3() if primitive is None else primitive
         vertices = [[-10, -10, 0], [10, -10, 0], [0, 10, 0]] if large else [[0, 0, 0], [2, 0, 0], [0, 2, 0]]
         indices = [[0, 1, 2]]
     source = primitive.indexed(vertices, indices)
@@ -38,10 +71,264 @@ def _boundary(dimension, large=False):
     return index, prepare_boundary(index, source)
 
 
+@wp.func
+def _ignore_robin_range(query: wp.vec3, geometry: TrianglesData3, core: BoundaryCore,
+                        meta: CoefficientMeta, offset: int, count: int, limit: float):
+    return limit
+
+
+@wp.func
+def _visit_without_refinement(query: wp.vec3, tree: DeviceTree, geometry: TrianglesData3, core: BoundaryCore,
+                              feature: SilhouetteMeta, meta: CoefficientMeta, node: int,
+                              lower: wp.vec3, upper: wp.vec3, limit: float):
+    return float(0.0), limit, False, True
+
+
+def _pure_warp_robin_geometry(primitive):
+    model = FlatSurface(lambda assembly: (_visit_without_refinement, _ignore_robin_range))
+    return replace(primitive.robin_geometry, model=model, native=None)
+
+
+def test_robin_explicit_geometry_without_native_headers_projects_features():
+    index, boundary = _boundary(3)
+    metric = Euclidean.with_robin_geometry(_pure_warp_robin_geometry(index.spec.primitive))
+    query = bind_robin_radius(index.spec, None, metric)
+    assert "segment_distance.h" in query.build_options.extra_cuda_preamble
+    point = jnp.array([1., -1., 0.])
+    np.testing.assert_array_equal(query(prepare_robin(boundary, 0.), point, 3.), [1., 1.])
+
+
+def test_planar_robin_refinement_uses_translated_embedding_on_cuda(tmp_path):
+    if not wp.is_cuda_available():
+        pytest.skip("CUDA device required")
+    header = tmp_path / "embed.h"
+    header.write_text("CUDA_CALLABLE inline float translated_x(float x) { return x + 128.0f; }\n")
+    headers = NativeHeaders((tmp_path,), (header.name,)).merged(Space2().native)
+
+    @wp.func_native("return translated_x(x);")
+    def translated_x(x: float) -> float: ...
+
+    @wp.func
+    def embed(point: wp.vec2):
+        return wp.vec3(translated_x(point[0]), point[1], 0.0)
+
+    @wp.func
+    def box_score(point: wp.vec2, lower: wp.vec3, upper: wp.vec3):
+        embedded = embed(point)
+        delta = wp.max(wp.max(lower - embedded, embedded - upper), wp.vec3(0.0))
+        return wp.dot(delta, delta)
+
+    class TranslatedSpace(Space2):
+        embed_point = embed
+        native = headers
+
+        def embed_points_np(self, points):
+            return super().embed_points_np(points) + np.array([128., 0., 0.], points.dtype)
+
+    ordinary = Segments2()
+    prepare = ordinary.boundary_preparation.prepare
+
+    def prepare_translated(data):
+        core = prepare(data)
+        vertices = np.asarray(core.vertices) + np.array([128., 0., 0.], np.float32)
+        return core._replace(vertices=vertices)
+
+    class TranslatedSegments(Segments2):
+        space = TranslatedSpace()
+        euclidean = replace(ordinary.euclidean, node_bound=box_score, native=headers)
+        boundary_preparation = replace(ordinary.boundary_preparation, prepare=prepare_translated)
+
+    with jax.default_device(jax.devices("cuda")[0]):
+        vertices = [[-2., -8.], [2., -8.], [2., 8.], [-2., 8.], [-2., 5.5], [-2., 2.5]]
+        edges = [[corner, (corner + 1) % len(vertices)] for corner in range(len(vertices))]
+        primitive = TranslatedSegments()
+        geometry = primitive.indexed(vertices, edges)
+        index = bvh.build(primitive, geometry, config=Config(leaf_size_threshold=1))
+        boundary = prepare_boundary(index, geometry)
+        query = bind_robin_radius(index.spec)
+        assert header in query.ops.node.native.to_build_options().extra_build_dependencies
+        point = jnp.array([-2., 4.])
+        for coefficient, expected in ((1., 0.), (0., 1.5)):
+            radius, status = query(prepare_robin(boundary, coefficient), point, 20.)
+            np.testing.assert_array_equal(radius, expected)
+            np.testing.assert_array_equal(status, 1)
+
+
+@pytest.mark.parametrize("translated", [False, True])
+def test_robin_foreign_flat_surface_uses_metric_templates_on_cuda(tmp_path, translated):
+    if not wp.is_cuda_available():
+        pytest.skip("CUDA device required")
+    header = tmp_path / "foreign_face.h"
+    header.write_text("""
+#pragma once
+struct ForeignFace {
+    struct Face {
+        wp::vec3 a, b, c;
+    };
+    template <class Geometry>
+    CUDA_CALLABLE static Face load(const Geometry &geometry, int slot) {
+        const auto ids = geometry.indices.data[slot];
+        return {geometry.a.data[slot], geometry.vertices.data[ids[1]], geometry.vertices.data[ids[2]]};
+    }
+    CUDA_CALLABLE static wp::vec3 anchor(const Face &face) { return face.a; }
+    template <class Core>
+    CUDA_CALLABLE static wp::vec3 normal(const Core &, int) { return wp::vec3(0.0f, 0.0f, 1.0f); }
+    CUDA_CALLABLE static float closest_score(const wp::vec3 &p, const Face &face) {
+        // The test point projects inside the face.
+        const float dz = p[2] - face.a[2];
+        return dz * dz;
+    }
+    CUDA_CALLABLE static wp::vec2 vertex_distances(const wp::vec3 &p, const wp::vec3 &view, const Face &face) {
+        const float a = wp::dot(view, view);
+        const float b = wp::dot(p - face.b, p - face.b);
+        const float c = wp::dot(p - face.c, p - face.c);
+        return wp::vec2(wp::min(a, wp::min(b, c)), wp::max(a, wp::max(b, c)));
+    }
+    CUDA_CALLABLE static float farthest_score(const wp::vec3 &p, const Face &face) {
+        return vertex_distances(p, p - face.a, face)[1];
+    }
+};
+struct ForeignCone {
+    template <class Feature>
+    CUDA_CALLABLE static wp::vec2 angles(const Feature &, int) { return wp::vec2(0.0f); }
+    template <class Feature>
+    CUDA_CALLABLE static wp::vec3 axis(const Feature &, int) { return wp::vec3(0.0f); }
+    template <class Feature>
+    CUDA_CALLABLE static float radius(const Feature &, int) { return 0.0f; }
+};
+""")
+
+    def specialize(assembly):
+        @wp.func_native(f"return {assembly.range_leaf}<ForeignFace>(query, geometry, core, meta, offset, count, limit);")
+        def leaf(query: wp.vec3, geometry: TrianglesData3, core: BoundaryCore,
+                 meta: CoefficientMeta, offset: int, count: int, limit: float) -> float: ...
+
+        @wp.func_native(f"{assembly.node_visit}<ForeignCone>(query, feature, meta, node, lower, upper, limit, score, bound, skip, accepted);")
+        def refine(query: wp.vec3, feature: SilhouetteMeta, meta: CoefficientMeta, node: int,
+                   lower: wp.vec3, upper: wp.vec3, limit: float, score: wp.ref[float], bound: wp.ref[float],
+                   skip: wp.ref[bool], accepted: wp.ref[bool]): ...
+
+        @wp.func
+        def visit(query: wp.vec3, tree: DeviceTree, geometry: TrianglesData3, core: BoundaryCore,
+                  feature: SilhouetteMeta, meta: CoefficientMeta, node: int,
+                  lower: wp.vec3, upper: wp.vec3, limit: float):
+            score, bound, skip, accepted = float(0.), float(limit), bool(False), bool(False)
+            refine(query, feature, meta, node, lower, upper, limit, score, bound, skip, accepted)
+            return score, bound, skip, accepted
+
+        return visit, leaf
+
+    with jax.default_device(jax.devices("cuda")[0]):
+        primitive = Triangles3()
+        if translated:
+            @wp.func
+            def embed(point: wp.vec3):
+                return point + wp.vec3(128., 0., 0.)
+
+            @wp.func
+            def box_score(point: wp.vec3, lower: wp.vec3, upper: wp.vec3):
+                embedded = embed(point)
+                delta = wp.max(wp.max(lower - embedded, embedded - upper), wp.vec3(0.0))
+                return wp.dot(delta, delta)
+
+            class TranslatedSpace(Space3):
+                embed_point = embed
+
+                def embed_points_np(self, points):
+                    return points + np.array([128., 0., 0.], points.dtype)
+
+            prepare = primitive.boundary_preparation.prepare
+
+            def prepare_translated(data):
+                core = prepare(data)
+                vertices = np.asarray(core.vertices) + np.array([128., 0., 0.], np.float32)
+                return core._replace(vertices=vertices)
+
+            class TranslatedTriangles(Triangles3):
+                space = TranslatedSpace()
+                euclidean = replace(primitive.euclidean, node_bound=box_score)
+                boundary_preparation = replace(primitive.boundary_preparation, prepare=prepare_translated)
+
+            primitive = TranslatedTriangles()
+
+        index, boundary = _boundary(3, large=True, primitive=primitive)
+        model = FlatSurface(specialize, NativeHeaders((tmp_path,), (header.name,)))
+        geometry = replace(index.spec.primitive.robin_geometry, model=model)
+        query = bind_robin_radius(index.spec, metric=Euclidean.with_robin_geometry(geometry))
+        radius, status = query(prepare_robin(boundary, 4.), jnp.array([0., 0., 1.]), 3.)
+        np.testing.assert_allclose(radius, 4. / 3., rtol=8e-6)
+        assert int(status) == 1
+
+
+def test_robin_geometry_validates_model_and_callbacks():
+    geometry = Segments2().robin_geometry
+    with pytest.raises(TypeError, match="requires a ConeGeometry"):
+        PlanarCurve(object())
+    with pytest.raises(TypeError, match="specialize must be callable"):
+        FlatSurface(object())
+    with pytest.raises(TypeError, match="model must be PlanarCurve or FlatSurface"):
+        replace(geometry, model=object())
+    with pytest.raises(TypeError, match="Robin references must declare"):
+        replace(geometry, references=object())
+    with pytest.raises(TypeError, match="expected a decorated Warp Function"):
+        replace(geometry, references=replace(geometry.references, offset_at=lambda *_: 0))
+
+
+@pytest.mark.parametrize(("primitive", "changes", "message"), [
+    (Triangles3(), {"model": PlanarCurve(INDEXED_CONE)}, "PlanarCurve requires 2D"),
+    (Segments2(), {"vertex_count": 3}, "PlanarCurve requires 2D"),
+    (Segments2(), {"model": Triangles3().robin_geometry.model}, "FlatSurface requires 3D"),
+    (Triangles3(), {"vertex_count": 2}, "FlatSurface requires 3D"),
+])
+def test_robin_bind_rejects_incompatible_model(primitive, changes, message):
+    geometry = replace(primitive.robin_geometry, **changes)
+    with pytest.raises(TypeError, match=message):
+        bind_robin_radius(bvh.IndexSpec(primitive), metric=Euclidean.with_robin_geometry(geometry))
+
+
+def test_robin_range_leaf_carries_foreign_node_headers_and_invalidates_after_edit(tmp_path):
+    path = tmp_path / "robin_node.h"
+    path.write_text("#pragma once\nCUDA_CALLABLE inline float foreign_robin_scale(float bound) { return bound * 0.0f; }\n")
+
+    @wp.func_native("return foreign_robin_scale(bound);")
+    def scale(bound: float) -> float: ...
+
+    box_score = Triangles3().euclidean.node_bound
+
+    @wp.func
+    def foreign_bound(query: wp.vec3, lower: wp.vec3, upper: wp.vec3):
+        return scale(wp.static(box_score)(query, lower, upper))
+
+    class ForeignBound(Triangles3):
+        euclidean = replace(Triangles3().euclidean, node_bound=foreign_bound,
+                            native=Triangles3().euclidean.native.merged(NativeHeaders((tmp_path,), (path.name,))))
+
+    primitive = ForeignBound()
+    index, boundary = _boundary(3, primitive=primitive)
+    metadata = prepare_robin(boundary, 0.)
+    point = jnp.array([1., -1., 0.])
+    metric = Euclidean.with_robin_geometry(_pure_warp_robin_geometry(primitive))
+    first = bind_robin_radius(index.spec, metric=metric)
+    assert str(path) in first.build_options.extra_cuda_preamble
+    assert path in first.build_options.extra_build_dependencies
+    np.testing.assert_array_equal(first(metadata, point, 3.), [1., 1.])
+
+    path.write_text(path.read_text().replace("0.0f", "1.0f"))
+    second = bind_robin_radius(index.spec, metric=metric)
+    assert second is not first
+    np.testing.assert_array_equal(second(metadata, point, 3.), [1., 1.])
+
+
+@pytest.mark.parametrize("record_type", [RefinedNode, ResumableFusedNode])
+def test_robin_resume_strategy_requires_coarse_node(record_type):
+    with pytest.raises(TypeError, match="CoarseNode"):
+        record_type(_ignore_robin_range, None)
+
+
 @pytest.mark.parametrize("dimension", [2, 3])
 def test_warp_boundary_sample_measure_batching_and_nulls(dimension):
     index, boundary = _boundary(dimension)
-    metadata = prepare_boundary_sample(boundary)
+    metadata = prepare_boundary_sample(index.spec, boundary)
     sampler = bind_boundary_sample(index.spec)
     randoms = jnp.asarray(np.column_stack(((np.arange(60)+.5)/60, np.full(60, .36), np.full(60, .25))), jnp.float32)
     points = jnp.zeros((60, dimension), jnp.float32)
@@ -64,7 +351,7 @@ def test_warp_boundary_sample_measure_batching_and_nulls(dimension):
 
 
 def test_lbvh_boundary_metadata_uses_topology_order():
-    primitive = Segments(2)
+    primitive = Segments2()
     x = np.array([4, 0, 7, 2, 6, 1, 5, 3], np.float32)
     a = np.column_stack((x, np.zeros_like(x)))
     b = np.column_stack((x, x + 1))
@@ -77,7 +364,7 @@ def test_lbvh_boundary_metadata_uses_topology_order():
     assert np.any((left >= 0) & (left < np.arange(len(left))))
     ids = np.asarray(tree.prim_ids)
     assert not np.array_equal(ids, np.arange(len(x)))
-    sampling = prepare_boundary_sample(boundary)
+    sampling = prepare_boundary_sample(index.spec, boundary)
     coefficients = prepare_robin_coefficients(tree, x + 1)
     np.testing.assert_array_equal(sampling.primitive_weight, x[ids] + 1)
     np.testing.assert_array_equal(sampling.node_weight[0], (x + 1).sum())
@@ -91,11 +378,11 @@ def test_lbvh_boundary_metadata_uses_topology_order():
 
 def test_warp_triangle_boundary_sample_uses_indexed_vertices():
     vertices = np.array([[-2**25, -2**25, 0], [1, 0, 0], [0, 1, 0]], np.float32)
-    primitive = Triangles()
+    primitive = Triangles3()
     source = primitive.indexed(vertices, [[0, 1, 2]])
     index = bvh.build(primitive, source)
     boundary = prepare_boundary(index, source)
-    metadata = prepare_boundary_sample(boundary)
+    metadata = prepare_boundary_sample(index.spec, boundary)
     np.testing.assert_array_equal(boundary.core.primitive_normal, [[0, 0, 1]])
     np.testing.assert_array_equal(boundary.core.primitive_measure, [2**25])
     np.testing.assert_array_equal(np.abs(np.asarray(boundary.silhouette.feature_n0)[:, 2]), 1)
@@ -137,14 +424,14 @@ def _region_contains(query: float, cap: float, point: wp.vec2):
 
 
 def test_warp_boundary_custom_measure_and_exact_region_membership():
-    primitive = Segments(2)
+    primitive = Segments2()
     source = primitive.indexed([[0, 0], [1, 0], [2, 0], [4, 0]],
         [[0, 1], [2, 3]])
     index = bvh.build(primitive, source, config=Config(leaf_size_threshold=1))
     boundary = prepare_boundary(index, source, silhouettes=False)
     measure = MeasureOps(_nonuniform_sample, lambda core: np.where(np.asarray(core.primitive_measure) == 1., 9., 1.))
     region = RegionOps(wp.float32, (), _region_valid, _region_overlaps, _region_contains)
-    metadata = prepare_boundary_sample(boundary, measure)
+    metadata = prepare_boundary_sample(index.spec, boundary, measure)
     sampler = bind_boundary_sample(index.spec, measure, region)
     point, _, pdf, ids, status = jax.jit(sampler)(metadata, jnp.array([.25, .25, 4., 4.]), 0.,
         jnp.array([[.05, .04, .3], [.95, .64, .3], [.95, .64, .3], [.05, 0., .3]]))
@@ -186,8 +473,8 @@ def test_warp_boundary_policy_and_coefficient_validation():
     with pytest.raises(TypeError, match="metric"):
         bind_robin_radius(index.spec, metric=Angular())
     for bind in (bind_robin_radius, bind_boundary_sample):
-        with pytest.raises(TypeError, match="explicit"):
-            bind(bvh.IndexSpec(Points()))
+        with pytest.raises(TypeError, match="capability"):
+            bind(bvh.IndexSpec(Points3()))
     with pytest.raises(ValueError, match="silhouette"):
         prepare_robin(replace(boundary, silhouette=None), 1.)
 
@@ -199,9 +486,9 @@ class _CustomRobinCore:
 
 @wp.struct
 class _CustomRobinFeatures:
-    feature_refs: wp.array(dtype=wp.int32)
-    node_feature_offset: wp.array(dtype=wp.int32)
-    node_feature_count: wp.array(dtype=wp.int32)
+    slots: wp.array(dtype=wp.int32)
+    starts: wp.array(dtype=wp.int32)
+    lengths: wp.array(dtype=wp.int32)
     limit: wp.array(dtype=wp.float32)
 
 
@@ -224,7 +511,8 @@ def test_warp_custom_robin_policy_uses_conservative_closest_surface_ball():
     def feature(query: wp.vec3, a: wp.vec3, b: wp.vec3, n0: wp.vec3, n1: wp.vec3):
         return wp.inf
 
-    policy = RobinOps(wp.vec3, (3,), nearest.valid, node, leaf, feature)
+    policy = RobinOps(wp.vec3, (3,), BoundaryCore, SilhouetteMeta, INDEXED_FEATURE_SCHEMA, nearest.valid,
+                      CoarseNode(node), ItemLeaf(leaf), GeometryFeature(feature, feature_points))
     result = jax.jit(bind_robin_radius(index.spec, policy))(
         prepare_robin(boundary, 1.), jnp.array([0., 0., 1.]), 10.)
     np.testing.assert_array_equal(result, [1., 1.])
@@ -239,8 +527,26 @@ def test_warp_custom_robin_policy_uses_conservative_closest_surface_ball():
         value = features.limit[index]
         return wp.where(wp.isnan(value), value, wp.min(core.limit[0], value))
 
-    policy = RobinOps(wp.vec3, (3,), nearest.valid, zero_node, leaf, None,
-                      feature_bound_with_data=feature_data, core_type=_CustomRobinCore, feature_type=_CustomRobinFeatures)
+    @wp.func
+    def offset(meta: _CustomRobinFeatures, node: int) -> int:
+        return meta.starts[node]
+
+    @wp.func
+    def count(meta: _CustomRobinFeatures, node: int) -> int:
+        return meta.lengths[node]
+
+    @wp.func
+    def reference(meta: _CustomRobinFeatures, slot: int) -> int:
+        return meta.slots[slot]
+
+    @wp.func
+    def arrays(meta: _CustomRobinFeatures):
+        return meta.starts, meta.lengths, meta.slots
+
+    schema = FeatureSchema(lambda meta: meta.starts, lambda meta: meta.lengths,
+                           lambda meta: meta.slots, offset, count, reference, arrays)
+    policy = RobinOps(wp.vec3, (3,), _CustomRobinCore, _CustomRobinFeatures, schema, nearest.valid,
+                      CoarseNode(zero_node), ItemLeaf(leaf), DataFeature(feature_data))
     query = jax.jit(bind_robin_radius(index.spec, policy))
     Core = namedtuple("CustomRobinCore", _CustomRobinCore.vars)
     Features = namedtuple("CustomRobinFeatures", _CustomRobinFeatures.vars)
@@ -257,17 +563,14 @@ def test_warp_custom_robin_policy_uses_conservative_closest_surface_ball():
                                jnp.array([2], jnp.int32), jnp.array(limits))
             value, status = query(metadata._replace(silhouette=invalid), jnp.array([0., 0., 1.]), 10.)
             assert np.isnan(value) and int(status) == -1
-    with pytest.raises(TypeError, match="feature_bound_with_data"):
-        bind_robin_radius(index.spec, RobinOps(wp.vec3, (3,), nearest.valid, node, leaf, feature,
-                                            feature_type=_CustomRobinFeatures))
 
 
 def test_bound_boundary_queries_reject_incompatible_data_during_tracing():
     from sengi.queries import classification, region_classify, silhouette, star_radius
 
     triangles, _ = _boundary(3)
-    _, segments = _boundary(2)
-    sample = prepare_boundary_sample(segments)
+    segment_index, segments = _boundary(2)
+    sample = prepare_boundary_sample(segment_index.spec, segments)
     robin = prepare_robin(segments, 0.)
     point = jnp.zeros(3)
     spec = triangles.spec

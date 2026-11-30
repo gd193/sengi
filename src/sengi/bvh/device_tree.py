@@ -64,8 +64,9 @@ class TreeData:
             raise TypeError("index data is incompatible with the bound primitive or geometry schema")
 
 
-def build_device_tree(primitive, data, config=None, *, builder="sah"):
+def build_device_tree(spec, data, config=None, *, builder="sah"):
     """Build a binary SAH or Morton LBVH and pack geometry in leaf order."""
+    primitive = spec.primitive
     space = primitive.space
     if builder == "sah":
         build = partial(sah._build_payload, sah_measure_for=space.sah_measure_for)
@@ -79,18 +80,18 @@ def build_device_tree(primitive, data, config=None, *, builder="sah"):
         empty = jnp.empty((0,), jnp.int32)
         bounds = jnp.empty((0, 3), jnp.float32)
         packed = jnp.empty((0, 2, 4), jnp.float32)
-        geometry = primitive.pack(data, empty)
+        geometry = spec.pack(data, empty)
         tree = TreeData(bounds, bounds, empty, empty, empty, empty, empty, packed,
-                        IndexSchema(IndexSpec(primitive), type(geometry)))
+                        IndexSchema(spec, type(geometry)))
         return tree, geometry
     if len(lo) >= 2**31:
         raise ValueError("primitive IDs must fit int32")
     lo, hi = space.embed_points_np(lo), space.embed_points_np(hi)
     built = build(lo, hi, min(config.leaf_size_threshold, len(lo)))
-    return pack_built_tree(primitive, data, built, lo, hi)
+    return pack_built_tree(spec, data, built, lo, hi)
 
 
-def pack_built_tree(primitive, data, built: BVHPayload, lo: np.ndarray, hi: np.ndarray):
+def pack_built_tree(spec, data, built: BVHPayload, lo: np.ndarray, hi: np.ndarray):
     """Validate and pack a builder payload using the source's validated (N, 3) bounds."""
     arrays, _ = validate_tree(built, len(lo))
 
@@ -118,17 +119,17 @@ def pack_built_tree(primitive, data, built: BVHPayload, lo: np.ndarray, hi: np.n
         if np.any(node_lo[internal] > node_lo[child]) or np.any(node_hi[internal] < node_hi[child]):
             raise ValueError("tree internal bounds must enclose their children")
 
-    return pack_device_tree(primitive, data, node_lo, node_hi, left, right, offset, count, ids)
+    return pack_device_tree(spec, data, node_lo, node_hi, left, right, offset, count, ids)
 
 
-def pack_device_tree(primitive, data, node_lower, node_upper, node_left, node_right,
+def pack_device_tree(spec, data, node_lower, node_upper, node_left, node_right,
                      node_leaf_offset, node_leaf_count, prim_ids):
     """Upload a validated tree and pack its source geometry in leaf order."""
     packed = _pack_nodes(node_lower, node_upper, node_left, node_right,
                              node_leaf_offset, node_leaf_count)
     device_ids = jnp.asarray(prim_ids)
-    geometry = primitive.pack(data, device_ids)
+    geometry = spec.pack(data, device_ids)
     tree = TreeData(*(jnp.asarray(a) for a in (node_lower, node_upper, node_left, node_right,
                                                node_leaf_offset, node_leaf_count, device_ids, packed)),
-                    schema=IndexSchema(IndexSpec(primitive), type(geometry)))
+                    schema=IndexSchema(spec, type(geometry)))
     return tree, geometry

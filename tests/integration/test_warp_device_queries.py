@@ -12,7 +12,7 @@ from benchmarks.workloads import builtin_geometry  # noqa: E402
 from sengi.bvh.device_tree import DeviceTree
 from sengi.metrics.nearest import Euclidean
 from sengi.primitives.points.types import PointItem3
-from sengi.primitives.points import Points
+from sengi.primitives.points import Points3
 from sengi.warp.device import configure_query_kernel
 from sengi.queries.boundary_sample import bind as bind_boundary_sample
 from sengi.queries.classification import bind as bind_classification
@@ -54,7 +54,7 @@ def _bound(query: wp.vec3, lower: wp.vec3, upper: wp.vec3):
 @pytest.mark.parametrize("k", [4, 16, 64, 65])
 @pytest.mark.parametrize("coordinates", [False, True])
 def test_nearest_and_static_knn_inside_custom_kernel(k, coordinates, tmp_path):
-    primitive = Points()
+    primitive = Points3()
     rng = np.random.default_rng(92)
     index = bvh.build(
         primitive, primitive.data(rng.normal(size=(80, 3)).astype(np.float32))
@@ -290,7 +290,7 @@ def test_boundary_device_functions_compose(kind):
     star = bind_star_radius(index.spec)
     robin = bind_robin_radius(index.spec)
     sample = bind_boundary_sample(index.spec)
-    sample_meta = prepare_boundary_sample(boundary)
+    sample_meta = prepare_boundary_sample(index.spec, boundary)
     robin_meta = prepare_robin(boundary, 0.5)
     cf, ov, sf, st, rb, sp = [
         q.device for q in [classification, overlap, silhouette, star, robin, sample]
@@ -401,7 +401,7 @@ def test_boundary_device_functions_compose(kind):
 
 def test_configuration_requires_explicit_kernel_and_queries():
     with pytest.raises(TypeError, match="Warp kernel"):
-        configure_query_kernel(object(), bind_nearest(bvh.IndexSpec(Points()), Euclidean()))
+        configure_query_kernel(object(), bind_nearest(bvh.IndexSpec(Points3()), Euclidean()))
 
 
 def test_external_primitive_device_call_uses_public_contract():

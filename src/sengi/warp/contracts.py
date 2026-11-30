@@ -11,7 +11,7 @@ import jax
 import numpy as np
 import warp as wp
 
-from sengi.warp.native import NativeHeaderProvider
+from sengi.warp.native import NativeHeaderProvider, NativeHeaders
 
 P = ParamSpec("P")
 R = TypeVar("R", covariant=True)
@@ -156,7 +156,7 @@ class RayBoxBinder(Protocol[R]):
     def prepared(self, strategy: "PreparedRayBox[SlabsT]") -> R: ...
 
 
-class RayBoxStrategy(Protocol):
+class RayBoxStrategy(NativeHeaderProvider, Protocol):
     """Geometry for bounding rays, selected before compiling a query."""
 
     @property
@@ -169,6 +169,7 @@ class RayBoxStrategy(Protocol):
 class DirectRayBox:
     name: str
     intersect: BoxIntersect
+    native: NativeHeaders | None = None
 
     def bind(self, binder: RayBoxBinder[R]) -> R:
         return binder.direct(self)
@@ -182,6 +183,7 @@ class PreparedRayBox(Generic[SlabsT]):
     needs_fallback: WarpFunction[[SlabsT], bool]
     intersect: WarpFunction[[Ray, SlabsT, wp.vec3, wp.vec3, float, float], wp.vec2]
     fallback: BoxIntersect
+    native: NativeHeaders | None = None
 
     def bind(self, binder: RayBoxBinder[R]) -> R:
         return binder.prepared(self)
@@ -202,6 +204,10 @@ class SpaceSpec(NativeHeaderProvider, Protocol[PointT]):
     def point_pair_type(self) -> WarpType[PointPair]: ...
     @property
     def embed_point(self) -> WarpFunction[[PointT], wp.vec3]: ...
+    @property
+    def embed_direction(self) -> WarpFunction[[PointT], wp.vec3]:
+        """Apply the linear part of the point embedding to a direction."""
+        ...
     @property
     def project_point(self) -> WarpFunction[[wp.vec3], PointT]: ...
     @property
@@ -288,16 +294,56 @@ CapabilityT = TypeVar("CapabilityT")
 ProviderT = TypeVar("ProviderT")
 
 
-def resolve_capability(primitive: object, provider_type: type[ProviderT],
-                       read: Callable[[ProviderT], CapabilityT],
-                       record_type: type[CapabilityT]) -> CapabilityT:
-    """Resolve a structural capability against its required instance type."""
-    if not isinstance(primitive, provider_type):
-        raise TypeError(f"primitive requires the {record_type.__name__} capability")
-    record = read(primitive)
-    if not isinstance(record, record_type):
-        raise TypeError(f"primitive capability must be a {record_type.__name__} record")
-    return record
+@dataclass(frozen=True)
+class Capability(Generic[ProviderT, CapabilityT]):
+    """Runtime witness and record type for a declared primitive capability."""
+
+    provider_type: type[ProviderT]
+    read: Callable[[ProviderT], CapabilityT]
+    record_type: type[CapabilityT]
+
+
+OtherProviderT = TypeVar("OtherProviderT")
+OtherRecordT = TypeVar("OtherRecordT")
+
+
+@overload
+def resolve_capability(primitive: object, descriptor: Capability[ProviderT, CapabilityT],
+                       explicit: CapabilityT | None = None) -> CapabilityT: ...
+
+
+@overload
+def resolve_capability(primitive: object, descriptor: Capability[ProviderT, CapabilityT],
+                       explicit: CapabilityT | OtherRecordT | None, *,
+                       alternative: Capability[OtherProviderT, OtherRecordT]) -> CapabilityT | OtherRecordT: ...
+
+
+def resolve_capability(primitive: object, descriptor: Capability[ProviderT, CapabilityT],
+                       explicit: CapabilityT | OtherRecordT | None = None, *,
+                       alternative: Capability[OtherProviderT, OtherRecordT] | None = None
+                       ) -> CapabilityT | OtherRecordT:
+    """Validate an explicit record or select the first declared capability."""
+    expected = descriptor.record_type.__name__
+    if alternative is not None:
+        expected += f" or {alternative.record_type.__name__}"
+    if explicit is not None:
+        if isinstance(explicit, descriptor.record_type):
+            return explicit
+        if alternative is not None and isinstance(explicit, alternative.record_type):
+            return explicit
+        raise TypeError(f"expected a {expected} capability record")
+    choices = (descriptor,) if alternative is None else (descriptor, alternative)
+    for choice in choices:
+        if not isinstance(primitive, choice.provider_type):
+            continue
+        record = choice.read(cast(Any, primitive))
+        if not isinstance(record, choice.record_type):
+            message = f"primitive capability must be a {choice.record_type.__name__} record"
+            if alternative is not None:
+                message += f" ({expected} supported)"
+            raise TypeError(message)
+        return record
+    raise TypeError(f"primitive requires the {expected} capability")
 
 
 def make_struct(name: str, fields: dict[str, Any]) -> WarpType[Any]:

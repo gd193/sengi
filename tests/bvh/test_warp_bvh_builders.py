@@ -5,12 +5,12 @@ import pytest
 
 pytest.importorskip("warp")
 
-from sengi.primitives.points import Points  # noqa: E402
+from sengi.primitives.points import Points2, Points3  # noqa: E402
 from sengi.bvh import Config  # noqa: E402
 
 
 def test_lbvh_duplicate_morton_codes_and_leaf_sizes():
-    primitive = Points(2)
+    primitive = Points2()
     # Repeated codes span more than one leaf and share the tree with other codes.
     vertices = np.repeat([[1., 2.], [-3., 2.], [10., 2.]], [11, 5, 7], axis=0)
     source = primitive.data(vertices)
@@ -22,7 +22,7 @@ def test_lbvh_duplicate_morton_codes_and_leaf_sizes():
 
 
 def test_lbvh_retains_float32_morton_quantization_with_overflow_fallback():
-    primitive = Points(3)
+    primitive = Points3()
     config = Config(leaf_size_threshold=1)
     source = primitive.data([[1e-29, 0., 0.], [-1e-29, 0., 0.], [0., 0., 0.]])
     tree, _ = bvh.build(primitive, source, config=config, builder="lbvh").data
@@ -38,7 +38,7 @@ def test_lbvh_retains_float32_morton_quantization_with_overflow_fallback():
 
 @pytest.mark.parametrize("builder", ["lbvh", "sah"])
 def test_empty_and_singleton(builder):
-    primitive = Points(2)
+    primitive = Points2()
     for count in (0, 1):
         tree, _ = bvh.build(primitive, primitive.data(np.zeros((count, 2))), builder=builder).data
         assert tree.node_lower.shape == (count, 3)
@@ -48,14 +48,14 @@ def test_empty_and_singleton(builder):
 
 
 def test_unknown_builder():
-    primitive = Points(2)
+    primitive = Points2()
     with pytest.raises(ValueError, match="builder"):
         bvh.build(primitive, primitive.data([[0., 0.]]), builder="unknown").data
 
 
 @pytest.mark.parametrize("builder", ["lbvh", "sah"])
 def test_packed_node_records(builder):
-    primitive = Points(3)
+    primitive = Points3()
     source = primitive.data(np.arange(30, dtype=np.float32).reshape(10, 3))
     tree, _ = bvh.build(primitive, source, config=Config(leaf_size_threshold=2), builder=builder).data
     records = np.asarray(tree.packed_nodes)

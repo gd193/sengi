@@ -578,7 +578,7 @@ def test_warp_boundary_sampler_area_pdf_and_null_event(builder):
     prims, vertices, faces = _sphere(2)
     accel = bvh.build(TRIANGLES, prims, builder=builder)
     boundary = prepare_boundary(accel, prims, silhouettes=False)
-    sampling = prepare_boundary_sample(boundary)
+    sampling = prepare_boundary_sample(accel.spec, boundary)
     rng = np.random.default_rng(136)
     n = 12000
     randoms = rng.random((n, 3), dtype=np.float32)
@@ -672,7 +672,7 @@ def test_warp_boundary_sampler_area_pdf_and_null_event(builder):
     empty_source = _mesh(np.zeros((0, 3), np.float32), np.zeros((0, 3), np.int32))[0]
     empty = bvh.build(TRIANGLES, empty_source, builder=builder)
     empty_boundary = prepare_boundary(empty, empty_source, silhouettes=False)
-    empty_sampling = prepare_boundary_sample(empty_boundary)
+    empty_sampling = prepare_boundary_sample(empty.spec, empty_boundary)
     empty_out = query_api.boundary_sample.bind(empty.spec)(
         empty_sampling,
         jnp.zeros((1, 3), jnp.float32),
@@ -710,7 +710,7 @@ def test_warp_bvh_empty_mesh_and_query_batches(builder, empty_tree):
         jax.jit(partial(query_api.overlap.bind(accel.spec), accel.data))(q, q),
     ]
     boundary = prepare_boundary(accel, _mesh(v, f)[0])
-    sampling = prepare_boundary_sample(boundary)
+    sampling = prepare_boundary_sample(accel.spec, boundary)
     outputs.extend(
         [
             jax.jit(query_api.silhouette.bind(accel.spec))(boundary, q),
@@ -1077,7 +1077,7 @@ def test_warp_index_shares_indexed_geometry(builder):
     index = bvh.build(TRIANGLES, prims, builder=builder)
     payload = index.data
     boundary = prepare_boundary(index, prims)
-    sampling = prepare_boundary_sample(boundary)
+    sampling = prepare_boundary_sample(index.spec, boundary)
     ids = np.asarray(payload.tree.prim_ids)
     assert not np.array_equal(ids, np.arange(len(faces)))
     np.testing.assert_array_equal(payload.geometry.indices, faces[ids])
@@ -1095,7 +1095,7 @@ def test_warp_preserves_edge_and_sampled_face_ids():
         TRIANGLES, primitives, builder="sah", config=Config(leaf_size_threshold=1)
     )
     boundary = prepare_boundary(accel, primitives)
-    sampling = prepare_boundary_sample(boundary)
+    sampling = prepare_boundary_sample(accel.spec, boundary)
     point, distance, edge_id, status = query_api.silhouette.bind(accel.spec)(
         boundary,
         jnp.asarray([0.5, 0.0, 0.0], jnp.float32),

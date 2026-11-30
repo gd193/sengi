@@ -5,8 +5,8 @@ import jax
 from jax.typing import ArrayLike
 from sengi.warp.contracts import DevicePrimitiveSpec, PrimitiveSpec, WarpFunction
 from sengi.warp.launch import BoundQuery
-from sengi.boundary.data import BoundaryAdapter, BoundaryData, BoundaryPrimitive
-from sengi.metrics.nearest import Metric
+from sengi.boundary.data import BoundaryData, SilhouetteFeatureDevicePrimitive, SilhouetteFeatureOps, SilhouetteFeaturePrimitive
+from sengi.metrics.nearest import EuclideanNormalDevicePrimitive, EuclideanPrimitive, Metric, Predicate
 from sengi.queries.nearest import NearestQuery
 from sengi.bvh.index import IndexSpec
 H = TypeVar("H")
@@ -15,13 +15,15 @@ ItemT = TypeVar("ItemT")
 P = TypeVar("P")
 Q = TypeVar("Q")
 CH = TypeVar("CH")
-CD = TypeVar("CD")
 FH = TypeVar("FH")
 FD = TypeVar("FD")
 FI = TypeVar("FI")
+EuclideanFeature = TypeVar("EuclideanFeature", bound=EuclideanPrimitive[Any, Any, Any, Any])
+NormalFeature = TypeVar("NormalFeature", bound=EuclideanNormalDevicePrimitive[Any, Any, Any, Any])
+FP = TypeVar("FP", bound=DevicePrimitiveSpec[Any, Any, Any])
 
 @dataclass(frozen=True)
-class SilhouetteQuery(BoundQuery, Generic[H, D, ItemT, P, Q, CH, CD, FH, FD, FI]):
+class SilhouetteQuery(BoundQuery, Generic[H, D, ItemT, P, Q, CH, FH, FD, FI]):
     device: WarpFunction[[Q, float, DeviceTree, FD], tuple[P, float, int, int]]
     query: NearestQuery[FH, FD, FI, P, Q]
     def __call__(self, boundary: BoundaryData[H, CH, FH],
@@ -30,20 +32,85 @@ class SilhouetteQuery(BoundQuery, Generic[H, D, ItemT, P, Q, CH, CD, FH, FD, FI]
 
 
 @overload
+def bind(spec: IndexSpec[SilhouetteFeaturePrimitive[H, D, ItemT, P, CH, FH, FD, FI, NormalFeature]], metric: None = ..., *,
+         features: None = ...,
+         predicate: Predicate[NormalFeature, P, FI],
+         stack_capacity: int = ..., block_dim: int = ...
+         ) -> SilhouetteQuery[H, D, ItemT, P, P, CH, FH, FD, FI]: ...
+
+@overload
 def bind(spec: IndexSpec[PrimitiveSpec[H, D, ItemT, P]], metric: None = ..., *,
-    adapter: BoundaryAdapter[H, D, ItemT, P, CH, CD, FH, FD, FI],
-    stack_capacity: int = ..., block_dim: int = ...
-    ) -> SilhouetteQuery[H, D, ItemT, P, P, CH, CD, FH, FD, FI]: ...
+         features: SilhouetteFeatureOps[H, CH, FH, FD, FI, P, NormalFeature],
+         predicate: Predicate[NormalFeature, P, FI],
+         stack_capacity: int = ..., block_dim: int = ...
+         ) -> SilhouetteQuery[H, D, ItemT, P, P, CH, FH, FD, FI]: ...
+
 @overload
-def bind(spec: IndexSpec[PrimitiveSpec[H, D, ItemT, P]], metric: Metric[DevicePrimitiveSpec[FD, FI, P], Q, FD, FI, Any, P], *,
-    adapter: BoundaryAdapter[H, D, ItemT, P, CH, CD, FH, FD, FI],
-    stack_capacity: int = ..., block_dim: int = ...
-    ) -> SilhouetteQuery[H, D, ItemT, P, Q, CH, CD, FH, FD, FI]: ...
+def bind(spec: IndexSpec[SilhouetteFeatureDevicePrimitive[D, ItemT, P, H, CH, FH, FD, FI, NormalFeature]], metric: None = ..., *,
+         features: None = ...,
+         predicate: Predicate[NormalFeature, P, FI],
+         stack_capacity: int = ..., block_dim: int = ...
+         ) -> SilhouetteQuery[H, D, ItemT, P, P, CH, FH, FD, FI]: ...
+
 @overload
-def bind(spec: IndexSpec[BoundaryPrimitive[H, D, ItemT, P, CH, CD, FH, FD, FI]], metric: None = ..., *,
-    adapter: None = ..., stack_capacity: int = ..., block_dim: int = ...
-    ) -> SilhouetteQuery[H, D, ItemT, P, P, CH, CD, FH, FD, FI]: ...
+def bind(spec: IndexSpec[DevicePrimitiveSpec[D, ItemT, P]], metric: None = ..., *,
+         features: SilhouetteFeatureOps[H, CH, FH, FD, FI, P, NormalFeature],
+         predicate: Predicate[NormalFeature, P, FI],
+         stack_capacity: int = ..., block_dim: int = ...
+         ) -> SilhouetteQuery[H, D, ItemT, P, P, CH, FH, FD, FI]: ...
+
 @overload
-def bind(spec: IndexSpec[BoundaryPrimitive[H, D, ItemT, P, CH, CD, FH, FD, FI]], metric: Metric[DevicePrimitiveSpec[FD, FI, P], Q, FD, FI, Any, P], *,
-    adapter: None = ..., stack_capacity: int = ..., block_dim: int = ...
-    ) -> SilhouetteQuery[H, D, ItemT, P, Q, CH, CD, FH, FD, FI]: ...
+def bind(spec: IndexSpec[SilhouetteFeaturePrimitive[H, D, ItemT, P, CH, FH, FD, FI, EuclideanFeature]], metric: None = ..., *,
+         features: None = ...,
+         predicate: WarpFunction[[P, FI], bool] | Predicate[EuclideanFeature, P, FI] | None = ...,
+         stack_capacity: int = ..., block_dim: int = ...
+         ) -> SilhouetteQuery[H, D, ItemT, P, P, CH, FH, FD, FI]: ...
+
+@overload
+def bind(spec: IndexSpec[SilhouetteFeaturePrimitive[H, D, ItemT, P, CH, FH, FD, FI, FP]], metric: Metric[FP, Q, FD, FI, Any, P], *,
+         features: None = ...,
+         predicate: WarpFunction[[Q, FI], bool] | Predicate[FP, Q, FI] | None = ...,
+         stack_capacity: int = ..., block_dim: int = ...
+         ) -> SilhouetteQuery[H, D, ItemT, P, Q, CH, FH, FD, FI]: ...
+
+@overload
+def bind(spec: IndexSpec[PrimitiveSpec[H, D, ItemT, P]], metric: None = ..., *,
+         features: SilhouetteFeatureOps[H, CH, FH, FD, FI, P, EuclideanFeature],
+         predicate: WarpFunction[[P, FI], bool] | Predicate[EuclideanFeature, P, FI] | None = ...,
+         stack_capacity: int = ..., block_dim: int = ...
+         ) -> SilhouetteQuery[H, D, ItemT, P, P, CH, FH, FD, FI]: ...
+
+@overload
+def bind(spec: IndexSpec[PrimitiveSpec[H, D, ItemT, P]], metric: Metric[FP, Q, FD, FI, Any, P], *,
+         features: SilhouetteFeatureOps[H, CH, FH, FD, FI, P, FP],
+         predicate: WarpFunction[[Q, FI], bool] | Predicate[FP, Q, FI] | None = ...,
+         stack_capacity: int = ..., block_dim: int = ...
+         ) -> SilhouetteQuery[H, D, ItemT, P, Q, CH, FH, FD, FI]: ...
+
+@overload
+def bind(spec: IndexSpec[SilhouetteFeatureDevicePrimitive[D, ItemT, P, H, CH, FH, FD, FI, EuclideanFeature]], metric: None = ..., *,
+         features: None = ...,
+         predicate: WarpFunction[[P, FI], bool] | Predicate[EuclideanFeature, P, FI] | None = ...,
+         stack_capacity: int = ..., block_dim: int = ...
+         ) -> SilhouetteQuery[H, D, ItemT, P, P, CH, FH, FD, FI]: ...
+
+@overload
+def bind(spec: IndexSpec[SilhouetteFeatureDevicePrimitive[D, ItemT, P, H, CH, FH, FD, FI, FP]], metric: Metric[FP, Q, FD, FI, Any, P], *,
+         features: None = ...,
+         predicate: WarpFunction[[Q, FI], bool] | Predicate[FP, Q, FI] | None = ...,
+         stack_capacity: int = ..., block_dim: int = ...
+         ) -> SilhouetteQuery[H, D, ItemT, P, Q, CH, FH, FD, FI]: ...
+
+@overload
+def bind(spec: IndexSpec[DevicePrimitiveSpec[D, ItemT, P]], metric: None = ..., *,
+         features: SilhouetteFeatureOps[H, CH, FH, FD, FI, P, EuclideanFeature],
+         predicate: WarpFunction[[P, FI], bool] | Predicate[EuclideanFeature, P, FI] | None = ...,
+         stack_capacity: int = ..., block_dim: int = ...
+         ) -> SilhouetteQuery[H, D, ItemT, P, P, CH, FH, FD, FI]: ...
+
+@overload
+def bind(spec: IndexSpec[DevicePrimitiveSpec[D, ItemT, P]], metric: Metric[FP, Q, FD, FI, Any, P], *,
+         features: SilhouetteFeatureOps[H, CH, FH, FD, FI, P, FP],
+         predicate: WarpFunction[[Q, FI], bool] | Predicate[FP, Q, FI] | None = ...,
+         stack_capacity: int = ..., block_dim: int = ...
+         ) -> SilhouetteQuery[H, D, ItemT, P, Q, CH, FH, FD, FI]: ...

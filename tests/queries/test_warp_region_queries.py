@@ -14,9 +14,9 @@ from sengi import bvh
 from sengi.boundary.prepare import prepare_boundary
 from sengi.bvh.device_tree import DeviceTree
 from sengi.primitives.points.types import PointsData3
-from sengi.primitives.points import Points
-from sengi.primitives.segments import Segments
-from sengi.primitives.triangles import Triangles
+from sengi.primitives.points import Points2, Points3
+from sengi.primitives.segments import Segments2, Segments3
+from sengi.primitives.triangles import Triangles3
 from sengi.metrics.nearest import Euclidean
 from sengi.queries.knn import bind as bind_knn
 from sengi.queries.nearest import bind as bind_nearest
@@ -33,7 +33,7 @@ from tests.support._warp_device import device_payload, run_kernel  # noqa: E402
 def test_points_random_count_limit_empty_invalid_and_jit():
     rng = np.random.default_rng(714)
     points = rng.uniform(-2, 2, (97, 3)).astype(np.float32)
-    primitive = Points()
+    primitive = Points3()
     index = bvh.build(primitive, primitive.data(points))
     lo = rng.uniform(-2, 1, (31, 3)).astype(np.float32)
     hi = lo + rng.uniform(0, 1, (31, 3)).astype(np.float32)
@@ -59,7 +59,7 @@ def test_points_random_count_limit_empty_invalid_and_jit():
 
 
 def test_point2_closed_box_contact():
-    primitive = Points(2)
+    primitive = Points2()
     index = bvh.build(primitive, primitive.data(np.array([[0, 0], [1, 1]], np.float32)))
     q = bind_region(index.spec, mode="count")
     result, status = q(index.data,
@@ -71,7 +71,7 @@ def test_point2_closed_box_contact():
 
 def test_segment_exact_contacts_degenerate_and_scales():
     for scale in (1e-5, 1.0, 1e5):
-        primitive = Segments(2)
+        primitive = Segments2()
         a = np.array([[-1, 1], [0, 0], [3, 3]], np.float32) * scale
         b = np.array([[1, -1], [0, 0], [3, 3]], np.float32) * scale
         index = bvh.build(primitive, primitive.data(a, b))
@@ -84,7 +84,7 @@ def test_segment_exact_contacts_degenerate_and_scales():
 
 
 def test_segment3_closed_faces_and_bbox_false_positive():
-    primitive = Segments(3)
+    primitive = Segments3()
     a = np.array([[-1, 1, 1], [0, 0, 0]], np.float32)
     b = np.array([[1, -1, -1], [0, 0, 0]], np.float32)
     index = bvh.build(primitive, primitive.data(a, b))
@@ -97,7 +97,7 @@ def test_segment3_closed_faces_and_bbox_false_positive():
 
 
 def test_triangle_exact_not_just_bounding_box():
-    primitive = Triangles()
+    primitive = Triangles3()
     vertices = np.array([[0, 0, 0], [2, 0, 0], [0, 2, 0]], np.float32)
     index = bvh.build(primitive, primitive.indexed(vertices, [[0, 1, 2]]))
     q = bind_region(index.spec)
@@ -118,7 +118,7 @@ def test_triangle_exact_not_just_bounding_box():
 def test_indexed_triangle_contact_at_original_vertices(far, near):
     from sengi.bvh import Config
 
-    primitive = Triangles()
+    primitive = Triangles3()
     offsets = np.array([30., -20., 50., -40., 0., 20.], np.float32)
     facets = np.tile(np.array([[far, 0, 0], [near, 1, 0], [near, 0, 1]], np.float32),
                      (len(offsets), 1, 1))
@@ -165,7 +165,7 @@ def test_indexed_triangle_contact_at_original_vertices(far, near):
 
 
 def test_indexed_triangle_closest_points_on_edge_and_interior():
-    primitive = Triangles()
+    primitive = Triangles3()
     vertices = np.array([[1.e8, 0, 0], [1, 1, 0], [1, -1, 0]], np.float32)
     index = bvh.build(primitive, primitive.indexed(vertices, [[0, 1, 2]]))
     points = np.array([[0, .25, 0], [1.5, .5, 2], [0, 0, 0]], np.float32)
@@ -192,7 +192,7 @@ def test_external_region_callback_compiles_with_geometry_and_slot():
 
 @pytest.mark.parametrize("scale,shift", [(1e-30, 0.0), (1e-5, 0.0), (1.0, 0.0), (1e5, 1e6), (1e30, 0.0)])
 def test_triangle_scaled_boxes(scale, shift):
-    primitive = Triangles()
+    primitive = Triangles3()
     vertices = np.array([[0, 0, 0], [2, 0, 0], [0, 2, 0]], np.float32) * scale + shift
     index = bvh.build(primitive, primitive.indexed(vertices, [[0, 1, 2]]))
     q = bind_region(index.spec)
@@ -204,7 +204,7 @@ def test_triangle_scaled_boxes(scale, shift):
 
 
 def test_closed_surface_inside_outside_intersects():
-    primitive = Triangles()
+    primitive = Triangles3()
     mesh = trimesh.creation.box(extents=(2, 2, 2))
     source = primitive.indexed(mesh.vertices, mesh.faces)
     index = bvh.build(primitive, source)
@@ -235,7 +235,7 @@ def _custom_point(data: PointsData3, slot: int, lo: wp.vec3, hi: wp.vec3) -> boo
 
 
 def test_custom_callback_fused_into_one_warp_kernel():
-    primitive = Points()
+    primitive = Points3()
     tree, geometry = bvh.build(primitive, primitive.data(np.array([[0, 0, 0], [0, 1, 0]], np.float32))).data
     query = bind_region(bvh.IndexSpec(primitive), RegionIntersectionPolicy(_custom_point), mode="count")
     fn = query.device

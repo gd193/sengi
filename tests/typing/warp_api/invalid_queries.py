@@ -1,12 +1,13 @@
 """Exact diagnostics prove query callback and payload links are enforced."""
 from sengi.geometry.space import Space3
+from sengi.queries.domain import SingleRayOps, RayIteratorOps
 from sengi.bvh.device_tree import TreeData
 from sengi import bvh
 import jax
 import warp as wp
 from sengi.boundary.classification import ClassificationOps
 from sengi.warp.contracts import Ray
-from sengi.queries.domain import RayOps
+
 from sengi.boundary.sampling import MeasureOps
 from sengi.queries.boundary_sample import RegionOps
 from sengi.warp.contracts import warp_func
@@ -21,14 +22,14 @@ from sengi.boundary.data import BoundaryCore, SilhouetteMeta
 from sengi.queries.boundary_sample import bind as bind_boundary_sample
 from sengi.queries.classification import bind as bind_classification
 from sengi.queries.robin_radius import bind as bind_robin_radius
-from tests.typing.warp_api.query_extension import FeatureArrays, robin_valid, robin_node, robin_feature
-from sengi.primitives.points import Points
+from tests.typing.warp_api.query_extension import FeatureArrays
+from sengi.primitives.points import Points3
 from sengi.primitives.points.types import PointsData3
 from tests.typing.warp_api.query_extension import builtin_intersect
-from sengi.primitives.spec import Primitive
+from sengi.metrics.nearest import projected_euclidean
 from sengi.bvh.device_tree import DeviceTree
-from sengi.boundary.robin import CoefficientMeta, RobinOps
-from tests.typing.warp_api.real_extension import ExternalArrays, external_load, external_bounds
+from sengi.metrics.robin import CoefficientMeta, DataNode, ItemLeaf
+from tests.typing.warp_api.real_extension import ExternalArrays, external_load
 
 class OtherData: ...
 class OtherItem: ...
@@ -62,17 +63,17 @@ def wrong_sample(item: OtherItem, uniforms: wp.vec2) -> tuple[wp.vec3, wp.vec3, 
 def wrong_contains(query: float, cap: float, point: wp.vec2) -> bool:
     return True
 
-bad_geometry: RayOps[ExternalData, int] = RayOps[ExternalData, int](intersect=wrong_intersect)  # expect: reportArgumentType
-bad_state: RayOps[ExternalData, Cursor] = RayOps[ExternalData, Cursor](state_type=Cursor, next_hit=wrong_state)  # expect: reportArgumentType
+bad_geometry: SingleRayOps[ExternalData] = SingleRayOps[ExternalData](intersect=wrong_intersect)  # expect: reportArgumentType
+bad_state: RayIteratorOps[ExternalData, Cursor] = RayIteratorOps[ExternalData, Cursor](state_type=Cursor, next_hit=wrong_state)  # expect: reportArgumentType
 bad_event: ClassificationOps[wp.vec3, ExternalData, ExternalMetadata] = ClassificationOps[wp.vec3, ExternalData, ExternalMetadata](ExternalMetadata, metadata_valid, wrong_event)  # expect: reportArgumentType
 bad_metadata: ClassificationOps[wp.vec3, ExternalData, ExternalMetadata] = ClassificationOps[wp.vec3, ExternalData, ExternalMetadata](ExternalMetadata, wrong_valid, classification_event)  # expect: reportArgumentType
-bad_item: MeasureOps[ExternalItem, wp.vec3, object] = MeasureOps[ExternalItem, wp.vec3, object](wrong_sample)  # expect: reportArgumentType
+bad_item: MeasureOps[ExternalItem, wp.vec3, object] = MeasureOps[ExternalItem, wp.vec3, object](wrong_sample, lambda _: 1.0)  # expect: reportArgumentType
 bad_point: RegionOps[float, wp.vec3] = RegionOps[float, wp.vec3](float, (), region_valid, region_overlaps, wrong_contains)  # expect: reportArgumentType
-bind_rays(bvh.IndexSpec(ExternalPoints()), ops=RayOps[OtherData, int](intersect=wrong_intersect))  # expect: reportArgumentType # expect: reportCallIssue
+bind_rays(bvh.IndexSpec(ExternalPoints()), ops=SingleRayOps[OtherData](intersect=wrong_intersect))  # expect: reportArgumentType # expect: reportCallIssue
 
 
 def payloads(tree: TreeData, array: jax.Array, wrong: OtherData) -> None:
-    ray = bind_rays(bvh.IndexSpec(ExternalPoints()), ops=RayOps[ExternalData, int](intersect=intersect))
+    ray = bind_rays(bvh.IndexSpec(ExternalPoints()), ops=SingleRayOps[ExternalData](intersect=intersect))
     ray(bvh.IndexData(tree, wrong), array, array)  # expect: reportArgumentType
     overlap = bind_overlap(bvh.IndexSpec(ExternalPoints()))
     overlap(bvh.IndexData(tree, wrong), array, array)  # expect: reportArgumentType
@@ -97,10 +98,10 @@ def wrong_sample_return(item: ExternalItem, uniforms: wp.vec2) -> tuple[wp.vec3,
 def wrong_robin(query: wp.vec3, item: OtherItem, coefficient: float) -> float:
     return 0.0
 
-bad_ray_return: RayOps[ExternalData, int] = RayOps[ExternalData, int](intersect=wrong_return)  # expect: reportArgumentType
-bad_cursor_return: RayOps[ExternalData, Cursor] = RayOps[ExternalData, Cursor](state_type=Cursor, next_hit=wrong_cursor_return)  # expect: reportArgumentType
-bad_sample_return: MeasureOps[ExternalItem, wp.vec3, object] = MeasureOps[ExternalItem, wp.vec3, object](wrong_sample_return)  # expect: reportArgumentType
-bad_robin_item: RobinOps[wp.vec3, ExternalData, ExternalItem, BoundaryCore, SilhouetteMeta] = RobinOps[wp.vec3, ExternalData, ExternalItem, BoundaryCore, SilhouetteMeta](wp.vec3, (3,), robin_valid, robin_node, wrong_robin, robin_feature)  # expect: reportArgumentType
+bad_ray_return: SingleRayOps[ExternalData] = SingleRayOps[ExternalData](intersect=wrong_return)  # expect: reportArgumentType
+bad_cursor_return: RayIteratorOps[ExternalData, Cursor] = RayIteratorOps[ExternalData, Cursor](state_type=Cursor, next_hit=wrong_cursor_return)  # expect: reportArgumentType
+bad_sample_return: MeasureOps[ExternalItem, wp.vec3, object] = MeasureOps[ExternalItem, wp.vec3, object](wrong_sample_return, lambda _: 1.0)  # expect: reportArgumentType
+bad_robin_item = ItemLeaf[wp.vec3, ExternalItem](wrong_robin)  # expect: reportArgumentType
 
 
 def more_payloads(tree: TreeData, array: jax.Array, wrong: OtherData) -> None:
@@ -113,14 +114,14 @@ def more_payloads(tree: TreeData, array: jax.Array, wrong: OtherData) -> None:
     from sengi.boundary.data import BoundaryCoreData, BoundaryData, SilhouetteData
     sampling = SamplingData(bvh.IndexData(tree, wrong), array, array)
     sample_query(sampling, array, 1.0, array)  # expect: reportArgumentType
-    classify_query(BoundaryData(bvh.IndexData(tree, wrong), ExternalMetadata()), array)  # expect: reportArgumentType
+    classify_query(BoundaryData(bvh.IndexData(tree, wrong), ExternalMetadata(), None), array)  # expect: reportArgumentType
     metadata = RobinData(bvh.IndexData(tree, wrong), BoundaryCoreData(array, array, array, array, array),
         SilhouetteData(array, array, array, array, array, array, array, array, array, array),
         CoefficientData(array, array))
     robin_query(metadata, array)  # expect: reportArgumentType
 
-bind_rays(bvh.IndexSpec(Points(3)), ops=RayOps[ExternalData, int](intersect=intersect))  # expect: reportArgumentType # expect: reportCallIssue
-bind_rays(bvh.IndexSpec(ExternalPoints()), ops=RayOps[PointsData3, int](intersect=builtin_intersect))  # expect: reportArgumentType # expect: reportCallIssue
+bind_rays(bvh.IndexSpec(Points3()), ops=SingleRayOps[ExternalData](intersect=intersect))  # expect: reportArgumentType # expect: reportCallIssue
+bind_rays(bvh.IndexSpec(ExternalPoints()), ops=SingleRayOps[PointsData3](intersect=builtin_intersect))  # expect: reportArgumentType # expect: reportCallIssue
 
 
 @warp_func
@@ -133,19 +134,10 @@ def wrong_robin_metadata(query: wp.vec3, tree: DeviceTree, data: ExternalData,
                          coefficients: CoefficientMeta, node: int) -> float:
     return 0.0
 
-bad_robin_metadata: RobinOps[wp.vec3, ExternalData, ExternalItem, BoundaryCore, SilhouetteMeta] = RobinOps[wp.vec3, ExternalData, ExternalItem, BoundaryCore, SilhouetteMeta](wp.vec3, (3,), robin_valid, robin_node, None, robin_feature, node_bound_with_data=wrong_robin_metadata)  # expect: reportArgumentType
+bad_robin_metadata = DataNode[wp.vec3, ExternalData, BoundaryCore, SilhouetteMeta](wrong_robin_metadata)  # expect: reportArgumentType
 
 
-def descriptor_capabilities() -> None:
-    from tests.typing.warp_api.extension import descriptor
-    external_euclidean = descriptor.euclidean
-    host = ExternalPoints()
-    Primitive[ExternalArrays, ExternalData, ExternalItem, wp.vec3](space=Space3(), data_type=ExternalData, item_type=ExternalItem, load=external_load,
-        bounds_of_item=external_bounds, host_bounds=host.bounds, host_pack=host.pack,
-        euclidean=wrong_closest)  # expect: reportArgumentType
-    Primitive[ExternalArrays, ExternalData, ExternalItem, wp.vec3](space=Space3(), data_type=ExternalData, item_type=ExternalItem, load=external_load,
-        bounds_of_item=external_bounds, host_bounds=host.bounds, host_pack=host.pack,
-        euclidean=external_euclidean, intersect=wrong_intersect)  # expect: reportArgumentType
+projected_euclidean(Space3(), ExternalData, external_load, wrong_closest)  # expect: reportArgumentType
 
 
 def feature_payloads(tree: TreeData, array: jax.Array, wrong: OtherData,
@@ -157,7 +149,7 @@ def feature_payloads(tree: TreeData, array: jax.Array, wrong: OtherData,
     silhouette_query(BoundaryData(bvh.IndexData(tree, geometry), core, geometry), array)  # expect: reportArgumentType
     star_query(BoundaryData(bvh.IndexData(tree, wrong), core, features), array, 1.0)  # expect: reportArgumentType
     star_query(BoundaryData(bvh.IndexData(tree, geometry), core, geometry), array, 1.0)  # expect: reportArgumentType
-    classify(BoundaryData(bvh.IndexData(tree, geometry), OtherMetadata()), array)  # expect: reportArgumentType
+    classify(BoundaryData(bvh.IndexData(tree, geometry), OtherMetadata(), None), array)  # expect: reportArgumentType
 
 
 def wrong_robin_host_metadata(tree: TreeData, geometry: ExternalArrays, array: jax.Array) -> None:
@@ -166,7 +158,7 @@ def wrong_robin_host_metadata(tree: TreeData, geometry: ExternalArrays, array: j
     robin_query(RobinData(bvh.IndexData(tree, geometry), OtherMetadata(), OtherMetadata(), CoefficientData(array, array)), array)  # expect: reportArgumentType
 
 
-# Only primitives declaring a boundary adapter may bind implicit boundary policies.
-bind_boundary_sample(bvh.IndexSpec(ExternalPoints()))  # expect: reportArgumentType
-bind_robin_radius(bvh.IndexSpec(ExternalPoints()))  # expect: reportArgumentType
-bind_classification(bvh.IndexSpec(ExternalPoints()))  # expect: reportArgumentType
+# Implicit queries require declared capability records.
+bind_boundary_sample(bvh.IndexSpec(ExternalPoints()))  # expect: reportArgumentType # expect: reportCallIssue
+bind_robin_radius(bvh.IndexSpec(ExternalPoints()))  # expect: reportArgumentType # expect: reportCallIssue
+bind_classification(bvh.IndexSpec(ExternalPoints()))  # expect: reportArgumentType # expect: reportCallIssue

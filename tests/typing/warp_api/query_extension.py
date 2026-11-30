@@ -4,38 +4,39 @@ The tiny point policy deliberately has two events per primitive, making it
 possible to test stateful iteration independently of built-in intersections.
 """
 from sengi.geometry.space import Space3
-from sengi.warp.contracts import Ray
+from sengi.warp.contracts import as_warp_function, Ray
 from sengi.warp.contracts import warp_func, warp_struct
-from typing import TYPE_CHECKING, NamedTuple, Protocol, TypeVar
+from typing import TYPE_CHECKING, NamedTuple, TypeVar, cast
 import jax
 import warp as wp
 from sengi.metrics.nearest import projected_euclidean
 from tests.typing.warp_api.real_extension import ExternalData, ExternalItem
 from tests.typing.warp_api.native_math import squared_distance, vector_x
 from dataclasses import dataclass
+from pathlib import Path
 import numpy as np
-from sengi.boundary.data import BoundaryAdapter, BoundaryCore, BoundaryCoreData, SilhouetteMeta
-from sengi.warp.contracts import PrimitiveSpec, WarpFunction, WarpType
-from sengi.boundary.robin import RobinOps
-from sengi.bvh.device_tree import TreeData
+from sengi.boundary.data import BoundaryPreparationOps, BoundaryCore, BoundaryCoreData, ConeFeatures, FeatureSchema, SilhouetteFeatureOps, SilhouetteMeta
+from sengi.warp.contracts import DeviceArray, PrimitiveSpec, WarpFunction, WarpType
+from sengi.metrics.robin import CoarseNode, ConvertedScores, GeometryFeature, ItemLeaf, RobinOps
+from sengi.boundary.indexed import INDEXED_FEATURE_SCHEMA, feature_points
+from sengi.bvh import IndexSpec
+from sengi.bvh.device_tree import DeviceTree, TreeData
 from tests.typing.warp_api.real_extension import (
     ExternalArrays, VectorArray, external_bounds,
 )
 from sengi.primitives.points.types import PointsData3
+from sengi.primitives.segments import Segments2
+from sengi.warp.native import NativeHeaders
 
 @warp_struct
 class Cursor:
     index: int
 
 
-class IntArray(Protocol):
-    def __getitem__(self, index: int) -> int: ...
-
-
 @warp_struct
 class ExternalMetadata:
     if TYPE_CHECKING:
-        enabled: IntArray
+        enabled: DeviceArray[int]
     else:
         enabled: wp.array(dtype=wp.int32)
 
@@ -135,27 +136,27 @@ def radius_to_score(radius: float) -> float:
 class FeatureData:
     if TYPE_CHECKING:
         positions: VectorArray
-        feature_refs: IntArray
-        node_feature_offset: IntArray
-        node_feature_count: IntArray
+        slots: DeviceArray[int]
+        starts: DeviceArray[int]
+        lengths: DeviceArray[int]
     else:
         positions: wp.array(dtype=wp.vec3)
-        feature_refs: wp.array(dtype=wp.int32)
-        node_feature_offset: wp.array(dtype=wp.int32)
-        node_feature_count: wp.array(dtype=wp.int32)
+        slots: wp.array(dtype=wp.int32)
+        starts: wp.array(dtype=wp.int32)
+        lengths: wp.array(dtype=wp.int32)
 
 
 class FeatureArrays(NamedTuple):
     positions: jax.Array
-    feature_refs: np.ndarray | jax.Array
-    node_feature_offset: np.ndarray | jax.Array
-    node_feature_count: np.ndarray | jax.Array
+    slots: np.ndarray | jax.Array
+    starts: np.ndarray | jax.Array
+    lengths: np.ndarray | jax.Array
 
 
 @warp_func
 def feature_load(data: FeatureData, index: int) -> ExternalItem:
     item = ExternalItem()
-    item.position = data.positions[data.feature_refs[index]]
+    item.position = data.positions[data.slots[index]]
     return item
 
 
@@ -176,8 +177,7 @@ class ExternalFeatures:
 
 
 
-def prepare_core(primitive: PrimitiveSpec[ExternalArrays, ExternalData, ExternalItem, wp.vec3],
-                 data: ExternalArrays) -> BoundaryCoreData:
+def prepare_core(data: ExternalArrays) -> BoundaryCoreData:
     count = data.positions.shape[0]
     return BoundaryCoreData(data.positions, np.zeros((count, 0), dtype=np.int32),
         np.ones((1,), dtype=np.int32), np.zeros(data.positions.shape, dtype=np.float32), np.ones((count,)))
@@ -199,12 +199,45 @@ def build_single_leaf_features(core: BoundaryCoreData, tree: object,
         np.zeros((1,), dtype=np.int32), np.array([len(data.positions)], dtype=np.int32))
 
 
-external_adapter: BoundaryAdapter[
-    ExternalArrays, ExternalData, ExternalItem, wp.vec3,
-    BoundaryCoreData, BoundaryCore, FeatureArrays, FeatureData, ExternalItem,
-] = BoundaryAdapter(prepare_core, pack_core, ExternalFeatures(), build_single_leaf_features)
+@warp_func
+def feature_offset(meta: FeatureData, node: int) -> int:
+    return meta.starts[node]
 
 
+@warp_func
+def feature_count(meta: FeatureData, node: int) -> int:
+    return meta.lengths[node]
+
+
+@warp_func
+def feature_reference(meta: FeatureData, slot: int) -> int:
+    return meta.slots[slot]
+
+
+@wp.func
+def feature_arrays(meta: FeatureData):
+    return meta.starts, meta.lengths, meta.slots
+
+
+external_preparation = BoundaryPreparationOps(prepare_core, pack_core)
+external_features: SilhouetteFeatureOps[ExternalArrays, BoundaryCoreData, FeatureArrays, FeatureData, ExternalItem, wp.vec3, ExternalFeatures] = SilhouetteFeatureOps(
+    build_single_leaf_features, IndexSpec(ExternalFeatures()),
+    FeatureSchema[FeatureArrays, FeatureData](lambda meta: meta.starts, lambda meta: meta.lengths,
+                  lambda meta: meta.slots, feature_offset, feature_count, feature_reference,
+                  as_warp_function(feature_arrays)),
+)
+
+
+@wp.func_native("return fixture::full_cone_visible(tree.node_left, meta.node_feature_count, node);")
+def full_cone_visibility(viewpoint: wp.vec3, tree: DeviceTree, meta: SilhouetteMeta, node: int) -> bool: ...
+
+
+segment_features = Segments2().silhouette_features
+cone_features = ConeFeatures(
+    segment_features.build, segment_features.feature_spec, segment_features.schema,
+    native=NativeHeaders((Path(__file__).resolve().parent / "native",), ("unfiltered_cone.h",)),
+    visibility=cast(WarpFunction[[wp.vec3, DeviceTree, SilhouetteMeta, int], bool], full_cone_visibility),
+)
 
 
 @warp_func
@@ -228,9 +261,7 @@ class ExternalRobinMetric:
 
     def bind_robin(self, primitive: PrimitiveSpec[HostT, ExternalData, ExternalItem, wp.vec3]
                    ) -> RobinOps[wp.vec3, ExternalData, ExternalItem, BoundaryCore, SilhouetteMeta]:
-        return RobinOps(wp.vec3, (3,), robin_valid, robin_node, robin_primitive, robin_feature,
-                        core_type=BoundaryCore, feature_type=SilhouetteMeta,
-                        to_score=radius_to_score, to_distance=score_to_radius)
+        return make_robin_ops()
 
 
 def bind_prepacked_feature():
@@ -238,3 +269,9 @@ def bind_prepacked_feature():
     from sengi.queries import nearest
 
     return nearest.bind(bvh.IndexSpec(ExternalFeatures()))
+
+
+def make_robin_ops() -> RobinOps[wp.vec3, ExternalData, ExternalItem, BoundaryCore, SilhouetteMeta]:
+    return RobinOps(wp.vec3, (3,), BoundaryCore, SilhouetteMeta, INDEXED_FEATURE_SCHEMA, robin_valid,
+                    CoarseNode(robin_node), ItemLeaf(robin_primitive), GeometryFeature(robin_feature, feature_points),
+                    ConvertedScores(radius_to_score, score_to_radius))

@@ -6,11 +6,11 @@ import pytest
 pytest.importorskip("warp")
 
 from sengi import bvh, queries
-from sengi.primitives.points import Points
+from sengi.primitives.points import Points2, Points3
 
 
 def test_bound_nearest_reuses_specialization_with_different_index_data():
-    primitive = Points(2)
+    primitive = Points2()
     config = bvh.Config(leaf_size_threshold=1)
     first = bvh.build(primitive, primitive.data([[0, 2], [5, 0]]), config=config)
     second = bvh.build(primitive, primitive.data([[0, 4], [3, 0]]),
@@ -25,7 +25,7 @@ def test_bound_nearest_reuses_specialization_with_different_index_data():
 
     @jax.jit
     def query(data, point):
-        traces.append(data.spec)
+        traces.append(first.spec)
         return nearest(data, point)
     point, distance, primitive_id, status = query(first.data, np.zeros(2, np.float32))
     np.testing.assert_array_equal(point, [0, 2])
@@ -39,9 +39,9 @@ def test_bound_nearest_reuses_specialization_with_different_index_data():
 
 
 def test_bound_query_rejects_an_incompatible_index_at_trace_time():
-    primitive = Points(2)
+    primitive = Points2()
     index = bvh.build(primitive, primitive.data([[0, 2]]))
-    other = Points(3)
+    other = Points3()
     wrong = bvh.build(other, other.data([[0, 2, 0]]))
     nearest = queries.nearest.bind(index.spec)
     query = jax.jit(nearest)

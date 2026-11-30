@@ -1,17 +1,16 @@
 """Typed boundary sampling query."""
 from dataclasses import dataclass
-from typing import Generic, TypeVar, overload
+from typing import Any, Generic, TypeVar, overload
 
 import jax
 import warp as wp
 from jax.typing import ArrayLike
 
 from sengi.warp.native import NativeHeaders
-from sengi.boundary.data import BoundaryAdapter, BoundaryPrimitive
-from sengi.boundary.sampling import MeasureOps, SamplingData, SamplingMeta
+from sengi.boundary.sampling import MeasureOps, SamplingData, SamplingMeta, SamplingPrimitive, SamplingDevicePrimitive
 from sengi.bvh.device_tree import DeviceTree
 from sengi.bvh.index import IndexSpec
-from sengi.warp.contracts import PrimitiveSpec, WarpFunction, WarpType
+from sengi.warp.contracts import DevicePrimitiveSpec, PrimitiveSpec, WarpFunction, WarpType
 from sengi.warp.launch import ArrayQuery
 
 H = TypeVar("H")
@@ -20,10 +19,6 @@ ItemT = TypeVar("ItemT")
 P = TypeVar("P")
 Q = TypeVar("Q")
 CH = TypeVar("CH")
-CD = TypeVar("CD")
-FH = TypeVar("FH")
-FD = TypeVar("FD")
-FI = TypeVar("FI")
 
 
 @dataclass(frozen=True)
@@ -53,20 +48,40 @@ def bind(spec: IndexSpec[PrimitiveSpec[H, D, ItemT, P]],
     measure: MeasureOps[ItemT, P, CH], region: RegionOps[Q, P],
     *, block_dim: int = ...) -> BoundarySampleQuery[H, D, ItemT, P, Q]: ...
 @overload
-def bind(spec: IndexSpec[BoundaryPrimitive[H, D, ItemT, P, CH, CD, FH, FD, FI]],
+def bind(spec: IndexSpec[SamplingPrimitive[H, D, ItemT, P, CH]],
     measure: None = ..., region: None = ...,
     *, block_dim: int = ...) -> BoundarySampleQuery[H, D, ItemT, P, P]: ...
 @overload
-def bind(spec: IndexSpec[BoundaryPrimitive[H, D, ItemT, P, CH, CD, FH, FD, FI]],
+def bind(spec: IndexSpec[SamplingPrimitive[H, D, ItemT, P, CH]],
     measure: None = ..., *, region: RegionOps[Q, P],
     block_dim: int = ...) -> BoundarySampleQuery[H, D, ItemT, P, Q]: ...
+
 @overload
-def bind(spec: IndexSpec[PrimitiveSpec[H, D, ItemT, P]],
+def bind(spec: IndexSpec[DevicePrimitiveSpec[D, ItemT, P]],
+    measure: MeasureOps[ItemT, P, CH], region: None = ...,
+    *, block_dim: int = ...) -> BoundarySampleQuery[Any, D, ItemT, P, P]: ...
+
+@overload
+def bind(spec: IndexSpec[DevicePrimitiveSpec[D, ItemT, P]],
+    measure: MeasureOps[ItemT, P, CH], region: RegionOps[Q, P],
+    *, block_dim: int = ...) -> BoundarySampleQuery[Any, D, ItemT, P, Q]: ...
+
+@overload
+def bind(spec: IndexSpec[SamplingDevicePrimitive[D, ItemT, P, CH]],
     measure: None = ..., region: None = ...,
-    *, adapter: BoundaryAdapter[H, D, ItemT, P, CH, CD, FH, FD, FI],
-    block_dim: int = ...) -> BoundarySampleQuery[H, D, ItemT, P, P]: ...
+    *, block_dim: int = ...) -> BoundarySampleQuery[Any, D, ItemT, P, P]: ...
+
 @overload
-def bind(spec: IndexSpec[PrimitiveSpec[H, D, ItemT, P]],
+def bind(spec: IndexSpec[SamplingDevicePrimitive[D, ItemT, P, CH]],
     measure: None = ..., *, region: RegionOps[Q, P],
-    adapter: BoundaryAdapter[H, D, ItemT, P, CH, CD, FH, FD, FI],
+    block_dim: int = ...) -> BoundarySampleQuery[Any, D, ItemT, P, Q]: ...
+
+@overload
+def bind(spec: IndexSpec[SamplingPrimitive[H, D, ItemT, P, CH]],
+    measure: None, region: RegionOps[Q, P], *,
     block_dim: int = ...) -> BoundarySampleQuery[H, D, ItemT, P, Q]: ...
+
+@overload
+def bind(spec: IndexSpec[SamplingDevicePrimitive[D, ItemT, P, CH]],
+    measure: None, region: RegionOps[Q, P], *,
+    block_dim: int = ...) -> BoundarySampleQuery[Any, D, ItemT, P, Q]: ...

@@ -5,11 +5,14 @@ from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar, runtime_check
 
 import warp as wp
 
+from sengi.metrics.robin import ROBIN_GEOMETRY, RobinGeometryDevicePrimitive, RobinGeometryOps, bind_euclidean_robin
 from sengi.warp.contracts import (
-    DevicePrimitiveSpec, PrimitiveSpec, TraversalHints, WarpFunction, WarpType,
-    resolve_capability, resolve_traversal_hints,
+    Capability, DevicePrimitiveSpec, PrimitiveSpec, TraversalHints, WarpFunction, WarpType,
+    as_warp_function, resolve_capability, resolve_traversal_hints,
 )
-from sengi.warp.native import NativeHeaderProvider, NativeHeaders, package_headers
+from sengi.warp.native import (
+    NativeHeaderProvider, NativeHeaders, merge_native_headers, package_headers, resolve_native_headers,
+)
 
 if TYPE_CHECKING:
     from sengi.bvh.device_tree import DeviceTree
@@ -43,6 +46,10 @@ class ItemCull(Generic[QueryT]):
 @dataclass(frozen=True)
 class Viewpoint(Generic[QueryT]):
     project: WarpFunction[[QueryT], wp.vec3]
+    native: NativeHeaders | None = None
+
+    def __post_init__(self):
+        resolve_native_headers(self)
 
 
 @dataclass(frozen=True)
@@ -100,6 +107,13 @@ class EuclideanOps(Generic[DeviceDataT, ItemT, CandidateT, PointT]):
     native: NativeHeaders | None = None
 
 
+    def __post_init__(self):
+        resolve_native_headers(self)
+        for callback in (self.node_bound, self.evaluate, self.evaluate_item, self.finalize,
+                         *(cull.limit for cull in self.item_cull)):
+            as_warp_function(callback)
+
+
 @runtime_checkable
 class EuclideanPrimitive(DevicePrimitiveSpec[DeviceDataT, ItemT, PointT],
                          Protocol[DeviceDataT, ItemT, CandidateT, PointT]):
@@ -111,6 +125,118 @@ class EuclideanPrimitiveSpec(PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT
                              EuclideanPrimitive[DeviceDataT, ItemT, CandidateT, PointT],
                              Protocol[HostDataT, DeviceDataT, ItemT, CandidateT, PointT]):
     """A host-packable primitive with Euclidean distance operations."""
+
+
+CD = TypeVar("CD")
+FD = TypeVar("FD")
+
+
+class EuclideanRobinPrimitive(EuclideanPrimitive[DeviceDataT, ItemT, CandidateT, PointT],
+                              RobinGeometryDevicePrimitive[DeviceDataT, ItemT, PointT, CD, FD],
+                              Protocol[DeviceDataT, ItemT, CandidateT, PointT, CD, FD]):
+    """Device primitive with Euclidean projection and Robin geometry."""
+
+
+class EuclideanRobinPrimitiveSpec(
+    PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT],
+    EuclideanRobinPrimitive[DeviceDataT, ItemT, CandidateT, PointT, CD, FD],
+    Protocol[HostDataT, DeviceDataT, ItemT, CandidateT, PointT, CD, FD],
+):
+    """Host-packable provider of Euclidean and Robin geometry."""
+
+
+@runtime_checkable
+class _HasEuclidean(Protocol):
+    @property
+    def euclidean(self) -> EuclideanOps[Any, Any, Any, Any]: ...
+
+
+EUCLIDEAN = Capability(_HasEuclidean, lambda provider: provider.euclidean, EuclideanOps)
+
+H = TypeVar("H")
+D = TypeVar("D")
+I = TypeVar("I")
+P = TypeVar("P")
+
+
+@dataclass(frozen=True)
+class EndpointOps(Generic[I, P]):
+    endpoints: WarpFunction[[I], tuple[P, P]]
+    native: NativeHeaders | None = None
+
+    def __post_init__(self):
+        resolve_native_headers(self)
+        as_warp_function(self.endpoints)
+
+
+@dataclass(frozen=True)
+class AdjacentNormalOps(Generic[I]):
+    sides: WarpFunction[[I], tuple[wp.vec3, wp.vec3, wp.vec3]]
+    native: NativeHeaders | None = None
+
+    def __post_init__(self):
+        resolve_native_headers(self)
+        as_warp_function(self.sides)
+
+
+@runtime_checkable
+class _HasEndpoint(Protocol):
+    @property
+    def endpoints(self) -> EndpointOps[Any, Any]: ...
+
+
+ENDPOINTS = Capability(_HasEndpoint, lambda provider: provider.endpoints, EndpointOps)
+
+
+@runtime_checkable
+class EndpointDevicePrimitive(DevicePrimitiveSpec[D, I, P], Protocol[D, I, P]):
+    @property
+    def endpoints(self) -> EndpointOps[I, P]: ...
+
+
+class EndpointPrimitive(PrimitiveSpec[H, D, I, P], EndpointDevicePrimitive[D, I, P],
+                       Protocol[H, D, I, P]):
+    """Host-packable provider of endpoints operations."""
+
+@runtime_checkable
+class _HasAdjacentNormal(Protocol):
+    @property
+    def adjacent_normals(self) -> AdjacentNormalOps[Any]: ...
+
+
+ADJACENT_NORMALS = Capability(_HasAdjacentNormal, lambda provider: provider.adjacent_normals, AdjacentNormalOps)
+
+
+@runtime_checkable
+class AdjacentNormalDevicePrimitive(DevicePrimitiveSpec[D, I, P], Protocol[D, I, P]):
+    @property
+    def adjacent_normals(self) -> AdjacentNormalOps[I]: ...
+
+
+class AdjacentNormalPrimitive(PrimitiveSpec[H, D, I, P], AdjacentNormalDevicePrimitive[D, I, P],
+                       Protocol[H, D, I, P]):
+    """Host-packable provider of adjacent normals operations."""
+
+
+class EndpointNormalPrimitive(
+    EndpointPrimitive[H, D, I, P], AdjacentNormalPrimitive[H, D, I, P],
+    Protocol[H, D, I, P],
+):
+    """Host-packable endpoints and adjacent normals for Angular and Silhouette."""
+
+
+class EuclideanNormalDevicePrimitive(
+    EuclideanPrimitive[D, I, CandidateT, P], AdjacentNormalDevicePrimitive[D, I, P],
+    Protocol[D, I, CandidateT, P],
+):
+    """Euclidean geometry with adjacent normals for silhouette predicates."""
+
+
+class EuclideanNormalPrimitive(
+    PrimitiveSpec[H, D, I, P], EuclideanNormalDevicePrimitive[D, I, CandidateT, P],
+    Protocol[H, D, I, CandidateT, P],
+):
+    """Host-packable Euclidean geometry with adjacent normals."""
 
 
 _ANGULAR_HEADERS = package_headers("metrics", "angular.h")
@@ -164,9 +290,14 @@ def slot_evaluator(Query, Geometry, load, evaluate_item):
     return evaluate
 
 
-@lru_cache(maxsize=None)
-def projected_euclidean(space, Geometry, load, closest):
+def projected_euclidean(space, Geometry, load, closest, *, native=None):
     """Adapt a point projection to the ordinary Euclidean score sequence."""
+    headers = merge_native_headers(resolve_native_headers(space), native)
+    return _projected_euclidean(space, Geometry, load, closest, headers)
+
+
+@lru_cache(maxsize=None)
+def _projected_euclidean(space, Geometry, load, closest, headers):
     Point = space.point_type
 
     @wp.func
@@ -178,7 +309,7 @@ def projected_euclidean(space, Geometry, load, closest):
 
     return EuclideanOps(Point, space.box_score, slot_evaluator(Point, Geometry, load, evaluate_item),
                         evaluate_item, point_finalizer(Point, Geometry, Point),
-                        item_cull=(ItemCull(_euclidean_cull_limit),), native=space.native)
+                        item_cull=(ItemCull(_euclidean_cull_limit),), native=headers)
 
 
 @dataclass(frozen=True)
@@ -210,7 +341,7 @@ class NearestCallbacks(Generic[ItemT, PointT]):
                          _identity_score, _identity_score,
                          traversal_hints=resolve_traversal_hints(primitive),
                          item_cull=(ItemCull(_unchanged_limit),),
-                         native=self.native)
+                         native=merge_native_headers(resolve_native_headers(self), resolve_native_headers(primitive)))
 
 
 @dataclass(frozen=True)
@@ -219,14 +350,58 @@ class Euclidean:
 
     @lru_cache(maxsize=None)
     def bind(self, primitive: EuclideanPrimitive[DeviceDataT, ItemT, CandidateT, PointT]):
-        ops = resolve_capability(primitive, EuclideanPrimitive, lambda provider: provider.euclidean,
-                                 EuclideanOps)
-        space = primitive.space
-        return MetricOps(space.point_type, space.point_shape, ops.candidate_type, _finite,
-                         ops.node_bound, ops.evaluate, ops.evaluate_item, ops.finalize,
-                         _square, _euclidean_distance,
-                         traversal_hints=resolve_traversal_hints(primitive), item_cull=ops.item_cull,
-                         viewpoint=(Viewpoint(space.embed_point),), native=ops.native)
+        return _bind_euclidean(primitive, resolve_capability(primitive, EUCLIDEAN))
+
+    def bind_robin(self, primitive: EuclideanRobinPrimitive[DeviceDataT, ItemT, CandidateT, PointT, CD, FD]):
+        geometry = resolve_capability(primitive, ROBIN_GEOMETRY)
+        return bind_euclidean_robin(primitive, self.bind(primitive), geometry)
+
+    @staticmethod
+    def with_robin_geometry(geometry: RobinGeometryOps[D, I, P, CD, FD]):
+        return _ExplicitRobinGeometry(geometry)
+
+    @staticmethod
+    def with_ops(ops):
+        return _ExplicitEuclidean(ops)
+
+
+@dataclass(frozen=True)
+class _ExplicitRobinGeometry(Generic[D, I, P, CD, FD]):
+    geometry: RobinGeometryOps[D, I, P, CD, FD]
+    native = None
+
+    def __post_init__(self):
+        if not isinstance(self.geometry, RobinGeometryOps):
+            raise TypeError("expected a RobinGeometryOps capability record")
+
+    def bind_robin(self, primitive: EuclideanPrimitive[D, I, CandidateT, P]):
+        geometry = resolve_capability(primitive, ROBIN_GEOMETRY, self.geometry)
+        return bind_euclidean_robin(primitive, Euclidean().bind(primitive), geometry)
+
+
+@dataclass(frozen=True)
+class _ExplicitEuclidean:
+    ops: EuclideanOps
+    native: NativeHeaders | None = field(default=None, init=False)
+
+    def __post_init__(self):
+        if not isinstance(self.ops, EuclideanOps):
+            raise TypeError("expected a EuclideanOps capability record")
+
+    def bind(self, primitive):
+        return _bind_euclidean(primitive, resolve_capability(primitive, EUCLIDEAN, self.ops))
+
+
+@lru_cache(maxsize=None)
+def _bind_euclidean(primitive, ops):
+    space = primitive.space
+    space_native = resolve_native_headers(space)
+    return MetricOps(space.point_type, space.point_shape, ops.candidate_type, _finite,
+                     ops.node_bound, ops.evaluate, ops.evaluate_item, ops.finalize,
+                     _square, _euclidean_distance,
+                     traversal_hints=resolve_traversal_hints(primitive), item_cull=ops.item_cull,
+                     viewpoint=(Viewpoint(space.embed_point, space_native),),
+                     native=merge_native_headers(resolve_native_headers(ops), space_native))
 
 
 @wp.func_native("return bvh::angular_bound(origin, direction, lower, upper);")
@@ -237,68 +412,117 @@ def _angular_segment(origin: wp.vec3, direction: wp.vec3, a: wp.vec3, b: wp.vec3
 
 @dataclass(frozen=True)
 class Angular:
-    native: NativeHeaders | None = field(default=None, init=False)
+    native: NativeHeaders | None = field(default=_ANGULAR_HEADERS, init=False)
 
-    @lru_cache(maxsize=None)
+    def bind(self, primitive: EndpointDevicePrimitive[D, I, P]):
+        return _bind_angular(primitive, resolve_capability(primitive, ENDPOINTS))
+
+    @staticmethod
+    def with_endpoints(ops):
+        return _ExplicitAngular(ops)
+
+
+@dataclass(frozen=True)
+class _ExplicitAngular:
+    ops: EndpointOps
+    native: NativeHeaders | None = field(default=_ANGULAR_HEADERS, init=False)
+
+    def __post_init__(self):
+        if not isinstance(self.ops, EndpointOps):
+            raise TypeError("expected an EndpointOps capability record")
+
     def bind(self, primitive):
-        endpoints = getattr(primitive, "segment_endpoints", None)
-        if endpoints is None:
-            raise TypeError("Angular requires a point or segment endpoint operation")
-        space = primitive.space
-        Query = space.point_pair_type
-        embed_point, project_point = space.embed_point, space.project_point
-        point_pair_row = space.point_pair_row
+        return _bind_angular(primitive, resolve_capability(primitive, ENDPOINTS, self.ops))
 
-        @wp.func
-        def valid(query: Query):
-            return wp.isfinite(query) and wp.max(wp.abs(query[1])) > 0.0
 
-        @wp.func
-        def viewpoint(query: Query):
-            return wp.static(embed_point)(wp.static(point_pair_row)(query, 0))
+@lru_cache(maxsize=None)
+def _bind_angular(primitive, ops):
+    endpoints = ops.endpoints
+    space = primitive.space
+    space_native = resolve_native_headers(space)
+    Query = space.point_pair_type
+    embed_point, embed_direction, project_point = space.embed_point, space.embed_direction, space.project_point
+    point_pair_row = space.point_pair_row
 
-        @wp.func
-        def direction(query: Query):
-            return wp.static(embed_point)(wp.static(point_pair_row)(query, 1))
+    @wp.func
+    def valid(query: Query):
+        return wp.isfinite(query) and wp.max(wp.abs(query[1])) > 0.0
 
-        @wp.func
-        def bound(query: Query, lower: wp.vec3, upper: wp.vec3):
-            return _angular_bound(viewpoint(query), direction(query), lower, upper)
+    @wp.func
+    def viewpoint(query: Query):
+        return wp.static(embed_point)(wp.static(point_pair_row)(query, 0))
 
-        @wp.func
-        def evaluate_item(query: Query, item: Any, limit: float):
-            a, b = wp.static(endpoints)(item)
-            result = _angular_segment(viewpoint(query), direction(query),
-                             wp.static(embed_point)(a), wp.static(embed_point)(b))
-            return wp.static(project_point)(wp.vec3(result[0], result[1], result[2])), result[3]
+    @wp.func
+    def direction(query: Query):
+        return wp.static(embed_direction)(wp.static(point_pair_row)(query, 1))
 
-        @wp.func
-        def cull_limit(query: Query, score: float):
-            return score + 4.e-7
+    @wp.func
+    def bound(query: Query, lower: wp.vec3, upper: wp.vec3):
+        return _angular_bound(viewpoint(query), direction(query), lower, upper)
 
-        return MetricOps(Query, space.point_pair_shape, space.point_type, valid, bound,
-                         slot_evaluator(Query, primitive.data_type, primitive.load, evaluate_item),
-                         evaluate_item, point_finalizer(Query, primitive.data_type, space.point_type),
-                         _identity_score, _identity_score,
-                         traversal_hints=TraversalHints(), item_cull=(ItemCull(cull_limit),),
-                         viewpoint=(Viewpoint(viewpoint),), native=_ANGULAR_HEADERS)
+    @wp.func
+    def evaluate_item(query: Query, item: Any, limit: float):
+        a, b = wp.static(endpoints)(item)
+        result = _angular_segment(viewpoint(query), direction(query),
+                         wp.static(embed_point)(a), wp.static(embed_point)(b))
+        return wp.static(project_point)(wp.vec3(result[0], result[1], result[2])), result[3]
+
+    @wp.func
+    def cull_limit(query: Query, score: float):
+        return score + 4.e-7
+
+    return MetricOps(Query, space.point_pair_shape, space.point_type, valid, bound,
+                     slot_evaluator(Query, primitive.data_type, primitive.load, evaluate_item),
+                     evaluate_item, point_finalizer(Query, primitive.data_type, space.point_type),
+                     _identity_score, _identity_score,
+                     traversal_hints=TraversalHints(), item_cull=(ItemCull(cull_limit),),
+                     viewpoint=(Viewpoint(viewpoint, space_native),),
+                     native=merge_native_headers(_ANGULAR_HEADERS, resolve_native_headers(ops), space_native,
+                                                 resolve_native_headers(primitive)))
 
 
 @dataclass(frozen=True)
 class Silhouette:
     native: NativeHeaders | None = field(default=None, init=False)
 
+    def bind(self, primitive: AdjacentNormalDevicePrimitive[D, I, P], context):
+        return _bind_silhouette(resolve_capability(primitive, ADJACENT_NORMALS), context)
+
+    @staticmethod
+    def with_adjacent_normals(ops):
+        return _ExplicitSilhouette(ops)
+
+
+@dataclass(frozen=True)
+class _ExplicitSilhouette:
+    ops: AdjacentNormalOps
+
+    def __post_init__(self):
+        if not isinstance(self.ops, AdjacentNormalOps):
+            raise TypeError("expected an AdjacentNormalOps capability record")
+
+    @property
+    def native(self):
+        return self.ops.native
+
     def bind(self, primitive, context):
-        normal_sides = getattr(primitive, "normal_sides", None)
-        if normal_sides is None or not context.viewpoint:
-            raise TypeError("Silhouette requires adjacent normals and a metric viewpoint")
-        Query, viewpoint = context.query_type, context.viewpoint[0].project
+        return _bind_silhouette(resolve_capability(primitive, ADJACENT_NORMALS, self.ops), context)
 
-        @wp.func
-        def accepts(query: Query, item: Any):
-            anchor, n0, n1 = wp.static(normal_sides)(item)
-            view = wp.static(viewpoint)(query)-anchor
-            a, b = wp.dot(view, n0), wp.dot(view, n1)
-            return (a <= 0.0 and b >= 0.0) or (a >= 0.0 and b <= 0.0)
 
-        return accepts
+@lru_cache(maxsize=None)
+def _bind_silhouette(ops, context):
+    normal_sides = ops.sides
+    if not context.viewpoint:
+        raise TypeError("Silhouette requires a metric viewpoint")
+    Query, viewpoint = context.query_type, context.viewpoint[0].project
+
+    @wp.func
+    def accepts(query: Query, item: Any):
+        anchor, n0, n1 = wp.static(normal_sides)(item)
+        view = wp.static(viewpoint)(query)-anchor
+        a, b = wp.dot(view, n0), wp.dot(view, n1)
+        return (a <= 0.0 and b >= 0.0) or (a >= 0.0 and b <= 0.0)
+
+    accepts.native = merge_native_headers(resolve_native_headers(ops),
+                                          resolve_native_headers(context.viewpoint[0]))
+    return accepts

@@ -9,8 +9,8 @@ import pytest
 wp = pytest.importorskip("warp")
 from sengi.metrics.nearest import Euclidean, NearestCallbacks
 from sengi.primitives.points.types import PointItem3
-from sengi.primitives.points import Points
-from sengi.primitives.segments import Segments
+from sengi.primitives.points import Points3
+from sengi.primitives.segments import Segments3
 from sengi.queries.knn import bind as bind_knn
 from sengi.queries.nearest import bind as bind_nearest
 from sengi.bvh import Config  # noqa: E402
@@ -38,7 +38,7 @@ def points_scene():
     queries = rng.integers(-3, 4, (12, 3)).astype(np.float32)
     queries[-1] = np.nan
     caps = np.array([0, 1, 4, 16, np.inf, 0, 2, 8, 32, -1, np.nan, np.inf], np.float32)
-    primitive = Points(3)
+    primitive = Points3()
     index = bvh.build(primitive, primitive.data(points), config=Config(leaf_size_threshold=1))
     scores = np.sum((queries[:, None] - points) ** 2 * [.25, 4., 1.], axis=-1)
     return index, points, queries, caps, scores
@@ -72,7 +72,7 @@ def test_all_traversal_combinations(points_scene, cached, packed, grouped, k):
 
 @pytest.mark.parametrize("cached,packed,grouped", OPTIONS)
 def test_segment_scheduling_override(cached, packed, grouped):
-    primitive = Segments()
+    primitive = Segments3()
     x = np.array([3., -2., 1., 0., 5.], np.float32)
     a = np.column_stack((x, np.zeros((5, 2), np.float32)))
     index = bvh.build(primitive, primitive.data(a, a + [0, 1, 0]), config=Config(leaf_size_threshold=1))
@@ -101,7 +101,7 @@ def test_options_forward_independently_and_defaults_share_cache(monkeypatch, fac
         return original(*args, **kwargs)
 
     monkeypatch.setattr(module, "make_walk", record)
-    primitive = Points(3)
+    primitive = Points3()
     metric = NearestCallbacks(evaluate, bound)
     spec = bvh.IndexSpec(primitive)
     args = (spec, metric) if factory is bind_nearest else (spec, 5, metric)
@@ -114,6 +114,6 @@ def test_options_forward_independently_and_defaults_share_cache(monkeypatch, fac
     assert factory(*args) is factory(*args, cache_bounds=True, packed_nodes=True, group_leaves=True)
     assert factory(*args, cache_bounds=False) is factory(
         *args, cache_bounds=False, packed_nodes=True, group_leaves=True)
-    spec = bvh.IndexSpec(Segments())
+    spec = bvh.IndexSpec(Segments3())
     args = (spec, Euclidean()) if factory is bind_nearest else (spec, 5, Euclidean())
     assert factory(*args) is factory(*args, cache_bounds=True, packed_nodes=True, group_leaves=False)

@@ -9,7 +9,7 @@ import pytest
 from sengi import bvh
 from sengi.boundary.prepare import prepare_boundary
 from sengi.boundary.classification import ClassificationOps
-from sengi.queries.domain import RayOps
+from sengi.queries.domain import RayIteratorOps, SingleRayOps
 from sengi.queries.boundary_sample import RegionOps
 from sengi.boundary.data import BoundaryData
 from sengi.boundary.sampling import MeasureOps, SamplingData
@@ -38,7 +38,7 @@ def _fused(query, *args, **kwargs):
 @pytest.mark.parametrize("stateful", [False, True])
 def test_external_ray_policy_modes_compile_and_fuse(mode, stateful):
     index = _tree()
-    ops = RayOps(state_type=Cursor, next_hit=next_hit) if stateful else RayOps(intersect=intersect)
+    ops = RayIteratorOps(state_type=Cursor, next_hit=next_hit) if stateful else SingleRayOps(intersect=intersect)
     query = bind_rays(index.spec, mode, ops=ops)
     result = _fused(query, index.data, jnp.array([[-1., 0., 0.]]),
                     jnp.array([[1., 0., 0.]]), **({"max_hits": 3} if mode == "all" else {}))
@@ -64,21 +64,21 @@ def test_external_classification_policy_compiles_and_fuses():
     query = bind_classification(index.spec, policy, metadata_host_type=MetadataArrays)
     assert query is bind_classification(index.spec, policy, metadata_host_type=MetadataArrays)
     assert query is not bind_classification(index.spec, policy)
-    metadata = BoundaryData(index.data, MetadataArrays(jnp.array([1], dtype=jnp.int32)))
+    metadata = BoundaryData(index.data, MetadataArrays(jnp.array([1], dtype=jnp.int32)), None)
     sign, status = _fused(query, metadata, jnp.array([[-1., 0., 0.], [1., 0., 0.]]))
     np.testing.assert_array_equal(sign, [-1., 1.])
     np.testing.assert_array_equal(status, [1, 1])
-    sign, status = jax.jit(query)(BoundaryData(index.data, MetadataArrays(jnp.array([0], dtype=jnp.int32))), jnp.zeros((1, 3)))
+    sign, status = jax.jit(query)(BoundaryData(index.data, MetadataArrays(jnp.array([0], dtype=jnp.int32)), None), jnp.zeros((1, 3)))
     assert np.isnan(sign).all()
     np.testing.assert_array_equal(status, [-1])
     with pytest.raises(TypeError, match="boundary core.*MetadataArrays"):
-        query(BoundaryData(index.data, metadata.core._asdict()), jnp.zeros((1, 3)))
+        query(BoundaryData(index.data, metadata.core._asdict(), None), jnp.zeros((1, 3)))
 
 
 def test_external_sample_region_policies_compile_and_fuse():
     import warp as wp
     index = _tree()
-    measure = MeasureOps(sample)
+    measure = MeasureOps(sample, lambda core: core)
     region = RegionOps(wp.float32, (), region_valid, region_overlaps, region_contains)
     query = bind_boundary_sample(index.spec, measure, region)
     metadata = SamplingData(index.data, jnp.ones((1,)), jnp.ones(index.data.tree.node_left.shape))
@@ -92,21 +92,14 @@ def test_external_sample_region_policies_compile_and_fuse():
 
 
 def test_external_robin_policy_compiles_and_fuses():
-    from dataclasses import replace
     import warp as wp
     from sengi.boundary.data import BoundaryCore, SilhouetteMeta
     from sengi.boundary.robin import RobinData
-    from sengi.boundary.robin import RobinOps
     from sengi.queries.robin_radius import bind as bind_robin_radius
     from sengi.boundary.robin import prepare_robin_coefficients
-    from tests.typing.warp_api.query_extension import (
-        ExternalRobinMetric, external_adapter, radius_to_score, robin_feature, robin_node, robin_primitive,
-        robin_valid, score_to_radius,
-    )
+    from tests.typing.warp_api.query_extension import ExternalRobinMetric, make_robin_ops
     index = _tree()
-    policy = RobinOps(wp.vec3, (3,), robin_valid, robin_node, robin_primitive, robin_feature,
-        core_type=BoundaryCore, feature_type=SilhouetteMeta,
-        to_score=radius_to_score, to_distance=score_to_radius)
+    policy = make_robin_ops()
     # No boundary features: only the external point contributes a radius.
     # These are the actual metadata schemas expected by the fused kernel.
     def empty_payload(schema):
@@ -120,8 +113,7 @@ def test_external_robin_policy_compiles_and_fuses():
         return namedtuple(schema.key + "Arrays", fields)(**fields)
     metadata = RobinData(index.data, empty_payload(BoundaryCore), empty_payload(SilhouetteMeta),
         prepare_robin_coefficients(index.data.tree, jnp.inf))
-    adapter = replace(external_adapter, robin=lambda _: policy)
-    query = bind_robin_radius(index.spec, adapter=adapter)
+    query = bind_robin_radius(index.spec, policy=policy)
     assert query is bind_robin_radius(index.spec, policy)
     radius, status = _fused(query, metadata,
                            jnp.array([[0., 2., 0.]]), 10.)
@@ -133,36 +125,36 @@ def test_external_robin_policy_compiles_and_fuses():
     np.testing.assert_array_equal(metric_result[1], status)
 
 
-def test_external_silhouette_and_star_adapter_compile():
+def test_external_silhouette_and_star_features_compile():
     from sengi.metrics.nearest import NearestCallbacks
     from sengi.queries.silhouette import bind as bind_silhouette
     from sengi.queries.star_radius import bind as bind_star_radius
-    from tests.typing.warp_api.query_extension import external_adapter
+    from tests.typing.warp_api.query_extension import external_features, external_preparation
     from tests.typing.warp_api.real_extension import external_bound, external_evaluate
     primitive = ExternalPoints()
     source = ExternalArrays(jnp.array([[0., 0., 0.]]))
     index = bvh.build(primitive, source)
-    boundary = prepare_boundary(index, source, adapter=external_adapter)
+    boundary = prepare_boundary(index, source, preparation=external_preparation, features=external_features)
     custom = bind_silhouette(index.spec, NearestCallbacks(external_evaluate, external_bound),
-                             adapter=external_adapter)
+                             features=external_features)
     point, score, primitive_id, status = _fused(custom, boundary, jnp.array([[0., 2., 0.]]))
     np.testing.assert_array_equal(point, [[0., 0., 0.]])
     np.testing.assert_allclose(score, [4.])
     np.testing.assert_array_equal(primitive_id, [0])
     np.testing.assert_array_equal(status, [1])
     # Star composes a silhouette kernel with ordinary host JAX operations.
-    star = jax.jit(bind_star_radius(index.spec, adapter=external_adapter))
+    star = jax.jit(bind_star_radius(index.spec, features=external_features))
     radius, status = star(boundary, jnp.array([[0., 2., 0.]]), 10.)
     np.testing.assert_allclose(radius, [2.])
     np.testing.assert_array_equal(status, [1])
 
 
 def test_builtin_payload_uses_same_external_ray_contract():
-    from sengi.primitives.points import Points
+    from sengi.primitives.points import Points3
     from tests.typing.warp_api.query_extension import builtin_intersect
-    primitive = Points(3)
+    primitive = Points3()
     index = bvh.build(primitive, primitive.data([[2., 0., 0.]]))
-    result = _fused(bind_rays(index.spec, ops=RayOps(intersect=builtin_intersect)),
+    result = _fused(bind_rays(index.spec, ops=SingleRayOps(intersect=builtin_intersect)),
                     index.data, jnp.zeros((1, 3)), jnp.array([[1., 0., 0.]]))
     np.testing.assert_allclose(result[0], [2.])
     np.testing.assert_array_equal(result[1], [0])

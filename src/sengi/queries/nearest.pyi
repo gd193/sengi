@@ -5,12 +5,17 @@ import jax
 from jax.typing import ArrayLike
 import warp as wp
 from sengi.warp.launch import ArrayQuery, BoundQuery
-from sengi.metrics.nearest import Euclidean, EuclideanPrimitive, EuclideanPrimitiveSpec, Metric, MetricOps, Predicate
-from sengi.warp.contracts import DevicePrimitiveSpec, PrimitiveSpec, WarpFunction
+from sengi.metrics.nearest import (
+    Angular, EndpointNormalPrimitive, EndpointPrimitive, EuclideanNormalDevicePrimitive, EuclideanNormalPrimitive, Silhouette,
+)
+from sengi.warp.contracts import PointPair
+from sengi.metrics.nearest import Euclidean, EuclideanPrimitive, Metric, MetricOps, Predicate
+from sengi.warp.contracts import DevicePrimitiveSpec, WarpFunction
 from sengi.queries.results import IdPoint, IdPointResult, ResolvedResultBuilder, ResultPolicy
-from sengi.bvh.index import IndexData, IndexSpec
+from sengi.bvh.index import DeviceIndexSpec, HostIndexSpec, IndexData, IndexSpec
 
 Pr = TypeVar("Pr", bound=DevicePrimitiveSpec[Any, Any, Any])
+EuclideanPr = TypeVar("EuclideanPr", bound=EuclideanPrimitive[Any, Any, Any, Any])
 CandidateT = TypeVar("CandidateT")
 HostDataT = TypeVar("HostDataT")
 DeviceDataT = TypeVar("DeviceDataT")
@@ -32,129 +37,259 @@ class SelectedNearestQuery(BoundQuery,
     ops: MetricOps[QueryT, DeviceDataT, ItemT, Any, PointT]
 
 @overload
-def bind(spec: IndexSpec[EuclideanPrimitiveSpec[HostDataT, DeviceDataT, ItemT, CandidateT, PointT]],
+def bind(spec: IndexSpec[EuclideanNormalPrimitive[HostDataT, DeviceDataT, ItemT, CandidateT, PointT]],
          metric: Euclidean | None = ..., *,
          evaluate: None = ..., lower_bound: None = ...,
-         predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[EuclideanPrimitiveSpec[HostDataT, DeviceDataT, ItemT, CandidateT, PointT], PointT, ItemT] | None = ...,
+         predicate: Silhouette,
          stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
          packed_nodes: bool = ..., group_leaves: bool | None = ..., result_policy: None = ...
          ) -> NearestQuery[HostDataT, DeviceDataT, ItemT, PointT, PointT]: ...
 
 @overload
-def bind(spec: IndexSpec[EuclideanPrimitiveSpec[HostDataT, DeviceDataT, ItemT, CandidateT, PointT]],
+def bind(spec: IndexSpec[EndpointNormalPrimitive[HostDataT, DeviceDataT, ItemT, PointT]],
+         metric: Angular, *,
+         evaluate: None = ..., lower_bound: None = ...,
+         predicate: Silhouette,
+         stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
+         packed_nodes: bool = ..., group_leaves: bool | None = ..., result_policy: None = ...
+         ) -> NearestQuery[HostDataT, DeviceDataT, ItemT, PointT, PointPair]: ...
+
+@overload
+def bind(spec: IndexSpec[EndpointPrimitive[HostDataT, DeviceDataT, ItemT, PointT]],
+         metric: Angular, *,
+         evaluate: None = ..., lower_bound: None = ...,
+         predicate: WarpFunction[[PointPair, ItemT], bool]
+                            | Predicate[EndpointPrimitive[HostDataT, DeviceDataT, ItemT, PointT], PointPair, ItemT]
+                            | None = ...,
+         stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
+         packed_nodes: bool = ..., group_leaves: bool | None = ..., result_policy: None = ...
+         ) -> NearestQuery[HostDataT, DeviceDataT, ItemT, PointT, PointPair]: ...
+
+@overload
+def bind(spec: HostIndexSpec[EuclideanPr, DeviceDataT, ItemT, PointT, HostDataT],
+         metric: Euclidean | None = ..., *,
+         evaluate: None = ..., lower_bound: None = ...,
+         predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[EuclideanPr, PointT, ItemT] | None = ...,
+         stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
+         packed_nodes: bool = ..., group_leaves: bool | None = ..., result_policy: None = ...
+         ) -> NearestQuery[HostDataT, DeviceDataT, ItemT, PointT, PointT]: ...
+
+@overload
+def bind(spec: IndexSpec[EuclideanNormalPrimitive[HostDataT, DeviceDataT, ItemT, CandidateT, PointT]],
                  metric: Euclidean | None = ..., *,
                  evaluate: None = ...,
                  lower_bound: None = ...,
                  result_policy: ResultPolicy[PointT, ItemT, PointT, ResultT],
-                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[EuclideanPrimitiveSpec[HostDataT, DeviceDataT, ItemT, CandidateT, PointT], PointT, ItemT] | None = ...,
+                 predicate: Silhouette,
                  stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
                  packed_nodes: bool = ..., group_leaves: bool | None = ...
                  ) -> SelectedNearestQuery[HostDataT, DeviceDataT, ItemT, PointT, PointT, ResultT]: ...
 
 @overload
-def bind(spec: IndexSpec[EuclideanPrimitiveSpec[HostDataT, DeviceDataT, ItemT, CandidateT, PointT]],
+def bind(spec: IndexSpec[EndpointNormalPrimitive[HostDataT, DeviceDataT, ItemT, PointT]],
+                 metric: Angular, *,
+                 evaluate: None = ...,
+                 lower_bound: None = ...,
+                 result_policy: ResultPolicy[PointPair, ItemT, PointT, ResultT],
+                 predicate: Silhouette,
+                 stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
+                 packed_nodes: bool = ..., group_leaves: bool | None = ...
+                 ) -> SelectedNearestQuery[HostDataT, DeviceDataT, ItemT, PointT, PointPair, ResultT]: ...
+
+@overload
+def bind(spec: IndexSpec[EndpointPrimitive[HostDataT, DeviceDataT, ItemT, PointT]],
+                 metric: Angular, *,
+                 evaluate: None = ...,
+                 lower_bound: None = ...,
+                 result_policy: ResultPolicy[PointPair, ItemT, PointT, ResultT],
+                 predicate: WarpFunction[[PointPair, ItemT], bool]
+                            | Predicate[EndpointPrimitive[HostDataT, DeviceDataT, ItemT, PointT], PointPair, ItemT]
+                            | None = ...,
+                 stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
+                 packed_nodes: bool = ..., group_leaves: bool | None = ...
+                 ) -> SelectedNearestQuery[HostDataT, DeviceDataT, ItemT, PointT, PointPair, ResultT]: ...
+
+@overload
+def bind(spec: HostIndexSpec[EuclideanPr, DeviceDataT, ItemT, PointT, HostDataT],
+                 metric: Euclidean | None = ..., *,
+                 evaluate: None = ...,
+                 lower_bound: None = ...,
+                 result_policy: ResultPolicy[PointT, ItemT, PointT, ResultT],
+                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[EuclideanPr, PointT, ItemT] | None = ...,
+                 stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
+                 packed_nodes: bool = ..., group_leaves: bool | None = ...
+                 ) -> SelectedNearestQuery[HostDataT, DeviceDataT, ItemT, PointT, PointT, ResultT]: ...
+
+@overload
+def bind(spec: IndexSpec[EuclideanNormalPrimitive[HostDataT, DeviceDataT, ItemT, CandidateT, PointT]],
                  metric: Euclidean | None = ..., *,
                  evaluate: None = ...,
                  lower_bound: None = ...,
                  result_policy: IdPoint,
-                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[EuclideanPrimitiveSpec[HostDataT, DeviceDataT, ItemT, CandidateT, PointT], PointT, ItemT] | None = ...,
+                 predicate: Silhouette,
                  stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
                  packed_nodes: bool = ..., group_leaves: bool | None = ...
                  ) -> SelectedNearestQuery[HostDataT, DeviceDataT, ItemT, PointT, PointT, IdPointResult[PointT]]: ...
 
 @overload
-def bind(spec: IndexSpec[PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT]],
-                 metric: Metric[PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT], QueryT, DeviceDataT, ItemT, CandidateT, PointT], *,
+def bind(spec: IndexSpec[EndpointNormalPrimitive[HostDataT, DeviceDataT, ItemT, PointT]],
+                 metric: Angular, *,
+                 evaluate: None = ...,
+                 lower_bound: None = ...,
+                 result_policy: IdPoint,
+                 predicate: Silhouette,
+                 stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
+                 packed_nodes: bool = ..., group_leaves: bool | None = ...
+                 ) -> SelectedNearestQuery[HostDataT, DeviceDataT, ItemT, PointT, PointPair, IdPointResult[PointT]]: ...
+
+@overload
+def bind(spec: IndexSpec[EndpointPrimitive[HostDataT, DeviceDataT, ItemT, PointT]],
+                 metric: Angular, *,
+                 evaluate: None = ...,
+                 lower_bound: None = ...,
+                 result_policy: IdPoint,
+                 predicate: WarpFunction[[PointPair, ItemT], bool]
+                            | Predicate[EndpointPrimitive[HostDataT, DeviceDataT, ItemT, PointT], PointPair, ItemT]
+                            | None = ...,
+                 stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
+                 packed_nodes: bool = ..., group_leaves: bool | None = ...
+                 ) -> SelectedNearestQuery[HostDataT, DeviceDataT, ItemT, PointT, PointPair, IdPointResult[PointT]]: ...
+
+@overload
+def bind(spec: HostIndexSpec[EuclideanPr, DeviceDataT, ItemT, PointT, HostDataT],
+                 metric: Euclidean | None = ..., *,
+                 evaluate: None = ...,
+                 lower_bound: None = ...,
+                 result_policy: IdPoint,
+                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[EuclideanPr, PointT, ItemT] | None = ...,
+                 stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
+                 packed_nodes: bool = ..., group_leaves: bool | None = ...
+                 ) -> SelectedNearestQuery[HostDataT, DeviceDataT, ItemT, PointT, PointT, IdPointResult[PointT]]: ...
+
+@overload
+def bind(spec: HostIndexSpec[Pr, DeviceDataT, ItemT, PointT, HostDataT],
+                 metric: Metric[Pr, QueryT, DeviceDataT, ItemT, CandidateT, PointT], *,
                  result_policy: ResultPolicy[QueryT, ItemT, PointT, ResultT],
-                 predicate: WarpFunction[[QueryT, ItemT], bool] | Predicate[PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT], QueryT, ItemT] | None = ...,
+                 predicate: WarpFunction[[QueryT, ItemT], bool] | Predicate[Pr, QueryT, ItemT] | None = ...,
                  stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
                  packed_nodes: bool = ..., group_leaves: bool | None = ...
                  ) -> SelectedNearestQuery[HostDataT, DeviceDataT, ItemT, PointT, QueryT, ResultT]: ...
 
 @overload
-def bind(spec: IndexSpec[PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT]],
+def bind(spec: HostIndexSpec[Pr, DeviceDataT, ItemT, PointT, HostDataT],
                  metric: None = ..., *,
                  evaluate: WarpFunction[[PointT, ItemT], tuple[PointT, float]],
                  lower_bound: WarpFunction[[PointT, wp.vec3, wp.vec3], float],
                  result_policy: ResultPolicy[PointT, ItemT, PointT, ResultT],
-                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT], PointT, ItemT] | None = ...,
+                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[Pr, PointT, ItemT] | None = ...,
                  stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
                  packed_nodes: bool = ..., group_leaves: bool | None = ...
                  ) -> SelectedNearestQuery[HostDataT, DeviceDataT, ItemT, PointT, PointT, ResultT]: ...
 
 @overload
-def bind(spec: IndexSpec[PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT]],
-                 metric: Metric[PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT], QueryT, DeviceDataT, ItemT, CandidateT, PointT], *,
+def bind(spec: HostIndexSpec[Pr, DeviceDataT, ItemT, PointT, HostDataT],
+                 metric: Metric[Pr, QueryT, DeviceDataT, ItemT, CandidateT, PointT], *,
                  result_policy: IdPoint,
-                 predicate: WarpFunction[[QueryT, ItemT], bool] | Predicate[PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT], QueryT, ItemT] | None = ...,
+                 predicate: WarpFunction[[QueryT, ItemT], bool] | Predicate[Pr, QueryT, ItemT] | None = ...,
                  stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
                  packed_nodes: bool = ..., group_leaves: bool | None = ...
                  ) -> SelectedNearestQuery[HostDataT, DeviceDataT, ItemT, PointT, QueryT, IdPointResult[PointT]]: ...
 
 @overload
-def bind(spec: IndexSpec[PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT]],
+def bind(spec: HostIndexSpec[Pr, DeviceDataT, ItemT, PointT, HostDataT],
                  metric: None = ..., *,
                  evaluate: WarpFunction[[PointT, ItemT], tuple[PointT, float]],
                  lower_bound: WarpFunction[[PointT, wp.vec3, wp.vec3], float],
                  result_policy: IdPoint,
-                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT], PointT, ItemT] | None = ...,
+                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[Pr, PointT, ItemT] | None = ...,
                  stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
                  packed_nodes: bool = ..., group_leaves: bool | None = ...
                  ) -> SelectedNearestQuery[HostDataT, DeviceDataT, ItemT, PointT, PointT, IdPointResult[PointT]]: ...
 
 @overload
-def bind(spec: IndexSpec[PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT]],
-                 metric: Metric[PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT], QueryT, DeviceDataT, ItemT, CandidateT, PointT], *,
-                 predicate: WarpFunction[[QueryT, ItemT], bool] | Predicate[PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT], QueryT, ItemT] | None = ...,
+def bind(spec: HostIndexSpec[Pr, DeviceDataT, ItemT, PointT, HostDataT],
+                 metric: Metric[Pr, QueryT, DeviceDataT, ItemT, CandidateT, PointT], *,
+                 predicate: WarpFunction[[QueryT, ItemT], bool] | Predicate[Pr, QueryT, ItemT] | None = ...,
                  result_policy: None = ...,
                  stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
                  packed_nodes: bool = ..., group_leaves: bool | None = ...
                  ) -> NearestQuery[HostDataT, DeviceDataT, ItemT, PointT, QueryT]: ...
 
 @overload
-def bind(spec: IndexSpec[PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT]],
+def bind(spec: HostIndexSpec[Pr, DeviceDataT, ItemT, PointT, HostDataT],
                  metric: None = ..., *,
                  evaluate: WarpFunction[[PointT, ItemT], tuple[PointT, float]],
                  lower_bound: WarpFunction[[PointT, wp.vec3, wp.vec3], float],
-                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT], PointT, ItemT] | None = ...,
+                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[Pr, PointT, ItemT] | None = ...,
                  result_policy: None = ...,
                  stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
                  packed_nodes: bool = ..., group_leaves: bool | None = ...
                  ) -> NearestQuery[HostDataT, DeviceDataT, ItemT, PointT, PointT]: ...
 
 @overload
-def bind(spec: IndexSpec[EuclideanPrimitive[DeviceDataT, ItemT, CandidateT, PointT]],
+def bind(spec: IndexSpec[EuclideanNormalDevicePrimitive[DeviceDataT, ItemT, CandidateT, PointT]],
          metric: Euclidean | None = ..., *,
          evaluate: None = ..., lower_bound: None = ...,
-         predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[EuclideanPrimitive[DeviceDataT, ItemT, CandidateT, PointT], PointT, ItemT] | None = ...,
+         predicate: Silhouette,
          stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
          packed_nodes: bool = ..., group_leaves: bool | None = ..., result_policy: None = ...
          ) -> NearestQuery[Any, DeviceDataT, ItemT, PointT, PointT]: ...
 
 @overload
-def bind(spec: IndexSpec[EuclideanPrimitive[DeviceDataT, ItemT, CandidateT, PointT]],
+def bind(spec: DeviceIndexSpec[EuclideanPr, DeviceDataT, ItemT, PointT],
+         metric: Euclidean | None = ..., *,
+         evaluate: None = ..., lower_bound: None = ...,
+         predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[EuclideanPr, PointT, ItemT] | None = ...,
+         stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
+         packed_nodes: bool = ..., group_leaves: bool | None = ..., result_policy: None = ...
+         ) -> NearestQuery[Any, DeviceDataT, ItemT, PointT, PointT]: ...
+
+@overload
+def bind(spec: IndexSpec[EuclideanNormalDevicePrimitive[DeviceDataT, ItemT, CandidateT, PointT]],
                  metric: Euclidean | None = ..., *,
                  evaluate: None = ...,
                  lower_bound: None = ...,
                  result_policy: ResultPolicy[PointT, ItemT, PointT, ResultT],
-                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[EuclideanPrimitive[DeviceDataT, ItemT, CandidateT, PointT], PointT, ItemT] | None = ...,
+                 predicate: Silhouette,
                  stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
                  packed_nodes: bool = ..., group_leaves: bool | None = ...
                  ) -> SelectedNearestQuery[Any, DeviceDataT, ItemT, PointT, PointT, ResultT]: ...
 
 @overload
-def bind(spec: IndexSpec[EuclideanPrimitive[DeviceDataT, ItemT, CandidateT, PointT]],
+def bind(spec: DeviceIndexSpec[EuclideanPr, DeviceDataT, ItemT, PointT],
+                 metric: Euclidean | None = ..., *,
+                 evaluate: None = ...,
+                 lower_bound: None = ...,
+                 result_policy: ResultPolicy[PointT, ItemT, PointT, ResultT],
+                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[EuclideanPr, PointT, ItemT] | None = ...,
+                 stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
+                 packed_nodes: bool = ..., group_leaves: bool | None = ...
+                 ) -> SelectedNearestQuery[Any, DeviceDataT, ItemT, PointT, PointT, ResultT]: ...
+
+@overload
+def bind(spec: IndexSpec[EuclideanNormalDevicePrimitive[DeviceDataT, ItemT, CandidateT, PointT]],
                  metric: Euclidean | None = ..., *,
                  evaluate: None = ...,
                  lower_bound: None = ...,
                  result_policy: IdPoint,
-                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[EuclideanPrimitive[DeviceDataT, ItemT, CandidateT, PointT], PointT, ItemT] | None = ...,
+                 predicate: Silhouette,
                  stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
                  packed_nodes: bool = ..., group_leaves: bool | None = ...
                  ) -> SelectedNearestQuery[Any, DeviceDataT, ItemT, PointT, PointT, IdPointResult[PointT]]: ...
 
 @overload
-def bind(spec: IndexSpec[Pr],
+def bind(spec: DeviceIndexSpec[EuclideanPr, DeviceDataT, ItemT, PointT],
+                 metric: Euclidean | None = ..., *,
+                 evaluate: None = ...,
+                 lower_bound: None = ...,
+                 result_policy: IdPoint,
+                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[EuclideanPr, PointT, ItemT] | None = ...,
+                 stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
+                 packed_nodes: bool = ..., group_leaves: bool | None = ...
+                 ) -> SelectedNearestQuery[Any, DeviceDataT, ItemT, PointT, PointT, IdPointResult[PointT]]: ...
+
+@overload
+def bind(spec: DeviceIndexSpec[Pr, DeviceDataT, ItemT, PointT],
                  metric: Metric[Pr, QueryT, DeviceDataT, ItemT, CandidateT, PointT], *,
                  result_policy: ResultPolicy[QueryT, ItemT, PointT, ResultT],
                  predicate: WarpFunction[[QueryT, ItemT], bool] | Predicate[Pr, QueryT, ItemT] | None = ...,
@@ -163,18 +298,18 @@ def bind(spec: IndexSpec[Pr],
                  ) -> SelectedNearestQuery[Any, DeviceDataT, ItemT, PointT, QueryT, ResultT]: ...
 
 @overload
-def bind(spec: IndexSpec[DevicePrimitiveSpec[DeviceDataT, ItemT, PointT]],
+def bind(spec: DeviceIndexSpec[Pr, DeviceDataT, ItemT, PointT],
                  metric: None = ..., *,
                  evaluate: WarpFunction[[PointT, ItemT], tuple[PointT, float]],
                  lower_bound: WarpFunction[[PointT, wp.vec3, wp.vec3], float],
                  result_policy: ResultPolicy[PointT, ItemT, PointT, ResultT],
-                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[DevicePrimitiveSpec[DeviceDataT, ItemT, PointT], PointT, ItemT] | None = ...,
+                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[Pr, PointT, ItemT] | None = ...,
                  stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
                  packed_nodes: bool = ..., group_leaves: bool | None = ...
                  ) -> SelectedNearestQuery[Any, DeviceDataT, ItemT, PointT, PointT, ResultT]: ...
 
 @overload
-def bind(spec: IndexSpec[Pr],
+def bind(spec: DeviceIndexSpec[Pr, DeviceDataT, ItemT, PointT],
                  metric: Metric[Pr, QueryT, DeviceDataT, ItemT, CandidateT, PointT], *,
                  result_policy: IdPoint,
                  predicate: WarpFunction[[QueryT, ItemT], bool] | Predicate[Pr, QueryT, ItemT] | None = ...,
@@ -183,18 +318,18 @@ def bind(spec: IndexSpec[Pr],
                  ) -> SelectedNearestQuery[Any, DeviceDataT, ItemT, PointT, QueryT, IdPointResult[PointT]]: ...
 
 @overload
-def bind(spec: IndexSpec[DevicePrimitiveSpec[DeviceDataT, ItemT, PointT]],
+def bind(spec: DeviceIndexSpec[Pr, DeviceDataT, ItemT, PointT],
                  metric: None = ..., *,
                  evaluate: WarpFunction[[PointT, ItemT], tuple[PointT, float]],
                  lower_bound: WarpFunction[[PointT, wp.vec3, wp.vec3], float],
                  result_policy: IdPoint,
-                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[DevicePrimitiveSpec[DeviceDataT, ItemT, PointT], PointT, ItemT] | None = ...,
+                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[Pr, PointT, ItemT] | None = ...,
                  stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
                  packed_nodes: bool = ..., group_leaves: bool | None = ...
                  ) -> SelectedNearestQuery[Any, DeviceDataT, ItemT, PointT, PointT, IdPointResult[PointT]]: ...
 
 @overload
-def bind(spec: IndexSpec[Pr],
+def bind(spec: DeviceIndexSpec[Pr, DeviceDataT, ItemT, PointT],
                  metric: Metric[Pr, QueryT, DeviceDataT, ItemT, CandidateT, PointT], *,
                  predicate: WarpFunction[[QueryT, ItemT], bool] | Predicate[Pr, QueryT, ItemT] | None = ...,
                  result_policy: None = ...,
@@ -203,11 +338,11 @@ def bind(spec: IndexSpec[Pr],
                  ) -> NearestQuery[Any, DeviceDataT, ItemT, PointT, QueryT]: ...
 
 @overload
-def bind(spec: IndexSpec[DevicePrimitiveSpec[DeviceDataT, ItemT, PointT]],
+def bind(spec: DeviceIndexSpec[Pr, DeviceDataT, ItemT, PointT],
                  metric: None = ..., *,
                  evaluate: WarpFunction[[PointT, ItemT], tuple[PointT, float]],
                  lower_bound: WarpFunction[[PointT, wp.vec3, wp.vec3], float],
-                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[DevicePrimitiveSpec[DeviceDataT, ItemT, PointT], PointT, ItemT] | None = ...,
+                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[Pr, PointT, ItemT] | None = ...,
                  result_policy: None = ...,
                  stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
                  packed_nodes: bool = ..., group_leaves: bool | None = ...

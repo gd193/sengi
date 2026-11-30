@@ -63,10 +63,10 @@ def test_binary_depth_limit(builder, indexed):
     error = rf"{builder.upper()} reached depth 65.*at most 64"
     if indexed:
         pytest.importorskip("warp")
-        from sengi.primitives.points import Points
+        from sengi.primitives.points import Points3
         from sengi.queries.nearest import bind
 
-        primitive = Points(3)
+        primitive = Points3()
         index = bvh.build(primitive, primitive.data(shallow), builder=builder, config=config)
         # The innermost point defers one sibling at every edge of the deep branch.
         point = shallow[2] if builder == "sah" else shallow[-1]

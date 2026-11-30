@@ -6,7 +6,7 @@ import jax
 import warp as wp
 from sengi.metrics.nearest import Euclidean, NearestCallbacks, Metric
 from sengi.jax.ffi import flatten_vector_queries
-from sengi.primitives.points import Points
+from sengi.primitives.points import Points3
 from sengi.primitives.segments.types import SegmentsArrays3
 from sengi.warp.contracts import DevicePrimitiveSpec, PrimitiveSpec, TraversalHints, warp_func
 from sengi.warp.native import NativeHeaderProvider, resolve_native_headers
@@ -61,14 +61,14 @@ def mismatches(primitive: PrimitiveSpec[Host, Device, Item, wp.vec3],
     bind_nearest(bvh.IndexSpec(primitive), evaluate=wrong_query, lower_bound=lower_bound)  # expect: reportArgumentType # expect: reportCallIssue
     bind_nearest(bvh.IndexSpec(primitive), evaluate=wrong_return, lower_bound=lower_bound)  # expect: reportArgumentType # expect: reportCallIssue
 
-bind_nearest(bvh.IndexSpec(Points(3)), evaluate=external_evaluate, lower_bound=external_bound)  # expect: reportArgumentType # expect: reportCallIssue
-bind_nearest(bvh.IndexSpec(Points(3)), NearestCallbacks(external_evaluate, external_bound))  # expect: reportArgumentType # expect: reportCallIssue
+bind_nearest(bvh.IndexSpec(Points3()), evaluate=external_evaluate, lower_bound=external_bound)  # expect: reportArgumentType # expect: reportCallIssue
+bind_nearest(bvh.IndexSpec(Points3()), NearestCallbacks(external_evaluate, external_bound))  # expect: reportArgumentType # expect: reportCallIssue
 
 bind_nearest(bvh.IndexSpec(ExternalPoints()))  # expect: reportArgumentType # expect: reportCallIssue
 
 
 def wrong_host_data(tree: TreeData, segments: SegmentsArrays3, queries: jax.Array) -> None:
-    points_spec = bvh.IndexSpec(Points(3))
+    points_spec = bvh.IndexSpec(Points3())
     data = bvh.IndexData(tree, segments)
     bind_nearest(points_spec)(data, queries)  # expect: reportArgumentType
     bind_nearest(points_spec, Euclidean())(data, queries)  # expect: reportArgumentType

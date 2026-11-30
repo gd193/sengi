@@ -1,5 +1,5 @@
 #pragma once
-#include "../../geometry/native/segment_distance.h"
+#include "builtin.h"
 
 namespace bvh {
 
@@ -33,5 +33,22 @@ cone_may_have_silhouette(const wp::vec3 &p, int node, const Lower &node_lower,
     const float slack = 2.0e-6f * (wp::sqrt(wp::dot(view, view)) + radius);
     return gap * cos_alpha <= limit + slack;
 }
+
+struct IndexedConeGeometry {
+    template <class Feature>
+    CUDA_CALLABLE static inline wp::vec2 angles(const Feature &feature, int node) {
+        return feature.node_cone_sin_cos.data[node];
+    }
+
+    template <class Feature>
+    CUDA_CALLABLE static inline wp::vec3 axis(const Feature &feature, int node) {
+        return feature.node_cone_axis.data[node];
+    }
+
+    template <class Feature>
+    CUDA_CALLABLE static inline float radius(const Feature &feature, int node) {
+        return feature.node_cone_radius.data[node];
+    }
+};
 
 } // namespace bvh

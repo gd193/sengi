@@ -1,13 +1,13 @@
 """Typed exact closed-box query signatures."""
 from dataclasses import dataclass
-from typing import Any, Generic, Literal, TypeVar, overload
+from typing import Any, Generic, Literal, Protocol, TypeVar, overload, runtime_checkable
 
 import jax
 import warp as wp
 from jax.typing import ArrayLike
 
 from sengi.warp.native import NativeHeaders
-from sengi.warp.contracts import DevicePrimitiveSpec, PrimitiveSpec, WarpFunction
+from sengi.warp.contracts import Capability, DevicePrimitiveSpec, PrimitiveSpec, WarpFunction
 from sengi.warp.launch import ArrayQuery
 from sengi.bvh.device_tree import DeviceTree
 from sengi.bvh.index import IndexData, IndexSpec
@@ -22,6 +22,31 @@ class RegionIntersectionPolicy(Generic[DeviceDataT]):
     intersects: WarpFunction[[DeviceDataT, int, wp.vec3, wp.vec3], bool]
     native: NativeHeaders | None = None
 
+H = TypeVar("H")
+D = TypeVar("D")
+I = TypeVar("I")
+P = TypeVar("P")
+
+@runtime_checkable
+class _HasRegion(Protocol):
+    @property
+    def region(self) -> RegionIntersectionPolicy[Any]: ...
+
+
+REGION = Capability(_HasRegion, lambda provider: provider.region, RegionIntersectionPolicy)
+
+
+@runtime_checkable
+class RegionDevicePrimitive(DevicePrimitiveSpec[D, I, P], Protocol[D, I, P]):
+    @property
+    def region(self) -> RegionIntersectionPolicy[D]: ...
+
+
+class RegionPrimitive(PrimitiveSpec[H, D, I, P], RegionDevicePrimitive[D, I, P],
+                       Protocol[H, D, I, P]):
+    """Host-packable provider of region operations."""
+
+
 @dataclass(frozen=True)
 class RegionQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, PointT]):
     mode: str
@@ -31,13 +56,22 @@ class RegionQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, PointT]):
 
 
 @overload
+def bind(spec: IndexSpec[RegionPrimitive[HostDataT, DeviceDataT, ItemT, PointT]],
+         policy: None = ..., *, mode: Literal["any", "count"] = ...,
+         count_limit: int | None = ..., stack_capacity: int = ...,
+         block_dim: int = ...) -> RegionQuery[HostDataT, DeviceDataT, PointT]: ...
+@overload
 def bind(spec: IndexSpec[PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT]],
-                policy: RegionIntersectionPolicy[DeviceDataT] | None = ..., *, mode: Literal["any", "count"] = ...,
-                count_limit: int | None = ..., stack_capacity: int = ...,
-                block_dim: int = ...) -> RegionQuery[HostDataT, DeviceDataT, PointT]: ...
-
+         policy: RegionIntersectionPolicy[DeviceDataT], *, mode: Literal["any", "count"] = ...,
+         count_limit: int | None = ..., stack_capacity: int = ...,
+         block_dim: int = ...) -> RegionQuery[HostDataT, DeviceDataT, PointT]: ...
+@overload
+def bind(spec: IndexSpec[RegionDevicePrimitive[DeviceDataT, ItemT, PointT]],
+         policy: None = ..., *, mode: Literal["any", "count"] = ...,
+         count_limit: int | None = ..., stack_capacity: int = ...,
+         block_dim: int = ...) -> RegionQuery[Any, DeviceDataT, PointT]: ...
 @overload
 def bind(spec: IndexSpec[DevicePrimitiveSpec[DeviceDataT, ItemT, PointT]],
-                policy: RegionIntersectionPolicy[DeviceDataT] | None = ..., *, mode: Literal["any", "count"] = ...,
-                count_limit: int | None = ..., stack_capacity: int = ...,
-                block_dim: int = ...) -> RegionQuery[Any, DeviceDataT, PointT]: ...
+         policy: RegionIntersectionPolicy[DeviceDataT], *, mode: Literal["any", "count"] = ...,
+         count_limit: int | None = ..., stack_capacity: int = ...,
+         block_dim: int = ...) -> RegionQuery[Any, DeviceDataT, PointT]: ...

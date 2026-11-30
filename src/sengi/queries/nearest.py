@@ -12,7 +12,7 @@ from sengi.warp.contracts import make_struct
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 from sengi.metrics.specialization import (
-    bind_metric, metric_functions, metric_native_providers, resolve_metric,
+    bind_metric, bind_predicate, metric_functions, metric_native_providers, resolve_metric,
 )
 from sengi.queries.results import ResolvedResultBuilder, resolve_result
 
@@ -66,20 +66,21 @@ def bind(spec, metric=None, *, evaluate=None, lower_bound=None, predicate=None,
     primitive = spec.primitive
     metric = resolve_metric(metric, evaluate, lower_bound, "nearest.bind")
     ops = bind_metric(primitive, metric)
+    predicate = bind_predicate(primitive, predicate, ops)
     hints = ops.traversal_hints
     cache_bounds = "nearest" in hints.cached_bounds_for if cache_bounds is None else bool(cache_bounds)
     group_leaves = hints.grouped_leaves if group_leaves is None else bool(group_leaves)
     packed_nodes = bool(packed_nodes)
     if result_policy is not None:
         result_policy = resolve_result(result_policy, primitive)
-    return _make_nearest(primitive, metric, ops, predicate=predicate,
+    return _make_nearest(primitive, ops, predicate=predicate,
                          stack_capacity=stack_capacity, block_dim=block_dim,
                          cache_bounds=cache_bounds, packed_nodes=packed_nodes,
                          group_leaves=group_leaves, result_policy=result_policy)
 
 
 @cache_query
-def _make_nearest(primitive, metric, ops, *, predicate=None,
+def _make_nearest(primitive, ops, *, predicate=None,
                   stack_capacity=STACK_CAPACITY, block_dim=64, cache_bounds=True,
                   packed_nodes=True, group_leaves=False, result_policy=None):
     if not 1 <= stack_capacity <= STACK_CAPACITY or not 1 <= block_dim <= 1024:
@@ -93,8 +94,9 @@ def _make_nearest(primitive, metric, ops, *, predicate=None,
         state_fields["item"] = primitive.item_type
     State = make_struct("NearestState", state_fields)
 
-    functions = metric_functions(primitive, ops, predicate, Context, State)
-    accepts, item_test = functions.accepts, functions.item_test
+    functions = metric_functions(primitive, ops, Context, State)
+    accepts = None if predicate is None else predicate.accepts
+    item_test = functions.item_test
     bounds, resume = functions.bounds, functions.resume
     load_item = accepts is not None or item_test is not None or retain_item
 
@@ -169,7 +171,7 @@ def _make_nearest(primitive, metric, ops, *, predicate=None,
                                  device=selected, abi=TRAVERSAL_ABI,
                                  ops=ops, result_policy=result_policy,
                                  components=(*components, ("output", "custom_struct")),
-                                 native_providers=(*metric_native_providers(ops, metric, predicate), result_policy))
+                                 native_providers=(*metric_native_providers(ops, predicate), result_policy))
 
     @wp.func
     def nearest(query: Query, cap: float, tree: DeviceTree, geometry: Geometry):
@@ -203,4 +205,4 @@ def _make_nearest(primitive, metric, ops, *, predicate=None,
     return bind_query(NearestQuery, "nearest_kernel", primitive, inputs, outputs, body, {"nearest": nearest},
                        block_dim, abi=TRAVERSAL_ABI,
                        device=nearest, ops=ops, components=(*components, ("output", "coordinates")),
-                       native_providers=metric_native_providers(ops, metric, predicate))
+                       native_providers=metric_native_providers(ops, predicate))

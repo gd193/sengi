@@ -5,10 +5,10 @@ import warp as wp
 
 from sengi.bvh import IndexSpec
 from sengi.bvh.device_tree import DeviceTree
-from sengi.geometry.space import Space3
-from sengi.primitives.points import Points
+from sengi.geometry.space import Space2, Space3
+from sengi.primitives.points import Points2
 from sengi.primitives.points.types import PointsData2
-from sengi.primitives.spec import Primitive
+from sengi.warp.contracts import SpaceSpec
 from sengi.queries import nearest
 from tests.typing.warp_api.real_extension import (
     ExternalArrays, ExternalData, ExternalItem, ExternalPoints, external_bounds, external_load,
@@ -16,23 +16,12 @@ from tests.typing.warp_api.real_extension import (
 
 
 def wrong_geometry(tree: DeviceTree, geometry: PointsData2, point: wp.vec3) -> None:
-    query = nearest.bind(IndexSpec(Points(2)))
+    query = nearest.bind(IndexSpec(Points2()))
     query.device(point, 1., tree, geometry)  # expect: reportArgumentType
 
 
-from tests.typing.warp_api.extension import descriptor
-
 external = ExternalPoints()
-Primitive[ExternalArrays, ExternalData, ExternalItem, wp.vec3](  # expect: reportCallIssue
-    data_type=external.data_type, item_type=ExternalItem, load=external.load, bounds_of_item=external.bounds_of_item,
-    host_bounds=external.bounds, host_pack=external.pack, euclidean=descriptor.euclidean,
-)
-Primitive[ExternalArrays, ExternalData, ExternalItem, wp.vec2](
-    space=Space3(),  # expect: reportArgumentType
-    data_type=external.data_type, item_type=ExternalItem, load=external.load, bounds_of_item=external.bounds_of_item,
-    host_bounds=external.bounds, host_pack=external.pack,
-    euclidean=descriptor.euclidean,  # expect: reportArgumentType
-)
+wrong_space: SpaceSpec[wp.vec2] = Space3()  # expect: reportAssignmentType
 
 
 class WithoutSpace:
@@ -52,3 +41,7 @@ IndexSpec(WithoutSpace())  # expect: reportArgumentType
 
 def bind_without_space(spec: IndexSpec[WithoutSpace]) -> None:  # expect: reportInvalidTypeArguments
     nearest.bind(spec)  # expect: reportArgumentType # expect: reportCallIssue
+
+
+def wrong_direction(direction: wp.vec3) -> None:
+    Space2().embed_direction(direction)  # expect: reportArgumentType

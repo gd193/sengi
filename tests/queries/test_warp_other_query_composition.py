@@ -11,11 +11,11 @@ from dataclasses import replace
 
 from sengi.bvh.device_tree import STACK_CAPACITY
 from sengi.metrics.nearest import Angular, Euclidean
-from sengi.primitives.points import Points
-from sengi.primitives.segments import Segments
-from sengi.primitives.triangles import Triangles
+from sengi.primitives.points import Points2, Points3
+from sengi.primitives.segments import Segments2
+from sengi.primitives.triangles import Triangles3
 from sengi.queries.classification import bind as bind_classification
-from sengi.queries.domain import RayOps
+from sengi.queries.domain import RayIteratorOps
 from sengi.queries.knn import bind as bind_knn
 from sengi.queries.nearest import bind as bind_nearest
 from sengi.queries.overlap import bind as bind_overlap
@@ -31,26 +31,26 @@ from tests.typing.warp_api.real_extension import ExternalArrays, ExternalPoints,
 
 def test_ray_stage_selection_and_canonical_identity():
     primitive = ExternalPoints()
-    stateful = RayOps(state_type=Cursor, next_hit=next_hit)
+    stateful = RayIteratorOps(state_type=Cursor, next_hit=next_hit)
     all_hits = bind_rays(bvh.IndexSpec(primitive), "all", ops=stateful)
     assert all_hits is bind_rays(bvh.IndexSpec(primitive), "all", ops=stateful)
     assert all_hits.describe()["components"] == {
         "mode": "all", "ray_box": "interval", "scheduling": "flat",
         "hit_evaluation": "stateful", "output": "times_and_faces",
     }
-    assert bind_rays(bvh.IndexSpec(Segments(2)), "any").describe()["components"] == {
+    assert bind_rays(bvh.IndexSpec(Segments2()), "any").describe()["components"] == {
         "mode": "any", "ray_box": "interval", "scheduling": "flat",
         "hit_evaluation": "single", "output": "count_and_status",
     }
     first_3d = bind_rays(bvh.IndexSpec(primitive), "first", ops=stateful)
-    first_2d = bind_rays(bvh.IndexSpec(Segments(2)), "first")
+    first_2d = bind_rays(bvh.IndexSpec(Segments2()), "first")
     assert first_3d.describe()["components"]["ray_box"] == "forward_inverse"
     assert first_2d.describe()["components"]["ray_box"] == "interval"
 
 
 @pytest.mark.parametrize("mode", ["first", "any", "count", "all"])
 def test_ray_group_leaves_override(mode):
-    primitive = Triangles()
+    primitive = Triangles3()
     data = primitive.indexed([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]], [[0, 1, 2]])
     index = bvh.build(primitive, data)
     flat = bind_rays(index.spec, mode, group_leaves=False)
@@ -74,7 +74,7 @@ def test_traversal_hint_record_validation():
         traversal_hints = None
 
     with pytest.raises(TypeError, match="traversal_hints must be a TraversalHints record"):
-        bind_rays(bvh.IndexSpec(InvalidHints()), ops=RayOps(state_type=Cursor, next_hit=next_hit))
+        bind_rays(bvh.IndexSpec(InvalidHints()), ops=RayIteratorOps(state_type=Cursor, next_hit=next_hit))
 
 
 @pytest.mark.parametrize("bind,args,cache_bounds", [
@@ -82,7 +82,7 @@ def test_traversal_hint_record_validation():
 ])
 @pytest.mark.parametrize("dimension", [2, 3])
 def test_bound_metric_traversal_defaults_and_overrides(bind, args, cache_bounds, dimension):
-    spec = bvh.IndexSpec(Points(dimension))
+    spec = bvh.IndexSpec((Points2() if dimension == 2 else Points3()))
     for metric, grouped in ((Angular(), False), (Euclidean(), True)):
         default = bind(spec, *args, metric=metric)
         assert default is bind(spec, *args, metric=metric, group_leaves=grouped, cache_bounds=cache_bounds)
@@ -96,8 +96,8 @@ def test_bound_metric_traversal_defaults_and_overrides(bind, args, cache_bounds,
 
 
 def test_angular_triangle_silhouette_traversal():
-    spec = bvh.IndexSpec(Triangles())
-    with pytest.raises(TypeError, match="Angular requires a point or segment endpoint operation"):
+    spec = bvh.IndexSpec(Triangles3())
+    with pytest.raises(TypeError, match="EndpointOps"):
         bind_nearest(spec, Angular())
     components = bind_silhouette(spec, Angular()).describe()["components"]
     assert components["scheduling"] == "flat"
@@ -105,7 +105,10 @@ def test_angular_triangle_silhouette_traversal():
 
 
 def test_callback_metric_retains_primitive_traversal_hints():
-    primitive = replace(Points(3), traversal_hints=TraversalHints(True, frozenset()))
+    class PointHints(Points3):
+        traversal_hints = TraversalHints(True, frozenset())
+
+    primitive = PointHints()
     query = bind_nearest(bvh.IndexSpec(primitive), evaluate=builtin_evaluate, lower_bound=external_bound)
     assert query.ops.traversal_hints == primitive.traversal_hints
     components = query.describe()["components"]
@@ -121,7 +124,7 @@ def test_metric_bind_rejects_invalid_traversal_hints():
             return replace(Euclidean().bind(primitive), traversal_hints=None)
 
     with pytest.raises(TypeError, match="MetricOps.traversal_hints must be a TraversalHints record"):
-        bind_nearest(bvh.IndexSpec(Points(3)), InvalidHints())
+        bind_nearest(bvh.IndexSpec(Points3()), InvalidHints())
 
 
 def test_traversal_hints_validate_fields():
@@ -138,7 +141,7 @@ def test_traversal_hints_validate_fields():
     (bind_radius, (), "recomputed_bound"),
 ])
 def test_triangle_euclidean_traversal_defaults(bind, args, deferred):
-    components = bind(bvh.IndexSpec(Triangles()), *args, metric=Euclidean()).describe()["components"]
+    components = bind(bvh.IndexSpec(Triangles3()), *args, metric=Euclidean()).describe()["components"]
     assert components["scheduling"] == "grouped"
     assert components["deferred"] == deferred
 
@@ -164,7 +167,7 @@ def test_uncached_metric_binds_once_under_concurrent_first_binds():
             return replace(ops, to_score=fresh_score)
 
     metric = FreshMetric()
-    spec = bvh.IndexSpec(Points(3))
+    spec = bvh.IndexSpec(Points3())
 
     def bind_once(_):
         barrier.wait()
@@ -180,7 +183,7 @@ def test_uncached_metric_binds_once_under_concurrent_first_binds():
 def test_stateful_all_capacity_and_exclusion():
     primitive = ExternalPoints()
     index = bvh.build(primitive, ExternalArrays(jnp.array([[0., 0., 0.]])))
-    query = jax.jit(bind_rays(index.spec, "all", ops=RayOps(state_type=Cursor, next_hit=next_hit)),
+    query = jax.jit(bind_rays(index.spec, "all", ops=RayIteratorOps(state_type=Cursor, next_hit=next_hit)),
                     static_argnames=("max_hits",))
     origin, direction = jnp.array([[-1., 0., 0.]]), jnp.array([[1., 0., 0.]])
     times, faces, count, status = query(index.data, origin, direction, max_hits=1)
@@ -188,7 +191,7 @@ def test_stateful_all_capacity_and_exclusion():
     np.testing.assert_array_equal(faces, [[0]])
     np.testing.assert_array_equal(count, [2])
     np.testing.assert_array_equal(status, [-2])
-    excluded = jax.jit(bind_rays(index.spec, "all", ops=RayOps(state_type=Cursor, next_hit=next_hit), exclude=True),
+    excluded = jax.jit(bind_rays(index.spec, "all", ops=RayIteratorOps(state_type=Cursor, next_hit=next_hit), exclude=True),
                        static_argnames=("max_hits",))
     times, faces, count, status = excluded(index.data, origin, direction, exclude_face=0, max_hits=1)
     np.testing.assert_array_equal(faces, [[-1]])
@@ -197,7 +200,7 @@ def test_stateful_all_capacity_and_exclusion():
 
 
 def test_small_query_composition_descriptions():
-    primitive = Segments(2)
+    primitive = Segments2()
     spec = bvh.IndexSpec(primitive)
     overlap = bind_overlap(spec)
     assert overlap.describe()["primitive"] == type(primitive).__name__
@@ -237,7 +240,7 @@ def test_metric_bind_requires_metric_ops(bind):
             return object()
 
     with pytest.raises(TypeError, match="Metric.bind must return MetricOps"):
-        bind(bvh.IndexSpec(Segments(2)), InvalidOperations())
+        bind(bvh.IndexSpec(Segments2()), InvalidOperations())
 
 
 def test_silhouette_validates_metric_before_binding():
@@ -245,7 +248,7 @@ def test_silhouette_validates_metric_before_binding():
         native = None
         bind = 1
 
-    spec = bvh.IndexSpec(Segments(2))
+    spec = bvh.IndexSpec(Segments2())
     for metric in (object(), InvalidMetric()):
         with pytest.raises(TypeError, match="silhouette.bind metric must implement Metric.bind"):
             bind_silhouette(spec, metric=metric)
@@ -274,14 +277,14 @@ def test_robin_policy_validation():
     class InvalidOperations:
         native = None
 
-        def bind(self, primitive, metric):
+        def bind_robin(self, primitive):
             return object()
 
-    spec = bvh.IndexSpec(Segments(2))
-    with pytest.raises(TypeError, match="policy must be RobinOps or implement RobinPolicy.bind"):
+    spec = bvh.IndexSpec(Segments2())
+    with pytest.raises(TypeError, match="Robin radius requires a RobinOps record"):
         bind_robin(spec, InvalidPolicy())
-    with pytest.raises(TypeError, match="must return RobinOps"):
-        bind_robin(spec, InvalidOperations())
+    with pytest.raises(TypeError, match="requires a RobinOps record"):
+        bind_robin(spec, metric=InvalidOperations())
 
 
 @pytest.mark.parametrize("field", ["core_type", "feature_type"])
@@ -294,7 +297,7 @@ def test_robin_metadata_requires_decorated_structs(field):
         vars = schema.vars
         ctype = schema.ctype
 
-    spec = bvh.IndexSpec(Segments(2))
+    spec = bvh.IndexSpec(Segments2())
     ops = bind_robin(spec).ops
     for invalid in (StructLookalike, False):
         with pytest.raises(TypeError, match="Robin core and feature types must be decorated Warp structs"):

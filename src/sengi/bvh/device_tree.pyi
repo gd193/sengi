@@ -51,16 +51,16 @@ class TreeData:
 
     def validate_geometry(self, geometry: object, primitive: object) -> None: ...
 
-def build_device_tree(primitive: PrimitiveSpec[H, D, I, P], data: H,
+def build_device_tree(spec: IndexSpec[PrimitiveSpec[H, D, I, P]], data: H,
                config: Config | None = ..., *,
                builder: Literal["sah", "lbvh"] = ...) -> tuple[TreeData, H]: ...
 
 
-def pack_built_tree(primitive: PrimitiveSpec[H, D, I, P], data: H, built: BVHPayload,
+def pack_built_tree(spec: IndexSpec[PrimitiveSpec[H, D, I, P]], data: H, built: BVHPayload,
                     lo: NDArray[np.float32], hi: NDArray[np.float32]) -> tuple[TreeData, H]: ...
 
 
-def pack_device_tree(primitive: PrimitiveSpec[H, D, I, P], data: H,
+def pack_device_tree(spec: IndexSpec[PrimitiveSpec[H, D, I, P]], data: H,
                      node_lower: NDArray[np.float32], node_upper: NDArray[np.float32],
                      node_left: NDArray[np.int32], node_right: NDArray[np.int32],
                      node_leaf_offset: NDArray[np.int32], node_leaf_count: NDArray[np.int32],

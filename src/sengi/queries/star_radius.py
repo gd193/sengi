@@ -5,7 +5,8 @@ from typing import Generic, TypeVar
 import jax.numpy as jnp
 import warp as wp
 
-from sengi.boundary.data import resolve_boundary_adapter
+from sengi.boundary.data import SILHOUETTE_FEATURES
+from sengi.warp.contracts import resolve_capability
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.bvh.index import IndexSpec
 from sengi.queries.silhouette import bind as bind_silhouette
@@ -17,14 +18,13 @@ D = TypeVar("D")
 ItemT = TypeVar("ItemT")
 P = TypeVar("P")
 CH = TypeVar("CH")
-CD = TypeVar("CD")
 FH = TypeVar("FH")
 FD = TypeVar("FD")
 FI = TypeVar("FI")
 
 
 @dataclass(frozen=True)
-class StarRadiusQuery(BoundQuery, Generic[H, D, ItemT, P, CH, CD, FH, FD, FI]):
+class StarRadiusQuery(BoundQuery, Generic[H, D, ItemT, P, CH, FH, FD, FI]):
     silhouette: object
 
     def __call__(self, boundary, points, cap):
@@ -35,15 +35,15 @@ class StarRadiusQuery(BoundQuery, Generic[H, D, ItemT, P, CH, CD, FH, FD, FI]):
                 jnp.where(valid, 1, -1).astype(jnp.int32))
 
 
-def bind(spec, *, adapter=None, stack_capacity=STACK_CAPACITY, block_dim=64):
+def bind(spec, *, features=None, stack_capacity=STACK_CAPACITY, block_dim=64):
     primitive = spec.primitive
-    adapter = resolve_boundary_adapter(primitive, adapter)
-    return _make_star_radius(primitive, adapter, stack_capacity, block_dim)
+    features = resolve_capability(primitive, SILHOUETTE_FEATURES, features)
+    return _make_star_radius(primitive, features, stack_capacity, block_dim)
 
 
 @cache_query
-def _make_star_radius(primitive, adapter, stack_capacity, block_dim):
-    silhouette = bind_silhouette(IndexSpec(primitive), adapter=adapter,
+def _make_star_radius(primitive, features, stack_capacity, block_dim):
+    silhouette = bind_silhouette(IndexSpec(primitive), features=features,
                                  stack_capacity=stack_capacity, block_dim=block_dim)
     closest = silhouette.device
     Point = silhouette.query.ops.query_type

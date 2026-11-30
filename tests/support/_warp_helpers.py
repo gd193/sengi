@@ -4,10 +4,10 @@ import trimesh
 
 from sengi import bvh
 from sengi.bvh import Config
-from sengi.primitives.triangles import Triangles
+from sengi.primitives.triangles import Triangles3
 
 BUILDERS = ("sah", "lbvh")
-TRIANGLES = Triangles()
+TRIANGLES = Triangles3()
 
 
 def _mesh(vertices, faces):

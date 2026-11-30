@@ -1,5 +1,6 @@
 """Declarations for headers used by native Warp callbacks."""
-from dataclasses import dataclass, field
+from collections.abc import Iterator
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -17,6 +18,7 @@ class NativeHeaders:
     headers: tuple[str, ...]
     dependencies: tuple[Path, ...] = ()
     _entries: tuple[Path, ...] = field(init=False, repr=False)
+    _additional: tuple["NativeHeaders", ...] = field(default=(), kw_only=True, repr=False)
 
     def __post_init__(self):
         directories = tuple(Path(path) for path in self.include_dirs)
@@ -50,9 +52,37 @@ class NativeHeaders:
 
     def to_build_options(self) -> wp.ModuleBuildOptions:
         """Convert these headers to Warp include and dependency options."""
-        return native_options(self.include_dirs,
-                              "".join(f'#include "{header.as_posix()}"\n' for header in self._entries),
-                              (*self._entries, *self.dependencies))
+        own = native_options(self.include_dirs,
+                             "".join(f'#include "{header.as_posix()}"\n' for header in self._entries),
+                             (*self._entries, *self.dependencies))
+        return merge_native_options(own, *(other.to_build_options() for other in self._additional))
+
+    def merged(self, *others: "NativeHeaders | None") -> "NativeHeaders":
+        """Combine declarations while retaining each header's include resolution."""
+        merged = merge_native_headers(self, *others)
+        assert merged is not None
+        return merged
+
+    def _declarations(self) -> tuple["NativeHeaders", ...]:
+        if not self._additional:
+            return (self,)
+        return (replace(self, _additional=()), *self._additional)
+
+
+def merge_native_headers(*declarations: NativeHeaders | None) -> NativeHeaders | None:
+    """Combine optional declarations in first-use order."""
+    unique = {}
+    for declaration in declarations:
+        if declaration is None:
+            continue
+        if not isinstance(declaration, NativeHeaders):
+            raise TypeError("native must be a NativeHeaders declaration")
+        for headers in declaration._declarations():
+            unique[headers] = None
+    if not unique:
+        return None
+    first, *additional = unique
+    return replace(first, _additional=tuple(additional)) if additional else first
 
 
 @runtime_checkable
@@ -61,6 +91,29 @@ class NativeHeaderProvider(Protocol):
 
     @property
     def native(self) -> NativeHeaders | None: ...
+
+
+def native_record_providers(record: object) -> Iterator[NativeHeaderProvider]:
+    """Collect providers once, in first-use order through records and tuples."""
+    visited: dict[int, object] = {}
+
+    def visit(value: object) -> Iterator[NativeHeaderProvider]:
+        if isinstance(value, (type, NativeHeaders)) or id(value) in visited:
+            return
+        visited[id(value)] = value
+        if isinstance(value, NativeHeaderProvider):
+            yield value
+        if is_dataclass(value):
+            for member in fields(value):
+                yield from visit(getattr(value, member.name))
+        if isinstance(value, tuple):
+            for child in value:
+                yield from visit(child)
+
+    try:
+        yield from visit(record)
+    finally:
+        visited.clear()
 
 
 def native_options(include_dirs=(), preamble="", dependencies=()):

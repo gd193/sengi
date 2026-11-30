@@ -10,9 +10,9 @@ import pytest
 wp = pytest.importorskip("warp")
 from sengi.metrics.nearest import ItemCull, point_finalizer, slot_evaluator
 from sengi.metrics.nearest import Euclidean, NearestCallbacks
-from sengi.primitives.points import Points
-from sengi.primitives.segments import Segments
-from sengi.primitives.triangles import Triangles
+from sengi.primitives.points import Points2, Points3
+from sengi.primitives.segments import Segments3
+from sengi.primitives.triangles import Triangles3
 from sengi.queries.knn import bind as bind_knn
 from sengi.queries.nearest import bind as bind_nearest
 from sengi.queries.radius import bind as bind_radius
@@ -38,7 +38,7 @@ def test_weighted_points_numpy_jit_vmap_and_policy_identity(dimension, cache_bou
     queries = rng.normal(size=(2, 5, dimension)).astype(np.float32)
     weights = np.array([.01, 16., .5][:dimension], np.float32)
     evaluate, bound = weighted_callbacks(dimension, tuple(map(float, weights)))
-    primitive = Points(dimension)
+    primitive = (Points2() if dimension == 2 else Points3())
     index = bvh.build(primitive, primitive.data(points), config=Config(leaf_size_threshold=1))
     query = bind_knn(index.spec, 7, evaluate=evaluate, lower_bound=bound, cache_bounds=cache_bounds)
     policy = bind_knn(index.spec, 7, NearestCallbacks(evaluate, bound), cache_bounds=cache_bounds)
@@ -58,7 +58,7 @@ def test_weighted_points_numpy_jit_vmap_and_policy_identity(dimension, cache_bou
 
 @pytest.mark.parametrize("k", [1, 3, 9, 65])
 def test_equal_score_subsets_caps_padding_and_nearest_equivalence(k):
-    primitive = Points(2)
+    primitive = Points2()
     points = np.array([[1, 0], [-1, 0], [0, 1], [0, -1], [3, 0]], np.float32)
     index = bvh.build(primitive, primitive.data(points), config=Config(leaf_size_threshold=1))
     query = bind_knn(index.spec, k, Euclidean())
@@ -86,11 +86,11 @@ def test_extended_primitives_numpy_reference(kind):
     a = np.column_stack((x, np.zeros((5, 2), np.float32)))
     b = a + np.array([0, 1, 0], np.float32)
     if kind == "segments":
-        primitive = Segments()
+        primitive = Segments3()
         raw = primitive.data(a, b)
         scores = np.sqrt((queries[:, None, 0]-x)**2 + queries[:, None, 2]**2)
     else:
-        primitive = Triangles()
+        primitive = Triangles3()
         c = a + np.array([0, 0, 1], np.float32)
         raw = primitive.indexed(np.stack((a, b, c), axis=1).reshape(-1, 3), np.arange(15).reshape(5, 3))
         # All projections lie strictly inside the right triangles.
@@ -117,7 +117,7 @@ def test_custom_solid_balls_raw_scores_and_predicate():
 
 
 def test_empty_invalid_queries_caps_and_shapes():
-    primitive = Points(2)
+    primitive = Points2()
     index = bvh.build(primitive, primitive.data([[0., 0.]]))
     query = bind_knn(index.spec, 3, Euclidean())
     queries = np.array([[0., 0], [np.nan, 0], [np.inf, 0], [0, 0], [0, 0]], np.float32)
@@ -135,7 +135,7 @@ def test_empty_invalid_queries_caps_and_shapes():
 
 
 def test_knn_trace_checks_flattened_output_offsets():
-    primitive = Points(2)
+    primitive = Points2()
     index = bvh.build(primitive, primitive.data([[0., 0.]]))
     query = bind_knn(index.spec, 4)
     limit = 2**29
@@ -162,7 +162,7 @@ def test_bad_evaluated_score_clears_entire_row(bad_score):
     def bound(q: wp.vec3, lo: wp.vec3, hi: wp.vec3):
         return 0.0
 
-    primitive = Points()
+    primitive = Points3()
     index = bvh.build(primitive, primitive.data([[0., 0, 0], [1., 0, 0]]))
     result = bind_knn(index.spec, 3, evaluate=evaluate, lower_bound=bound)(index.data, jnp.zeros(3))
     assert int(result[3]) == -1 and int(result[2]) == 0
@@ -171,7 +171,7 @@ def test_bad_evaluated_score_clears_entire_row(bad_score):
 
 
 def test_stack_failure_clears_row():
-    primitive = Points()
+    primitive = Points3()
     points = np.random.default_rng(4).normal(size=(83, 3))
     index = bvh.build(primitive, primitive.data(points), config=Config(leaf_size_threshold=1))
     result = bind_knn(index.spec, 83, Euclidean(), stack_capacity=1)(index.data, jnp.zeros(3))
@@ -183,12 +183,12 @@ def test_stack_failure_clears_row():
 @pytest.mark.parametrize("k", [True, False, 0, -1, 1.5, np.int32(2), 2**31])
 def test_k_is_positive_static_python_int(k):
     with pytest.raises((TypeError, ValueError)):
-        bind_knn(bvh.IndexSpec(Points()), k, Euclidean())
+        bind_knn(bvh.IndexSpec(Points3()), k, Euclidean())
 
 
 def test_euclidean_default_and_complete_callbacks_required():
     evaluate, bound = weighted_callbacks(2, (1., 4.))
-    spec = bvh.IndexSpec(Points(2))
+    spec = bvh.IndexSpec(Points2())
     assert bind_knn(spec, 2) is bind_knn(spec, 2, Euclidean())
     assert bind_nearest(spec) is bind_nearest(spec, Euclidean())
     assert bind_radius(spec) is bind_radius(spec, Euclidean())
@@ -197,11 +197,11 @@ def test_euclidean_default_and_complete_callbacks_required():
                    {"metric": Euclidean(), "evaluate": evaluate},
                    {"metric": Euclidean(), "lower_bound": bound}):
         with pytest.raises((TypeError, ValueError)):
-            bind_knn(bvh.IndexSpec(Points(2)), 2, **kwargs)
+            bind_knn(bvh.IndexSpec(Points2()), 2, **kwargs)
 
 
 def test_raw_score_k1_matches_nearest_and_closed_cap():
-    primitive = Points(2)
+    primitive = Points2()
     evaluate, bound = weighted_callbacks(2, (1., 4.))
     index = bvh.build(primitive, primitive.data([[0., 1.], [0., -1.], [5., 0.]]), config=Config(leaf_size_threshold=1))
     queries = jnp.zeros((3, 2))
@@ -220,7 +220,7 @@ def test_raw_score_k1_matches_nearest_and_closed_cap():
 
 
 def test_euclidean_numerical_overflow_matches_nearest_validity():
-    primitive = Points()
+    primitive = Points3()
     index = bvh.build(primitive, primitive.data([[0., 0, 0]]))
     query = bind_knn(index.spec, 2, Euclidean())
     for cap, status in [(np.inf, -1), (.5, 0)]:
@@ -264,7 +264,7 @@ def test_custom_scalar_query_policy(return_points):
                            finalize=point_finalizer(wp.float32, primitive.data_type, wp.vec3),
                            item_cull=(ItemCull(cull),), viewpoint=())
 
-    primitive = Points()
+    primitive = Points3()
     points = np.array([[4., 0, 0], [0, 0, 0], [-1, 0, 0]], np.float32)
     index = bvh.build(primitive, primitive.data(points))
     query = bind_knn(index.spec, 4, AxisPolicy(), return_points=return_points)
@@ -317,7 +317,7 @@ def test_thin_triangle_capped_queries(cache_bounds):
     np.testing.assert_array_equal(expected[1][:, 0], [1, 1, 2, 0, 4, 3, 3, -1, -1])
     np.testing.assert_array_equal(expected[2], [5, 1, 5, 1, 1, 1, 1, 0, 0])
 
-    primitive = Triangles()
+    primitive = Triangles3()
     faces = np.arange(triangles.size // 3).reshape(-1, 3)
     raw = primitive.indexed(triangles.reshape(-1, 3), faces)
     index = bvh.build(primitive, raw, config=Config(leaf_size_threshold=1))
@@ -351,7 +351,7 @@ def test_triangle_adjacent_float32_caps():
     cap = np.float32(np.linalg.norm(point.astype(np.float64) - vertex))
     caps = np.array([np.nextafter(cap, np.float32(0)), cap], np.float32)
 
-    primitive = Triangles()
+    primitive = Triangles3()
     index = bvh.build(primitive, primitive.indexed([vertex], [[0, 0, 0]]))
     nearest = bind_nearest(index.spec, Euclidean())
     cp, distance, ids, status = jax.jit(nearest)(index.data, queries, caps)
@@ -375,7 +375,7 @@ def test_triangle_vertex_score_rounds_once_at_midpoint():
     # three scores tie at the closed cap.
     corners = np.array([[1., 2.**-12, z] for z in (2.**-50, 2.**-51, 0.)], np.float32)
     triangles = np.stack([corners, corners + [1, 0, 0], corners + [0, 1, 0]], axis=1)
-    primitive, metric = Triangles(), Euclidean()
+    primitive, metric = Triangles3(), Euclidean()
     mesh = primitive.indexed(triangles.reshape(-1, 3), np.arange(9).reshape(3, 3))
     index = bvh.build(primitive, mesh, config=Config(leaf_size_threshold=1))
     args = index.data, np.zeros((2, 3), np.float32), np.array([1., np.inf], np.float32)
@@ -395,7 +395,7 @@ def test_triangle_vertex_score_rounds_once_at_midpoint():
 
 @pytest.mark.parametrize("k", [1, 2, 65])
 def test_distinct_scores_rank_before_rounding_to_reported_distance(k):
-    primitive = Points(2)
+    primitive = Points2()
     points = np.array([[1., 3.5e-4], [-1., 0.]], np.float32)
     scores = np.sum(points * points, axis=1)
     assert scores[0] > scores[1]

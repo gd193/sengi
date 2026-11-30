@@ -3,9 +3,9 @@ from sengi import bvh
 import warp as wp
 from sengi.bvh.device_tree import DeviceTree
 from sengi.metrics.nearest import Euclidean
-from sengi.primitives.points import Points
+from sengi.primitives.points import Points3
 from sengi.primitives.points.types import PointsData3
-from sengi.primitives.triangles import Triangles
+from sengi.primitives.triangles import Triangles3
 from sengi.warp.contracts import WarpRef, warp_struct
 from sengi.warp.device import configure_query_kernel
 from sengi.queries.radius import bind as bind_radius
@@ -27,9 +27,9 @@ def invalid(tree: DeviceTree, geometry: PointsData3, point: wp.vec3,
     reduction.device(wp.vec2(), 1.0, tree, geometry)  # expect: reportArgumentType
     reduction.device(point, 1.0, tree, point)  # expect: reportArgumentType
     _ = reduction.kernel  # expect: reportAttributeAccessIssue  # expect: reportUnknownVariableType  # expect: reportUnknownMemberType
-    bind_radius(bvh.IndexSpec(Points()), Euclidean(), mode="all")  # expect: reportArgumentType # expect: reportCallIssue
-    bind_radius(bvh.IndexSpec(Points()), Euclidean(), mode="accumulate")  # expect: reportArgumentType # expect: reportCallIssue
-    bind_radius(bvh.IndexSpec(Triangles()), Euclidean(), mode="accumulate", accumulator=accumulator)  # expect: reportCallIssue  # expect: reportArgumentType
+    bind_radius(bvh.IndexSpec(Points3()), Euclidean(), mode="all")  # expect: reportArgumentType # expect: reportCallIssue
+    bind_radius(bvh.IndexSpec(Points3()), Euclidean(), mode="accumulate")  # expect: reportArgumentType # expect: reportCallIssue
+    bind_radius(bvh.IndexSpec(Triangles3()), Euclidean(), mode="accumulate", accumulator=accumulator)  # expect: reportCallIssue  # expect: reportArgumentType
 
 
 def invalid_configuration(kernel: wp.Kernel) -> None:

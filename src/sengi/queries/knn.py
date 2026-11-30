@@ -10,7 +10,7 @@ import warp as wp
 from sengi.warp.launch import ArrayQuery, BoundQuery, bind_device_query, bind_query, cache_query
 from sengi.queries.nearest import prepare_nearest
 from sengi.metrics.specialization import (
-    bind_metric, metric_functions, metric_native_providers, resolve_metric,
+    bind_metric, bind_predicate, metric_functions, metric_native_providers, resolve_metric,
 )
 from sengi.queries.results import ResolvedResultBuilder, resolve_result
 from sengi.queries.candidates import candidate_functions
@@ -85,13 +85,14 @@ def bind(spec, k, metric=None, *, evaluate=None, lower_bound=None, predicate=Non
         raise ValueError("result_policy and return_points are mutually exclusive")
     metric = resolve_metric(metric, evaluate, lower_bound, "knn.bind")
     ops = bind_metric(primitive, metric)
+    predicate = bind_predicate(primitive, predicate, ops)
     hints = ops.traversal_hints
     cache_bounds = "knn" in hints.cached_bounds_for if cache_bounds is None else bool(cache_bounds)
     group_leaves = hints.grouped_leaves if group_leaves is None else bool(group_leaves)
     packed_nodes = bool(packed_nodes)
     if result_policy is not None:
         result_policy = resolve_result(result_policy, primitive)
-    return _make_knn(primitive, k, metric, ops, predicate=predicate,
+    return _make_knn(primitive, k, ops, predicate=predicate,
                      stack_capacity=stack_capacity, block_dim=block_dim,
                      cache_bounds=cache_bounds, packed_nodes=packed_nodes,
                      group_leaves=group_leaves, return_points=return_points,
@@ -104,7 +105,7 @@ def _payload_type(fields):
 
 
 @cache_query
-def _make_knn(primitive, k, metric, ops, *, predicate=None,
+def _make_knn(primitive, k, ops, *, predicate=None,
               stack_capacity=STACK_CAPACITY, block_dim=64, cache_bounds=True,
               packed_nodes=True, group_leaves=False, return_points=False,
               result_policy=None):
@@ -129,8 +130,9 @@ def _make_knn(primitive, k, metric, ops, *, predicate=None,
     State = make_struct("KnnState", {"limit": wp.float32, "failed": wp.bool, "stop": wp.bool,
                                  "candidates": Candidates})
 
-    functions = metric_functions(primitive, ops, predicate, Context, State)
-    accepts, item_test = functions.accepts, functions.item_test
+    functions = metric_functions(primitive, ops, Context, State)
+    accepts = None if predicate is None else predicate.accepts
+    item_test = functions.item_test
     bounds, resume = functions.bounds, functions.resume
 
     load_item = accepts is not None or item_test is not None or retain_item
@@ -211,7 +213,7 @@ def _make_knn(primitive, k, metric, ops, *, predicate=None,
                                  device=knn, abi=TRAVERSAL_ABI,
                                  ops=ops, k=k, result_policy=result_policy,
                                  components=components,
-                                 native_providers=(*metric_native_providers(ops, metric, predicate), result_policy),
+                                 native_providers=(*metric_native_providers(ops, predicate), result_policy),
                                  native_requirements=native_requirements)
 
     inputs = [("queries", wp.array(dtype=Query)), ("caps", wp.array(dtype=wp.float32))]
@@ -222,5 +224,5 @@ def _make_knn(primitive, k, metric, ops, *, predicate=None,
     return bind_query(KnnQuery, "knn_kernel", primitive, inputs, outputs, body, {"knn": knn},
                       block_dim, abi=TRAVERSAL_ABI, device=knn, check_batch=partial(validate_batch_size, k=k),
                       ops=ops, k=k, return_points=return_points, components=components,
-                      native_providers=metric_native_providers(ops, metric, predicate),
+                      native_providers=metric_native_providers(ops, predicate),
                       native_requirements=native_requirements)

@@ -1,6 +1,6 @@
 """Segment primitive specifications."""
-from functools import lru_cache
-from typing import TYPE_CHECKING, Any, Literal, TypeVar, overload
+from dataclasses import dataclass
+from typing import Any, Callable, Generic, TypeVar
 
 import jax
 import jax.numpy as jnp
@@ -9,33 +9,18 @@ import warp as wp
 from jax.typing import ArrayLike
 from numpy.typing import NDArray
 
-from sengi.metrics.nearest import projected_euclidean
+from sengi.metrics.nearest import EndpointOps, EuclideanOps, projected_euclidean
 from sengi.geometry.packing import array_bounds, indexed_items, validate_arrays, validate_finite
 from sengi.geometry.space import Space2, Space3
 from sengi.primitives.segments.types import (
     SegmentItem2, SegmentItem3, SegmentsArrays2, SegmentsArrays3, SegmentsData2, SegmentsData3,
 )
-from sengi.primitives.spec import ArrayBoundaryPrimitive, ArrayPrimitive
+from sengi.queries.region import RegionIntersectionPolicy
 from sengi.warp.arrays import load_array
-from sengi.warp.contracts import Ray, as_warp_function
+from sengi.warp.contracts import Ray, SpaceSpec, WarpFunction, WarpType, as_warp_function
 from sengi.warp.native import package_headers
-
-if TYPE_CHECKING:
-    from sengi.boundary.data import BoundaryCore, BoundaryCoreData, SilhouetteData, SilhouetteMeta
-    from sengi.primitives.silhouette_edges.types import SilhouetteItem3
-
-
-SegmentPayloadT = TypeVar("SegmentPayloadT", SegmentsArrays2, SegmentsArrays3)
-
-
-def _segment_bounds(data: SegmentsArrays2 | SegmentsArrays3):
-    return array_bounds(data.a, data.b)
-
-
-def _segment_pack(data: SegmentPayloadT, ids: NDArray[np.integer[Any]] | jax.Array) -> SegmentPayloadT:
-    indices = data.indices[ids] if data.indices.shape[0] else data.indices
-    return type(data)(data.a[ids], data.b[ids], data.vertices, indices)
-
+from sengi.queries.domain import SingleRayOps
+from sengi.primitives.segments import boundary
 
 @wp.func
 def _segment(a: wp.vec3, b: wp.vec3, lo: wp.vec3, hi: wp.vec3) -> bool:
@@ -56,52 +41,29 @@ def _segment(a: wp.vec3, b: wp.vec3, lo: wp.vec3, hi: wp.vec3) -> bool:
     return True
 
 
-@wp.func
-def segment2_intersects(data: SegmentsData2, slot: int, lo: wp.vec3, hi: wp.vec3) -> bool:
-    a = load_array(data.a, slot)
-    b = load_array(data.b, slot)
-    return _segment(wp.vec3(a[0], a[1], 0.0), wp.vec3(b[0], b[1], 0.0), lo, hi)
+H = TypeVar("H", SegmentsArrays2, SegmentsArrays3)
+D = TypeVar("D")
+I = TypeVar("I")
+P = TypeVar("P")
 
 
-@wp.func
-def segment3_intersects(data: SegmentsData3, slot: int, lo: wp.vec3, hi: wp.vec3) -> bool:
-    return _segment(load_array(data.a, slot), load_array(data.b, slot), lo, hi)
+@dataclass(frozen=True)
+class _Binding(Generic[H, D, I, P]):
+    payload: Callable[..., H]
+    data_type: WarpType[D]
+    item_type: WarpType[I]
+    load: WarpFunction[[D, int], I]
+    bounds_of_item: WarpFunction[[I], tuple[wp.vec3, wp.vec3]]
+    euclidean: EuclideanOps[D, I, P, P]
+    endpoints: EndpointOps[I, P]
+    region: RegionIntersectionPolicy[D]
 
 
-@overload
-def Segments(dimension: Literal[2]) -> "ArrayBoundaryPrimitive[SegmentsArrays2, SegmentsData2, SegmentItem2, wp.vec2, BoundaryCoreData, BoundaryCore, SilhouetteData, SilhouetteMeta, SilhouetteItem3]": ...
-@overload
-def Segments(dimension: Literal[3] = 3) -> ArrayPrimitive[SegmentsArrays3, SegmentsData3, SegmentItem3, wp.vec3]: ...
-@overload
-def Segments(dimension: int) -> ArrayPrimitive[Any, Any, Any, Any]: ...
-def Segments(dimension: int = 3) -> ArrayPrimitive[Any, Any, Any, Any]:
-    return _segments(dimension)
+_SEGMENT_DISTANCE_HEADERS = package_headers("geometry", "segment_distance.h")
 
 
-@lru_cache(maxsize=None)
-def _segments(dimension: int) -> ArrayPrimitive[Any, Any, Any, Any]:
-    if dimension not in (2, 3):
-        raise ValueError("segments support 2D or 3D")
-    space = Space2() if dimension == 2 else Space3()
-    Vec = space.point_type
-    Data, Payload, Item = (
-        (SegmentsData2, SegmentsArrays2, SegmentItem2) if dimension == 2
-        else (SegmentsData3, SegmentsArrays3, SegmentItem3)
-    )
-    from sengi.queries.region import RegionIntersectionPolicy
-
-    embed = space.embed_point
-
-    def prepare_data(*arrays: ArrayLike) -> SegmentsArrays2 | SegmentsArrays3:
-        a, b = validate_arrays(arrays, dimension, 2, "segments")
-        return Payload(a, b, jnp.empty((0, dimension), jnp.float32), jnp.empty((0, 2), jnp.int32))
-
-    def prepare_indexed(vertices: ArrayLike, indices: ArrayLike) -> SegmentsArrays2 | SegmentsArrays3:
-        items, connectivity = indexed_items(vertices, indices, dimension, 2)
-        a, b = items[:, 0], items[:, 1]
-        validate_finite((a, b))
-        return Payload(jnp.asarray(a), jnp.asarray(b), jnp.asarray(vertices, dtype=jnp.float32),
-                       jnp.asarray(connectivity.astype(np.int32)))
+def _bind(space: SpaceSpec[P], Payload: Callable[..., H], Data: WarpType[D], Item: WarpType[I]) -> _Binding[H, D, I, P]:
+    Vec, embed = space.point_type, space.embed_point
 
     @wp.func
     def load(data: Data, index: int):
@@ -116,36 +78,124 @@ def _segments(dimension: int) -> ArrayPrimitive[Any, Any, Any, Any]:
         return wp.min(a, b), wp.max(a, b)
 
     @wp.func
+    def intersects(data: Data, slot: int, lo: wp.vec3, hi: wp.vec3) -> bool:
+        a = embed(load_array(data.a, slot))
+        b = embed(load_array(data.b, slot))
+        return _segment(a, b, lo, hi)
+
+    @wp.func
     def endpoints(item: Item):
         return item.a, item.b
 
     @wp.func_native("return bvh::closest_segment(query, item.a, item.b);")
     def closest(query: Vec, item: Item) -> Vec: ...
 
-    intersect = boundary_adapter = None
-    if dimension == 2:
-        from sengi.primitives.segments.boundary import boundary_adapter as segment_boundary_adapter
+    return _Binding(Payload, Data, Item, as_warp_function(load), as_warp_function(bounds_of_item),
+                    projected_euclidean(space, Data, load, closest, native=_SEGMENT_DISTANCE_HEADERS),
+                    EndpointOps(as_warp_function(endpoints)), RegionIntersectionPolicy(as_warp_function(intersects)))
 
-        @wp.func_native("return bvh::segment_intersection(ray, minimum, maximum, data, slot, half_open, store_times);")
-        def intersect(ray: Ray, minimum: float, maximum: float,
-                      data: Data, slot: int, half_open: bool, store_times: bool) -> wp.vec2: ...
 
-        boundary_adapter = segment_boundary_adapter(space)
+@dataclass(frozen=True)
+class _Segments(Generic[H, D, I, P]):
+    @property
+    def _binding(self) -> _Binding[H, D, I, P]:
+        raise NotImplementedError
 
-    primitive_type = ArrayBoundaryPrimitive if boundary_adapter is not None else ArrayPrimitive
-    boundary = {} if boundary_adapter is None else {"boundary_adapter": boundary_adapter}
-    native = package_headers(
-        "geometry", "segment_distance.h", *(("segment_crossing.h",) if dimension == 2 else ()),
-        include_owners=("primitives/segments",) if dimension == 2 else (),
-    )
-    return primitive_type(
-        space=space, data_type=Data, item_type=Item,
-        region_policy=RegionIntersectionPolicy(as_warp_function(segment2_intersects if dimension == 2 else segment3_intersects)),
-        load=as_warp_function(load), bounds_of_item=as_warp_function(bounds_of_item),
-        host_bounds=_segment_bounds, host_pack=_segment_pack,
-        euclidean=projected_euclidean(space, Data, load, closest), segment_endpoints=as_warp_function(endpoints),
-        intersect=as_warp_function(intersect) if intersect is not None else None,
-        name="segments",
-        prepare_data=prepare_data, prepare_indexed=prepare_indexed, native=native,
-        **boundary,
-    )
+    @property
+    def data_type(self) -> WarpType[D]:
+        return self._binding.data_type
+
+    @property
+    def item_type(self) -> WarpType[I]:
+        return self._binding.item_type
+
+    @property
+    def load(self) -> WarpFunction[[D, int], I]:
+        return self._binding.load
+
+    @property
+    def bounds_of_item(self) -> WarpFunction[[I], tuple[wp.vec3, wp.vec3]]:
+        return self._binding.bounds_of_item
+
+    @property
+    def euclidean(self) -> EuclideanOps[D, I, P, P]:
+        return self._binding.euclidean
+
+    @property
+    def endpoints(self) -> EndpointOps[I, P]:
+        return self._binding.endpoints
+
+    @property
+    def region(self) -> RegionIntersectionPolicy[D]:
+        return self._binding.region
+
+    def data(self, starts: ArrayLike, ends: ArrayLike) -> H:
+        dimension = self.space.dimension
+        a, b = validate_arrays((starts, ends), dimension, 2, "segments")
+        return self._binding.payload(a, b, jnp.empty((0, dimension), jnp.float32), jnp.empty((0, 2), jnp.int32))
+
+    def indexed(self, vertices: ArrayLike, indices: ArrayLike) -> H:
+        items, connectivity = indexed_items(vertices, indices, self.space.dimension, 2)
+        a, b = items[:, 0], items[:, 1]
+        validate_finite((a, b))
+        return self._binding.payload(jnp.asarray(a), jnp.asarray(b), jnp.asarray(vertices, dtype=jnp.float32),
+                                     jnp.asarray(connectivity.astype(np.int32)))
+
+    def bounds(self, data: H) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+        return array_bounds(data.a, data.b)
+
+    def pack(self, data: H, ids: NDArray[np.integer[Any]] | jax.Array) -> H:
+        indices = data.indices[ids] if data.indices.shape[0] else data.indices
+        return self._binding.payload(data.a[ids], data.b[ids], data.vertices, indices)
+
+
+@wp.func_native("return bvh::segment_intersection(ray, minimum, maximum, data, slot, half_open, store_times);")
+def intersect(ray: Ray, minimum: float, maximum: float,
+              data: SegmentsData2, slot: int, half_open: bool, store_times: bool) -> wp.vec2: ...
+
+
+_SEGMENT_RAY_HEADERS = package_headers("primitives/segments", "segment_crossing.h")
+
+
+_SPACE2 = Space2()
+_BINDING2 = _bind(_SPACE2, SegmentsArrays2, SegmentsData2, SegmentItem2)
+
+
+@dataclass(frozen=True)
+class Segments2(_Segments[SegmentsArrays2, SegmentsData2, SegmentItem2, wp.vec2]):
+    """2D segments."""
+
+    @property
+    def _binding(self) -> _Binding[SegmentsArrays2, SegmentsData2, SegmentItem2, wp.vec2]:
+        return _BINDING2
+
+    @property
+    def space(self) -> Space2:
+        return _SPACE2
+
+    native = _SEGMENT_DISTANCE_HEADERS.merged(_SEGMENT_RAY_HEADERS)
+    ray = SingleRayOps(as_warp_function(intersect), native=_SEGMENT_RAY_HEADERS)
+    boundary_preparation = boundary.PREPARATION
+    silhouette_features = boundary.FEATURES
+    classification = boundary.CLASSIFY
+    measure = boundary.MEASURE
+    robin_geometry = boundary.robin_geometry(_BINDING2.load)
+
+
+_SPACE3 = Space3()
+_BINDING3 = _bind(_SPACE3, SegmentsArrays3, SegmentsData3, SegmentItem3)
+
+
+@dataclass(frozen=True)
+class Segments3(_Segments[SegmentsArrays3, SegmentsData3, SegmentItem3, wp.vec3]):
+    """3D segments."""
+
+    @property
+    def _binding(self) -> _Binding[SegmentsArrays3, SegmentsData3, SegmentItem3, wp.vec3]:
+        return _BINDING3
+
+    @property
+    def space(self) -> Space3:
+        return _SPACE3
+
+    native = _SEGMENT_DISTANCE_HEADERS

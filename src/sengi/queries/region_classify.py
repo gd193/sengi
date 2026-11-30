@@ -1,7 +1,7 @@
 """Closed-box classification from exact region and point queries."""
 
 from dataclasses import dataclass
-from typing import Generic, TypeVar
+from typing import Generic, Protocol, TypeVar
 
 import warp as wp
 
@@ -11,15 +11,34 @@ from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 from sengi.queries.classification import bind as bind_classification
 from sengi.bvh.index import IndexSpec
+from sengi.boundary.classification import CLASSIFICATION, ClassificationDevicePrimitive, ClassificationPrimitive
+from sengi.warp.contracts import resolve_capability
 
-from sengi.queries.region import RegionIntersectionPolicy, _resolve_policy, bind as bind_region
+from sengi.queries.region import REGION, RegionDevicePrimitive, RegionIntersectionPolicy, RegionPrimitive, bind as bind_region
 
 HostDataT = TypeVar("HostDataT")
 DeviceDataT = TypeVar("DeviceDataT")
+ItemT = TypeVar("ItemT")
 PointT = TypeVar("PointT")
 HostMetaT = TypeVar("HostMetaT")
 MetaT = TypeVar("MetaT")
 
+
+
+class RegionClassificationDevicePrimitive(
+    RegionDevicePrimitive[DeviceDataT, ItemT, PointT],
+    ClassificationDevicePrimitive[DeviceDataT, ItemT, PointT, MetaT],
+    Protocol[DeviceDataT, ItemT, PointT, MetaT],
+):
+    """Device provider of exact region and classification operations."""
+
+
+class RegionClassificationPrimitive(
+    RegionPrimitive[HostDataT, DeviceDataT, ItemT, PointT],
+    ClassificationPrimitive[HostDataT, DeviceDataT, ItemT, PointT, MetaT],
+    Protocol[HostDataT, DeviceDataT, ItemT, PointT, MetaT],
+):
+    """Provider of both closed-region and classification operations."""
 
 
 @dataclass(frozen=True)
@@ -39,17 +58,12 @@ class RegionClassifyQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, PointT, Ho
 
 
 def bind(spec, region_policy: RegionIntersectionPolicy | None = None, classify_policy=None,
-                         *, adapter=None, metadata_host_type=None, stack_capacity=STACK_CAPACITY, block_dim=128):
-    """Classify a closed box: -1 outside, 0 surface contact, +1 inside."""
+         *, metadata_host_type=None, stack_capacity=STACK_CAPACITY, block_dim=128):
     primitive = spec.primitive
-    region_policy = _resolve_policy(primitive, region_policy)
-    if classify_policy is not None and adapter is not None:
-        raise TypeError("supply a classification policy or an adapter")
-    if classify_policy is None:
-        from sengi.boundary.data import resolve_boundary_policy
-        classify_policy = resolve_boundary_policy(primitive, "classification", adapter)
-    return _make_region_classify(primitive, region_policy, classify_policy, metadata_host_type=metadata_host_type,
-                                 stack_capacity=stack_capacity, block_dim=block_dim)
+    region_policy = resolve_capability(primitive, REGION, region_policy)
+    classify_policy = resolve_capability(primitive, CLASSIFICATION, classify_policy)
+    return _make_region_classify(primitive, region_policy, classify_policy,
+                                 metadata_host_type=metadata_host_type, stack_capacity=stack_capacity, block_dim=block_dim)
 
 
 @cache_query

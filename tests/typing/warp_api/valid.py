@@ -4,7 +4,7 @@ from typing import Callable, assert_type
 import warp as wp
 from sengi.metrics.nearest import NearestCallbacks, MetricOps, Metric
 from sengi.primitives.points.types import PointItem3, PointsData3
-from sengi.primitives.points import Points
+from sengi.primitives.points import Points3
 from sengi.warp.contracts import DevicePrimitiveSpec, PrimitiveSpec, TraversalHints, WarpFunction, as_warp_function, warp_func
 from sengi.queries.nearest import bind as bind_nearest
 
@@ -37,6 +37,6 @@ def existing(function: Callable[[wp.vec3, Item], tuple[wp.vec3, float]]) -> Warp
     return as_warp_function(function)
 
 builtin_callbacks: NearestCallbacks[PointItem3, wp.vec3] = NearestCallbacks(builtin_evaluate, external_bound)
-assert_type(builtin_callbacks.bind(Points(3)), MetricOps[wp.vec3, PointsData3, PointItem3, wp.vec3, wp.vec3])
-bind_nearest(bvh.IndexSpec(Points(3)), builtin_callbacks)
-bind_nearest(bvh.IndexSpec(Points(3)), evaluate=builtin_evaluate, lower_bound=external_bound)
+assert_type(builtin_callbacks.bind(Points3()), MetricOps[wp.vec3, PointsData3, PointItem3, wp.vec3, wp.vec3])
+bind_nearest(bvh.IndexSpec(Points3()), builtin_callbacks)
+bind_nearest(bvh.IndexSpec(Points3()), evaluate=builtin_evaluate, lower_bound=external_bound)

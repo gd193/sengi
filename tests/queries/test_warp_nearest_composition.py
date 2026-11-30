@@ -10,9 +10,9 @@ import pytest
 wp = pytest.importorskip("warp")
 
 from sengi.metrics.nearest import Euclidean, NearestCallbacks, projected_euclidean, slot_evaluator
-from sengi.primitives.points import Points
+from sengi.primitives.points import Points2, Points3
 from sengi.primitives.triangles.types import TriangleItem3
-from sengi.primitives.triangles import Triangles
+from sengi.primitives.triangles import Triangles3
 from sengi.queries.knn import bind as bind_knn
 from sengi.queries.nearest import bind as bind_nearest
 from sengi.queries.radius import bind as bind_radius
@@ -57,7 +57,7 @@ class CandidateScoreMetric:
 @pytest.mark.parametrize("dimension", [2, 3])
 @pytest.mark.parametrize("raw_callbacks", [True, False], ids=["raw_callbacks", "fused_metric"])
 def test_candidate_score_rejection_and_failure(dimension, raw_callbacks):
-    primitive = Points(dimension)
+    primitive = (Points2() if dimension == 2 else Points3())
     index = bvh.build(primitive, primitive.data(np.zeros((1, dimension), np.float32)))
     metric = NearestCallbacks(candidate_score, zero_bound) if raw_callbacks else CandidateScoreMetric()
 
@@ -90,7 +90,7 @@ def test_candidate_storage_policy_is_cached_by_shape_and_output():
 
 
 def test_knn_specializations_share_candidate_storage():
-    spec = bvh.IndexSpec(Points(2))
+    spec = bvh.IndexSpec(Points2())
     flat = bind_knn(spec, 67, return_points=True, group_leaves=False)
     before = candidate_functions.cache_info()
     grouped = bind_knn(spec, 67, return_points=True, group_leaves=True)
@@ -101,7 +101,7 @@ def test_knn_specializations_share_candidate_storage():
 
 
 def test_nearest_and_knn_output_policies_are_fused_and_cached():
-    primitive = Points(2)
+    primitive = Points2()
     index = bvh.build(primitive, primitive.data(np.array([[1., 0.], [-1., 0.]], np.float32)))
     nearest = bind_nearest(index.spec, Euclidean())
     ids = bind_knn(index.spec, 2, Euclidean())
@@ -136,7 +136,7 @@ def test_nearest_and_knn_output_policies_are_fused_and_cached():
 
 
 def test_triangle_fused_nearest_respects_replaced_geometry_and_metric():
-    primitive = Triangles()
+    primitive = Triangles3()
     metric = Euclidean()
 
     @wp.func
@@ -149,7 +149,7 @@ def test_triangle_fused_nearest_respects_replaced_geometry_and_metric():
 
     raw = primitive.indexed([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]], [[0, 1, 2]])
     query = np.array([.25, .25, 0.], np.float32)
-    modified = replace(primitive, euclidean=projected_euclidean(
+    modified = Euclidean.with_ops(projected_euclidean(
         primitive.space, primitive.data_type, primitive.load, first_vertex))
 
     @wp.func
@@ -158,7 +158,7 @@ def test_triangle_fused_nearest_respects_replaced_geometry_and_metric():
 
     for provider, policy, point, distance in (
         (primitive, metric, query, 0.),
-        (modified, metric, [0., 0., 0.], np.linalg.norm(query)),
+        (primitive, modified, [0., 0., 0.], np.linalg.norm(query)),
         (primitive, NearestCallbacks(weighted_vertex, lower_bound), [0., 0., 0.],
          4 * np.dot(query, query)),
     ):

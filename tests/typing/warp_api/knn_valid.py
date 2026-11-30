@@ -5,7 +5,7 @@ from typing import assert_type
 import jax
 import warp as wp
 from sengi.metrics.nearest import Euclidean, NearestCallbacks, Metric
-from sengi.primitives.points import Points
+from sengi.primitives.points import Points3
 from sengi.warp.contracts import DevicePrimitiveSpec, PrimitiveSpec, warp_func
 from sengi.queries.knn import bind as bind_knn
 from sengi.queries.nearest import bind as bind_nearest
@@ -32,6 +32,6 @@ def extension(primitive: PrimitiveSpec[ExternalArrays, ExternalData, ExternalIte
     bind_knn(bvh.IndexSpec(primitive), 3, evaluate=external_evaluate, lower_bound=external_bound, return_points=True)
 
 bind_knn(bvh.IndexSpec(ExternalPoints()), 3, NearestCallbacks(external_evaluate, external_bound))
-bind_knn(bvh.IndexSpec(Points(3)), 3, Euclidean())
-bind_knn(bvh.IndexSpec(Points(3)), 3, Euclidean(), cache_bounds=False, packed_nodes=True, group_leaves=False)
-bind_nearest(bvh.IndexSpec(Points(3)), Euclidean(), cache_bounds=True, packed_nodes=False, group_leaves=True)
+bind_knn(bvh.IndexSpec(Points3()), 3, Euclidean())
+bind_knn(bvh.IndexSpec(Points3()), 3, Euclidean(), cache_bounds=False, packed_nodes=True, group_leaves=False)
+bind_nearest(bvh.IndexSpec(Points3()), Euclidean(), cache_bounds=True, packed_nodes=False, group_leaves=True)

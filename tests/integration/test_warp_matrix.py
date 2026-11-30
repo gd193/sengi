@@ -1,5 +1,7 @@
 """Every supported builtin combination against independent geometry oracles."""
 from sengi import bvh
+from sengi.queries.domain import RayDevicePrimitive
+from sengi.metrics.nearest import EndpointDevicePrimitive
 from functools import partial
 from dataclasses import replace
 
@@ -145,7 +147,7 @@ def test_builtin_query_matrix(case, builder):
     index, raw = prepare(source, builder=builder)
     boundary = prepare_boundary(index, raw, {case.query})
     inputs = make_inputs(case, source)
-    sampling = prepare_boundary_sample(boundary) if case.query == "sample_boundary" else None
+    sampling = prepare_boundary_sample(index.spec, boundary) if case.query == "sample_boundary" else None
     robin = prepare_robin(boundary, 1.) if case.query == "robin_radius" else None
     args, kwargs = _public_arguments(case, index, boundary, inputs, sampling, robin)
     if case.query == "aabb_overlap":
@@ -262,8 +264,8 @@ def test_builtin_query_matrix(case, builder):
 def test_unsupported_builtin_combinations_fail_explicitly():
     assert len({_case_id(case) for case in CASES}) == len(CASES)
     for name, primitive in PRIMITIVES.items():
-        missing = ([Case("closest_point", name, "16", metric="angular")] if primitive.segment_endpoints is None else [])
-        if primitive.intersect is None:
+        missing = ([Case("closest_point", name, "16", metric="angular")] if not isinstance(primitive, EndpointDevicePrimitive) else [])
+        if not isinstance(primitive, RayDevicePrimitive):
             missing += [Case(q, name, "16") for q in RAY_MODES]
         if name not in BOUNDARIES:
             missing += [Case(q, name, "16") for q in ("closest_silhouette", "star_radius", "robin_radius", "classify_point", "sample_boundary")]
@@ -274,8 +276,6 @@ def test_unsupported_builtin_combinations_fail_explicitly():
 
 @pytest.mark.parametrize("case", CASES, ids=_case_id)
 def test_equivalent_static_policies_reuse_kernel(case):
-    from sengi.queries.domain import RayOps
-
     from sengi.queries.nearest import bind as bind_nearest
     from sengi.queries.rays import bind as bind_rays
     from sengi.queries.star_radius import bind as bind_star_radius
@@ -284,7 +284,7 @@ def test_equivalent_static_policies_reuse_kernel(case):
     from sengi.queries.boundary_sample import bind as bind_boundary_sample
     from sengi.queries.robin_radius import bind as bind_robin_radius
     from sengi.queries.overlap import bind as bind_overlap
-    from sengi.boundary.data import resolve_boundary_adapter
+    from sengi.metrics.nearest import Euclidean
 
     class DelegatingMetric:
         native: None = None
@@ -301,18 +301,18 @@ def test_equivalent_static_policies_reuse_kernel(case):
         explicit = bind_silhouette(bvh.IndexSpec(primitive), DelegatingMetric())
         explicit = explicit.query
     elif mode == "star_radius":
-        explicit = bind_star_radius(bvh.IndexSpec(primitive), adapter=resolve_boundary_adapter(primitive))
+        explicit = bind_star_radius(bvh.IndexSpec(primitive), features=primitive.silhouette_features)
         assert default is explicit
-        assert default.build_options is default.silhouette.query.build_options
+        assert default.build_options == default.silhouette.query.build_options
         return
     elif mode == "classify_point":
-        explicit = bind_classification(bvh.IndexSpec(primitive), resolve_boundary_adapter(primitive).classification(primitive))
+        explicit = bind_classification(bvh.IndexSpec(primitive), primitive.classification)
     elif mode == "sample_boundary":
-        explicit = bind_boundary_sample(bvh.IndexSpec(primitive), primitive.boundary_adapter.measure(primitive))
+        explicit = bind_boundary_sample(bvh.IndexSpec(primitive), primitive.measure)
     elif mode == "robin_radius":
-        explicit = bind_robin_radius(bvh.IndexSpec(primitive), primitive.boundary_adapter.robin(primitive))
+        explicit = bind_robin_radius(bvh.IndexSpec(primitive), Euclidean().bind_robin(primitive))
     elif mode == "aabb_overlap":
-        explicit = bind_overlap(bvh.IndexSpec(replace(primitive, name="same_math")))
+        explicit = bind_overlap(bvh.IndexSpec(type(primitive)()))
     else:
-        explicit = bind_rays(bvh.IndexSpec(primitive), RAY_MODES[mode], ops=RayOps(intersect=primitive.intersect))
+        explicit = bind_rays(bvh.IndexSpec(primitive), RAY_MODES[mode], ops=primitive.ray)
     assert default.kernel is explicit.kernel

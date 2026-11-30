@@ -41,7 +41,13 @@
     "tests/typing/warp_api/device_valid.py",
     "tests/typing/warp_api/range_valid.py",
     "tests/typing/warp_api/region_valid.py",
-    "tests/typing/warp_api/result_valid.py"
+    "tests/typing/warp_api/result_valid.py",
+    "src/sengi/metrics/robin.pyi",
+    "src/sengi/primitives/points/__init__.pyi",
+    "src/sengi/primitives/segments/__init__.pyi",
+    "src/sengi/primitives/triangles/__init__.pyi",
+    "src/sengi/primitives/silhouette_edges/__init__.pyi",
+    "src/sengi/boundary/indexed.pyi"
   ],
   "typeCheckingMode": "strict",
   "pythonVersion": "3.11",

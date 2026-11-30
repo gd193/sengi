@@ -16,15 +16,14 @@ from sengi.boundary.sampling import MeasureOps, prepare_boundary_sample
 from sengi.boundary.data import BoundaryData
 from sengi.warp.contracts import Ray  # noqa: E402
 
-from sengi.boundary.data import resolve_boundary_adapter  # noqa: E402
 from sengi.boundary.classification import ClassificationOps  # noqa: E402
 from sengi.queries.boundary_sample import bind as bind_boundary_sample
-from sengi.queries.domain import RayOps  # noqa: E402
+from sengi.queries.domain import RayIteratorOps  # noqa: E402
 from sengi.queries.classification import bind as bind_classification  # noqa: E402
 from sengi.queries.overlap import bind as bind_overlap  # noqa: E402
-from sengi.primitives.points import Points
-from sengi.primitives.segments import Segments
-from sengi.primitives.triangles import Triangles
+from sengi.primitives.points import Points2, Points3
+from sengi.primitives.segments import Segments2
+from sengi.primitives.triangles import Triangles3
 from sengi.queries.rays import bind as bind_rays
 
 
@@ -156,7 +155,7 @@ def test_warp_custom_overlap_factory():
 @pytest.mark.parametrize("dimension", [2, 3])
 def test_warp_classification_factory_boundary_events(dimension):
     if dimension == 2:
-        primitive = Segments(2)
+        primitive = Segments2()
         vertices = np.array([[-1., -1], [1., -1], [1., 1], [-1., 1]], np.float32)
         indices = np.array([[0, 1], [1, 2], [2, 3], [3, 0]], np.int32)
         data = primitive.indexed(vertices, indices)
@@ -164,13 +163,13 @@ def test_warp_classification_factory_boundary_events(dimension):
     else:
         import trimesh
         mesh = trimesh.creation.box(extents=[2., 2., 2.])
-        primitive = Triangles()
+        primitive = Triangles3()
         data = primitive.indexed(mesh.vertices, mesh.faces)
         points = [[0, 0, 0], [-2, 1, 1], [0, 1, 0], [1, 1, 1], [np.nextafter(np.float32(1), np.float32(np.inf)), 0, 0]]
-    with pytest.raises(TypeError, match="classification"):
-        bind_classification(bvh.IndexSpec(primitive), adapter=replace(resolve_boundary_adapter(primitive), classification=None))
-    with pytest.raises(TypeError, match="BoundaryAdapter"):
-        bind_classification(bvh.IndexSpec(Points(dimension)))
+    with pytest.raises(TypeError, match="ClassificationOps"):
+        bind_classification(bvh.IndexSpec(primitive), policy=object())
+    with pytest.raises(TypeError, match="ClassificationOps"):
+        bind_classification(bvh.IndexSpec((Points2() if dimension == 2 else Points3())))
     index = bvh.build(primitive, data)
     boundary = prepare_boundary(index, data, silhouettes=False)
     points = jnp.asarray(points, jnp.float32)
@@ -186,10 +185,10 @@ def test_warp_classification_factory_boundary_events(dimension):
 
 def test_warp_custom_multi_root_events_and_tangent_classification():
     index = _sphere_tree()
-    ops = RayOps(state_type=wp.int32, next_hit=_sphere_next)
+    ops = RayIteratorOps(state_type=wp.int32, next_hit=_sphere_next)
     origins = jnp.array([[-2., 0, 0], [0., 0, 0], [-2., 1, 0]])
     directions = jnp.broadcast_to(jnp.array([1., 0, 0]), origins.shape)
-    structured = RayOps(state_type=Cursor, next_hit=_sphere_next_struct)
+    structured = RayIteratorOps(state_type=Cursor, next_hit=_sphere_next_struct)
     np.testing.assert_array_equal(bind_rays(index.spec, "count", ops=structured)(index.data, origins, directions)[0], [2, 1, 1])
     count = bind_rays(index.spec, "count", ops=ops)
     np.testing.assert_array_equal(count(index.data, origins, directions)[0], [2, 1, 1])
@@ -208,7 +207,7 @@ def test_warp_custom_multi_root_events_and_tangent_classification():
     np.testing.assert_array_equal(bind_rays(index.spec, "any", ops=ops)(index.data, origins, directions)[0], True)
     Meta = namedtuple("SphereDomainData", ["closed"])
     policy = ClassificationOps(SphereDomain, _sphere_valid, _sphere_event)
-    sign, status = bind_classification(index.spec, policy)(BoundaryData(index.data, Meta(jnp.array([1], jnp.int32))), origins)
+    sign, status = bind_classification(index.spec, policy)(BoundaryData(index.data, Meta(jnp.array([1], jnp.int32)), None), origins)
     np.testing.assert_array_equal(sign, [1., -1., 1.])
     np.testing.assert_array_equal(status, 1)
 
@@ -219,7 +218,7 @@ def test_planar_external_layout_uses_space_operations():
     index = bvh.build(circles, source, config=bvh.Config(leaf_size_threshold=1))
     origins = jnp.array([[-2., 0.], [0., 0.], [-2., 1.], [-2., 2.]])
     directions = jnp.broadcast_to(jnp.array([1., 0.]), origins.shape)
-    ops = RayOps(state_type=wp.int32, next_hit=_sphere_next)
+    ops = RayIteratorOps(state_type=wp.int32, next_hit=_sphere_next)
     query = bind_rays(index.spec, "first", ops=ops, exclude=True)
     time, ids, hit, status = jax.jit(query)(
         index.data, origins, directions, 1., exclude_face=-1,
@@ -230,7 +229,7 @@ def test_planar_external_layout_uses_space_operations():
     np.testing.assert_array_equal(status, [1, 1, 0, 0])
 
     Meta = namedtuple("CircleDomainData", ["closed"])
-    meta = BoundaryData(index.data, Meta(jnp.array([1], jnp.int32)))
+    meta = BoundaryData(index.data, Meta(jnp.array([1], jnp.int32)), None)
     policy = ClassificationOps(SphereDomain, _sphere_valid, _circle_event)
     points = jnp.array([[0., 0.], [0., 1.], [-2., 2.]])
     sign, status = jax.jit(bind_classification(index.spec, policy))(meta, points)
@@ -244,8 +243,9 @@ def test_planar_external_layout_uses_space_operations():
         return wp.vec2(item[0], item[1])+item[3]*normal, normal, 1.0/(6.283185307179586*item[3])
 
     Core = namedtuple("CircleSamplingCore", ["primitive_measure"])
-    sampling = prepare_boundary_sample(BoundaryData(index.data, Core(2*np.pi*source.radii)))
-    sample = jax.jit(bind_boundary_sample(index.spec, MeasureOps(sample_circle)))
+    measure = MeasureOps(sample_circle, lambda core: core.primitive_measure)
+    sampling = prepare_boundary_sample(index.spec, BoundaryData(index.data, Core(2*np.pi*source.radii), None), measure)
+    sample = jax.jit(bind_boundary_sample(index.spec, measure))
     point, normal, pdf, ids, status = sample(
         sampling, jnp.array([[0., 0.], [-3., 0.]]), 1., jnp.array([0.2, 0., 0.]),
     )

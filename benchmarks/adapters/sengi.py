@@ -10,18 +10,27 @@ import warp as wp
 
 from benchmarks.cases import CATALOG
 from sengi import bvh
+from sengi.queries.region import RegionDevicePrimitive
+from sengi.queries.domain import RayDevicePrimitive, RayIteratorDevicePrimitive
+from sengi.boundary.data import BoundaryPreparationPrimitive, SilhouetteFeatureDevicePrimitive
+from sengi.boundary.classification import ClassificationDevicePrimitive
+from sengi.boundary.sampling import SamplingDevicePrimitive
+from sengi.metrics.robin import RobinGeometryDevicePrimitive
+from sengi.primitives import points, triangles
+from sengi.primitives.points import types as point_types
+from sengi.primitives.triangles import types as triangle_types
 from sengi.boundary.prepare import prepare_boundary as prepare_index_boundary
 from sengi.boundary.robin import prepare_robin
 from sengi.boundary.sampling import prepare_boundary_sample
-from sengi.primitives.silhouette_edges import SilhouetteEdges
+from sengi.primitives.silhouette_edges import SilhouetteEdges3
 from sengi.bvh import Config
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 from sengi.bvh.traversal.policy import make_traversal_state
-from sengi.metrics.nearest import Angular, Euclidean
+from sengi.metrics.nearest import Angular, EndpointDevicePrimitive, Euclidean
 from sengi.primitives.triangles.types import TriangleItem3
-from sengi.primitives.points import Points
-from sengi.primitives.segments import Segments
-from sengi.primitives.triangles import Triangles
+from sengi.primitives.points import Points2, Points3
+from sengi.primitives.segments import Segments2, Segments3
+from sengi.primitives.triangles import Triangles3
 from sengi.queries import (
     boundary_sample,
     classification,
@@ -57,12 +66,12 @@ class _SquaredEuclidean(Euclidean):
 
 
 PRIMITIVES = {
-    "points2": Points(2),
-    "points3": Points(3),
-    "segments2": Segments(2),
-    "segments3": Segments(3),
-    "triangles": Triangles(),
-    "edges": SilhouetteEdges(),
+    "points2": Points2(),
+    "points3": Points3(),
+    "segments2": Segments2(),
+    "segments3": Segments3(),
+    "triangles": Triangles3(),
+    "edges": SilhouetteEdges3(),
 }
 METRICS = {"euclidean": Euclidean(), "angular": Angular()}
 _POINT_KNN_METRIC = _SquaredEuclidean()
@@ -115,7 +124,8 @@ def prepare(geometry, *, builder="sah", leaf_size=4, metadata=None):
         source = primitive.data(arrays["starts"], arrays["ends"])
     config = Config(leaf_size_threshold=leaf_size)
     if builder == "sah" and geometry.primitive in ("triangles", "points2", "points3"):
-        index, cache_status = sah_cache.cached_index(primitive, source, arrays, config)
+        modules = (triangles, triangle_types) if geometry.primitive == "triangles" else (points, point_types)
+        index, cache_status = sah_cache.cached_index(geometry.primitive, primitive, source, arrays, config, modules)
     else:
         index = bvh.build(primitive, source, config=config, builder=builder)
         cache_status = None
@@ -151,15 +161,26 @@ def support(case, primitive, closed):
     if case.metric == "angular":
         if query not in {"closest_point", "closest_silhouette"}:
             return "the benchmark has no angular binding for this query"
-        if query == "closest_point" and spec.segment_endpoints is None:
+        if query == "closest_point" and not isinstance(spec, EndpointDevicePrimitive):
             return "angular nearest requires point or segment geometry"
-    if query in RAY_MODES and spec.intersect is None:
+    if query in RAY_MODES and not isinstance(spec, (RayDevicePrimitive, RayIteratorDevicePrimitive)):
         return "primitive has no ray intersection"
-    if query in BOUNDARY_MODES and primitive not in ("segments2", "triangles"):
-        return "primitive has no indexed boundary operations"
+    if query in BOUNDARY_MODES:
+        if not isinstance(spec, BoundaryPreparationPrimitive):
+            return "primitive has no boundary preparation"
+        if query in FEATURE_MODES and not isinstance(spec, SilhouetteFeatureDevicePrimitive):
+            return "primitive has no silhouette features"
+        if query in ("classify_point", "classify_box") and not isinstance(spec, ClassificationDevicePrimitive):
+            return "primitive has no classification operation"
+        if query == "classify_box" and not isinstance(spec, RegionDevicePrimitive):
+            return "primitive has no exact region intersection"
+        if query == "sample_boundary" and not isinstance(spec, SamplingDevicePrimitive):
+            return "primitive has no sampling measure"
+        if query == "robin_radius" and not isinstance(spec, RobinGeometryDevicePrimitive):
+            return "primitive has no Robin geometry"
     if query in ("classify_point", "classify_box") and not closed:
         return "classification requires a closed boundary"
-    if query.startswith("region_") and spec.region_policy is None:
+    if query.startswith("region_") and not isinstance(spec, RegionDevicePrimitive):
         return "primitive has no exact region intersection"
     if query == "nearest_selected" and spec.space.point_shape != (3,):
         return "the representative selected result uses a 3D point"
@@ -383,7 +404,7 @@ def execute(geometry, jobs, options):
         start = perf_counter()
         boundary = prepare_boundary(index, source, modes)
         sampling = (
-            prepare_boundary_sample(boundary) if "sample_boundary" in modes else None
+            prepare_boundary_sample(index.spec, boundary) if "sample_boundary" in modes else None
         )
         robins = {
             mu: prepare_robin(boundary, mu)

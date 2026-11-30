@@ -6,8 +6,9 @@ from typing import Any, Generic, TypeVar
 import jax.numpy as jnp
 import warp as wp
 
-from sengi.warp.native import NativeHeaders
-from sengi.boundary.data import resolve_boundary_policy
+from sengi.warp.native import NativeHeaders, resolve_native_headers
+from sengi.boundary.sampling import MEASURE
+from sengi.warp.contracts import resolve_capability
 from sengi.boundary.sampling import SamplingMeta
 from sengi.bvh.device_tree import DeviceTree
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
@@ -52,7 +53,7 @@ def _ball_region(primitive):
         delta = point-query
         return wp.dot(delta, delta) <= radius*radius
 
-    return RegionOps(Vec, space.point_shape, valid, overlaps, contains)
+    return RegionOps(Vec, space.point_shape, valid, overlaps, contains, resolve_native_headers(space))
 
 
 @dataclass(frozen=True)
@@ -70,12 +71,9 @@ class BoundarySampleQuery(ArrayQuery, Generic[H, D, ItemT, P, Q]):
                            metadata=(metadata,))
 
 
-def bind(spec, measure=None, region=None, *, adapter=None, block_dim=256):
+def bind(spec, measure=None, region=None, *, block_dim=256):
     primitive = spec.primitive
-    if measure is not None and adapter is not None:
-        raise TypeError("supply a sampling measure or an adapter")
-    if measure is None:
-        measure = resolve_boundary_policy(primitive, "measure", adapter)
+    measure = resolve_capability(primitive, MEASURE, measure)
     region = _ball_region(primitive) if region is None else region
     return _make_boundary_sample(primitive, measure, region, block_dim)
 

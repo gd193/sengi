@@ -1,4 +1,5 @@
-"""Primitive specifications and geometry operations."""
-from .points import Points as Points
-from .segments import Segments as Segments
-from .triangles import Triangles as Triangles
+"""Concrete primitives and geometry operations."""
+from .points import Points2 as Points2, Points3 as Points3
+from .segments import Segments2 as Segments2, Segments3 as Segments3
+from .silhouette_edges import SilhouetteEdges3 as SilhouetteEdges3
+from .triangles import Triangles3 as Triangles3

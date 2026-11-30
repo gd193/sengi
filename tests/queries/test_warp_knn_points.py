@@ -10,9 +10,9 @@ import pytest
 
 wp = pytest.importorskip("warp")
 from sengi.metrics.nearest import Euclidean, NearestCallbacks
-from sengi.primitives.points import Points
-from sengi.primitives.segments import Segments
-from sengi.primitives.triangles import Triangles
+from sengi.primitives.points import Points2, Points3
+from sengi.primitives.segments import Segments3
+from sengi.primitives.triangles import Triangles3
 from sengi.queries.knn import bind as bind_knn
 from sengi.queries.nearest import bind as bind_nearest
 from sengi.bvh import Config  # noqa: E402
@@ -37,7 +37,7 @@ def test_points_order_slots_caps_and_storage_paths(dimension, k):
     queries = rng.integers(-4, 5, size=(2, 3, dimension)).astype(np.float32)
     weights = (0.5, 2., 4.)[:dimension]
     evaluate, bound = weighted_callbacks(dimension, weights)
-    primitive = Points(dimension)
+    primitive = (Points2() if dimension == 2 else Points3())
     index = bvh.build(primitive, primitive.data(points), config=Config(leaf_size_threshold=1))
     tree, data = index.data
     assert not np.array_equal(tree.prim_ids, np.arange(len(points)))
@@ -66,7 +66,7 @@ def test_points_order_slots_caps_and_storage_paths(dimension, k):
 def test_extended_primitive_coordinates_and_independent_options(cached, packed, grouped, k):
     x = np.array([3., -2., 1., 0., 5.], np.float32)
     a = np.column_stack((x, np.zeros((5, 2), np.float32)))
-    primitive = Segments()
+    primitive = Segments3()
     index = bvh.build(primitive, primitive.data(a, a + [0, 1, 0]), config=Config(leaf_size_threshold=1))
     queries = np.array([[.2, .25, .25], [-1.2, 1.5, .2]], np.float32)
     projected = np.broadcast_to(a, (2, 5, 3)).copy()
@@ -80,7 +80,7 @@ def test_extended_primitive_coordinates_and_independent_options(cached, packed, 
 
 
 def test_triangle_coordinates_are_projections():
-    primitive = Triangles()
+    primitive = Triangles3()
     x = np.array([3., -2., 1., 0., 5.], np.float32)
     a = np.column_stack((x, np.zeros((5, 2), np.float32)))
     facets = np.stack((a, a + [0, 1, 0], a + [0, 0, 1]), axis=1)
@@ -120,7 +120,7 @@ def test_custom_ball_callback_and_predicate():
 
 
 def test_empty_invalid_and_padding():
-    primitive = Points(2)
+    primitive = Points2()
     index = bvh.build(primitive, primitive.data([[2., 0.]]))
     call = bind_knn(index.spec, 3, Euclidean(), return_points=True)
     queries = np.array([[0., 0], [np.nan, 0], [0, 0], [0, 0]], np.float32)
@@ -151,7 +151,7 @@ def test_nonfinite_selected_coordinate_clears_row(k):
     def bound(q: wp.vec3, lo: wp.vec3, hi: wp.vec3):
         return 0.0
 
-    primitive = Points(3)
+    primitive = Points3()
     index = bvh.build(primitive, primitive.data([[-1., 0, 0], [1., 0, 0]]))
     call = bind_knn(index.spec, k, evaluate=evaluate, lower_bound=bound, return_points=True)
     values, points, count, status = jax.jit(call)(index.data, jnp.zeros(3))
@@ -163,4 +163,4 @@ def test_nonfinite_selected_coordinate_clears_row(k):
 @pytest.mark.parametrize("value", [1, "points", None])
 def test_return_points_is_static_bool(value):
     with pytest.raises(TypeError, match="static Python bool"):
-        bind_knn(bvh.IndexSpec(Points(3)), 4, Euclidean(), return_points=value)
+        bind_knn(bvh.IndexSpec(Points3()), 4, Euclidean(), return_points=value)

@@ -4,7 +4,7 @@ from sengi.bvh.device_tree import TreeData
 import jax
 import warp as wp
 from sengi.metrics.nearest import Euclidean, NearestCallbacks, Metric
-from sengi.primitives.points import Points
+from sengi.primitives.points import Points3
 from sengi.primitives.segments.types import SegmentsArrays3
 from sengi.warp.contracts import DevicePrimitiveSpec, PrimitiveSpec, warp_func
 from sengi.queries.knn import bind as bind_knn
@@ -35,16 +35,16 @@ def mismatches(primitive: PrimitiveSpec[Host, Device, Item, wp.vec3],
     query = bind_knn(bvh.IndexSpec(primitive), 3, evaluate=evaluate, lower_bound=lower_bound)
     query(bvh.IndexData(tree, object()), queries)  # expect: reportArgumentType
 
-bind_knn(bvh.IndexSpec(Points(3)), 3, evaluate=external_evaluate, lower_bound=external_bound)  # expect: reportArgumentType # expect: reportCallIssue
-bind_knn(bvh.IndexSpec(Points(3)), 3, NearestCallbacks(external_evaluate, external_bound))  # expect: reportArgumentType # expect: reportCallIssue
-bind_knn(bvh.IndexSpec(Points(3)), 3, Euclidean(), packed_nodes="packed")  # expect: reportArgumentType # expect: reportCallIssue
-bind_nearest(bvh.IndexSpec(Points(3)), Euclidean(), group_leaves="flat")  # expect: reportArgumentType # expect: reportCallIssue
+bind_knn(bvh.IndexSpec(Points3()), 3, evaluate=external_evaluate, lower_bound=external_bound)  # expect: reportArgumentType # expect: reportCallIssue
+bind_knn(bvh.IndexSpec(Points3()), 3, NearestCallbacks(external_evaluate, external_bound))  # expect: reportArgumentType # expect: reportCallIssue
+bind_knn(bvh.IndexSpec(Points3()), 3, Euclidean(), packed_nodes="packed")  # expect: reportArgumentType # expect: reportCallIssue
+bind_nearest(bvh.IndexSpec(Points3()), Euclidean(), group_leaves="flat")  # expect: reportArgumentType # expect: reportCallIssue
 
-bind_knn(bvh.IndexSpec(Points(3)), 3, Euclidean(), return_points="points")  # expect: reportArgumentType # expect: reportCallIssue
+bind_knn(bvh.IndexSpec(Points3()), 3, Euclidean(), return_points="points")  # expect: reportArgumentType # expect: reportCallIssue
 
 
 def wrong_host_data(tree: TreeData, segments: SegmentsArrays3, queries: jax.Array) -> None:
-    points_spec = bvh.IndexSpec(Points(3))
+    points_spec = bvh.IndexSpec(Points3())
     data = bvh.IndexData(tree, segments)
     bind_knn(points_spec, 3)(data, queries)  # expect: reportArgumentType
     bind_knn(points_spec, 3, Euclidean())(data, queries)  # expect: reportArgumentType

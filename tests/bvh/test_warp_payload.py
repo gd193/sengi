@@ -1,5 +1,6 @@
 """Reject unsafe tree payloads before GPU execution."""
 from __future__ import annotations
+from sengi.bvh.index import IndexSpec
 
 import numpy as np
 import pytest
@@ -37,12 +38,12 @@ def test_payload_rejects_cycle_before_postorder_walk():
 def test_packing_rejects_invalid_binary_layout(field, position, value, error):
     pytest.importorskip("warp")
     from sengi.bvh.device_tree import pack_built_tree
-    from sengi.primitives.points import Points
+    from sengi.primitives.points import Points2
 
     tree = _tree()
     getattr(tree, field)[position] = value
-    primitive = Points(2)
+    primitive = Points2()
     data = primitive.data([[0., 0.], [2., 0.]])
     lo, hi = (primitive.space.embed_points_np(b) for b in primitive.bounds(data))
     with pytest.raises(ValueError, match=error):
-        pack_built_tree(primitive, data, tree, lo, hi)
+        pack_built_tree(IndexSpec(primitive), data, tree, lo, hi)

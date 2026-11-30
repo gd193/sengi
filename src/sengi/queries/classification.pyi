@@ -3,10 +3,10 @@ from sengi.bvh.device_tree import DeviceTree
 from typing import Any, Generic, TypeVar, overload
 import jax
 from jax.typing import ArrayLike
-from sengi.boundary.data import BoundaryAdapter, BoundaryData, BoundaryPrimitive
-from sengi.boundary.classification import ClassificationOps
+from sengi.boundary.data import BoundaryCoreData, BoundaryData
+from sengi.boundary.classification import ClassificationOps, ClassificationPrimitive, ClassificationDevicePrimitive
 from sengi.warp.launch import ArrayQuery
-from sengi.warp.contracts import PrimitiveSpec, WarpFunction
+from sengi.warp.contracts import DevicePrimitiveSpec, PrimitiveSpec, WarpFunction
 from sengi.bvh.index import IndexSpec
 
 H = TypeVar("H")
@@ -22,10 +22,38 @@ class ClassifyQuery(ArrayQuery, Generic[H, D, I, P, HM, M]):
     def __call__(self, boundary: BoundaryData[H, HM, Any], points: ArrayLike) -> tuple[jax.Array, jax.Array]: ...
 
 @overload
-def bind(spec: IndexSpec[PrimitiveSpec[H, D, I, P]], policy: ClassificationOps[P, D, M], *, metadata_host_type: type[HM], adapter: None = ..., stack_capacity: int = ..., block_dim: int = ...) -> ClassifyQuery[H, D, I, P, HM, M]: ...
+def bind(spec: IndexSpec[ClassificationPrimitive[H, D, I, P, M]], policy: None = ..., *,
+         metadata_host_type: type[HM],
+         stack_capacity: int = ..., block_dim: int = ...) -> ClassifyQuery[H, D, I, P, HM, M]: ...
 @overload
-def bind(spec: IndexSpec[PrimitiveSpec[H, D, I, P]], policy: ClassificationOps[P, D, M], *, metadata_host_type: None = ..., adapter: None = ..., stack_capacity: int = ..., block_dim: int = ...) -> ClassifyQuery[H, D, I, P, M, M]: ...
+def bind(spec: IndexSpec[ClassificationPrimitive[H, D, I, P, M]], policy: None = ..., *,
+         metadata_host_type: None = ...,
+         stack_capacity: int = ..., block_dim: int = ...) -> ClassifyQuery[H, D, I, P, BoundaryCoreData, M]: ...
 @overload
-def bind(spec: IndexSpec[PrimitiveSpec[H, D, I, P]], policy: None = ..., *, adapter: BoundaryAdapter[H, D, I, P, HM, M, Any, Any, Any], metadata_host_type: None = ..., stack_capacity: int = ..., block_dim: int = ...) -> ClassifyQuery[H, D, I, P, HM, M]: ...
+def bind(spec: IndexSpec[PrimitiveSpec[H, D, I, P]], policy: ClassificationOps[P, D, M], *,
+         metadata_host_type: type[HM],
+         stack_capacity: int = ..., block_dim: int = ...) -> ClassifyQuery[H, D, I, P, HM, M]: ...
 @overload
-def bind(spec: IndexSpec[BoundaryPrimitive[H, D, I, P, HM, M, Any, Any, Any]], policy: None = ..., *, adapter: None = ..., metadata_host_type: None = ..., stack_capacity: int = ..., block_dim: int = ...) -> ClassifyQuery[H, D, I, P, HM, M]: ...
+def bind(spec: IndexSpec[PrimitiveSpec[H, D, I, P]], policy: ClassificationOps[P, D, M], *,
+         metadata_host_type: None = ...,
+         stack_capacity: int = ..., block_dim: int = ...) -> ClassifyQuery[H, D, I, P, M, M]: ...
+
+@overload
+def bind(spec: IndexSpec[ClassificationDevicePrimitive[D, I, P, M]], policy: None = ..., *,
+         metadata_host_type: type[HM],
+         stack_capacity: int = ..., block_dim: int = ...) -> ClassifyQuery[Any, D, I, P, HM, M]: ...
+
+@overload
+def bind(spec: IndexSpec[ClassificationDevicePrimitive[D, I, P, M]], policy: None = ..., *,
+         metadata_host_type: None = ...,
+         stack_capacity: int = ..., block_dim: int = ...) -> ClassifyQuery[Any, D, I, P, BoundaryCoreData, M]: ...
+
+@overload
+def bind(spec: IndexSpec[DevicePrimitiveSpec[D, I, P]], policy: ClassificationOps[P, D, M], *,
+         metadata_host_type: type[HM],
+         stack_capacity: int = ..., block_dim: int = ...) -> ClassifyQuery[Any, D, I, P, HM, M]: ...
+
+@overload
+def bind(spec: IndexSpec[DevicePrimitiveSpec[D, I, P]], policy: ClassificationOps[P, D, M], *,
+         metadata_host_type: None = ...,
+         stack_capacity: int = ..., block_dim: int = ...) -> ClassifyQuery[Any, D, I, P, M, M]: ...

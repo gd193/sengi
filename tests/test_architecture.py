@@ -24,14 +24,7 @@ PROVIDER_ROOTS = frozenset({"primitive", "ops"})
 
 # Known violations: (file, rule, detail) -> occurrences. Each group names the
 # planned change that removes it.
-VIOLATION_BASELINE: dict[tuple[str, str, str], int] = {
-    # Capability protocols and instance records resolved by the contracts resolver.
-    ("src/sengi/boundary/data.py", "attribute-probe", "getattr(primitive, 'boundary_adapter')"): 1,
-    ("src/sengi/metrics/nearest.py", "attribute-probe", "getattr(primitive, 'normal_sides')"): 1,
-    ("src/sengi/metrics/nearest.py", "attribute-probe", "getattr(primitive, 'segment_endpoints')"): 1,
-    ("src/sengi/queries/rays.py", "attribute-probe", "getattr(primitive, 'intersect')"): 1,
-    ("src/sengi/queries/region.py", "attribute-probe", "getattr(primitive, 'region_policy')"): 1,
-}
+VIOLATION_BASELINE: dict[tuple[str, str, str], int] = {}
 
 CYCLE_EDGE_BASELINE: frozenset[tuple[str, str]] = frozenset()
 
@@ -66,9 +59,7 @@ def _package(path: Path) -> str | None:
 
 def _provider_module(module: str) -> bool:
     package = f"sengi.{PROVIDER_PACKAGE}"
-    spec = f"{package}.spec"
-    return ((module == package or module.startswith(f"{package}."))
-            and module != spec and not module.startswith(f"{spec}."))
+    return module == package or module.startswith(f"{package}.")
 
 
 def _argument(node: ast.Call, index: int, name: str) -> ast.expr | None:
@@ -685,10 +676,10 @@ def test_rules_detect_known_patterns():
     """Guard the checker itself against silently matching nothing."""
     path = SOURCE / "queries" / "example.py"
     tree = ast.parse(
-        "from sengi.primitives.triangles import Triangles\n"
-        "from sengi.primitives import Points\n"
+        "from sengi.primitives.triangles import Triangles3\n"
+        "from sengi.primitives import Points3\n"
         "from ..primitives.arbitrary_provider import ArbitraryItem\n"
-        "from sengi.primitives.spec import Primitive\n"
+        "from sengi.warp.contracts import PrimitiveSpec\n"
         "from sengi.geometry.boxes import boxes_overlap\n"
         "flag = getattr(primitive, 'traversal_hints', False)\n"
         "if primitive.name == 'triangles': pass\n"

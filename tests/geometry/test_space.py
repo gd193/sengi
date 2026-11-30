@@ -40,13 +40,14 @@ def test_degenerate_spatial_sah_parent_uses_length_for_its_children(axis):
 def test_device_space_operations(space):
     Pair = space.point_pair_type
     row, embed, project = space.point_pair_row, space.embed_point, space.project_point
+    embed_direction = space.embed_direction
     prepare, valid, intersect = space.prepare_ray, space.valid_ray, space.ray_box.intersect
     score, conservative = space.box_score, space.conservative_box_score
     ball, classify = space.box_distance_sq, space.positive_x_ray_overlaps_box
 
     @wp.kernel(module="unique", enable_backward=False)
     def check(pairs: wp.array(dtype=Pair), out: wp.array2d(dtype=float),
-              points: wp.array(dtype=wp.vec3)):
+              points: wp.array(dtype=wp.vec3), directions: wp.array(dtype=wp.vec3)):
         i = wp.tid()
         pair = pairs[i]
         origin = wp.static(row)(pair, 0)
@@ -55,6 +56,7 @@ def test_device_space_operations(space):
         lower, upper = wp.vec3(0.0), wp.vec3(1.0, 1.0, 0.0)
         hit = wp.static(intersect)(ray, lower, upper, 0.0, 1.0)
         points[i] = wp.static(embed)(wp.static(project)(ray.origin))
+        directions[i] = wp.static(embed_direction)(direction)
         out[i, 0] = wp.static(score)(origin, lower, upper)
         out[i, 1] = wp.static(conservative)(origin, lower, upper)
         out[i, 2] = wp.static(ball)(origin, lower, upper)
@@ -81,11 +83,13 @@ def test_device_space_operations(space):
     with wp.ScopedDevice(wp.get_preferred_device()):
         out = wp.empty((len(pairs), 10), dtype=float)
         points = wp.empty(len(pairs), dtype=wp.vec3)
+        directions = wp.empty_like(points)
         wp.set_module_options({"extra_build_options": space.native.to_build_options()},
                               module=check.module)
-        wp.launch(check, len(pairs), inputs=[wp.array(pairs, dtype=Pair)], outputs=[out, points])
+        wp.launch(check, len(pairs), inputs=[wp.array(pairs, dtype=Pair)], outputs=[out, points, directions])
         actual = out.numpy()
         np.testing.assert_array_equal(points.numpy(), space.embed_points_np(pairs[:, 0, :]))
+        np.testing.assert_array_equal(directions.numpy(), pairs3[:, 1, :])
     scores = [1, 2, 1, 0, 1, 1 if width == 2 else 5]
     np.testing.assert_array_equal(actual[:, :3], np.repeat(np.array(scores)[:, None], 3, axis=1))
     np.testing.assert_array_equal(actual[:, 3], [1, 0, 1, 1, 1, width == 2])

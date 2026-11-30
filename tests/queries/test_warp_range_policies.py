@@ -13,7 +13,7 @@ import warp as wp
 
 from sengi.metrics.nearest import projected_euclidean
 from sengi.geometry.space import Space3
-from sengi.primitives.points import Points
+from sengi.primitives.points import Points3
 from sengi.primitives.points.types import PointItem3
 from sengi.bvh import Config
 from sengi.bvh.device_tree import DeviceTree
@@ -44,7 +44,7 @@ def accept(q: wp.vec3, item: PointItem3):
 
 @pytest.mark.parametrize("cache_bounds", [True, False])
 def test_radius_host_custom_metric_closed_caps_invalid_empty_and_jit(cache_bounds):
-    primitive = Points()
+    primitive = Points3()
     index = bvh.build(primitive, primitive.data([[-1., 0., 0.], [0., 1., 0.],
                                                        [0., -1., 0.], [5., 0., 0.]]))
     metric = NearestCallbacks(score, bound)
@@ -132,7 +132,7 @@ def test_radius_and_result_policies_validate_warp_inputs():
         vars = AccumState.vars
         ctype = AccumState.ctype
 
-    spec = bvh.IndexSpec(Points())
+    spec = bvh.IndexSpec(Points3())
     with pytest.raises(TypeError, match="evaluate and lower_bound must be decorated Warp functions"):
         bind_radius(spec, evaluate=lambda q, item: (q, 0.0), lower_bound=bound)
     with pytest.raises(TypeError, match="predicate must be a decorated Warp function or implement"):
@@ -150,7 +150,7 @@ def test_radius_and_result_policies_validate_warp_inputs():
 
 
 def test_direct_device_accumulation_and_public_walk():
-    primitive = Points()
+    primitive = Points3()
     tree, data = bvh.build(primitive, primitive.data([[0., 1., 0.], [0., -1., 0.],
                                                        [5., 0., 0.]])).data
     accumulator = RadiusAccumulator(AccumState, accum_init, accum_update, accum_finish)

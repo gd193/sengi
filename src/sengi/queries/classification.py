@@ -7,7 +7,8 @@ import warp as wp
 
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query
 from sengi.jax.ffi import flatten_vector_queries
-from sengi.warp.contracts import make_struct
+from sengi.warp.contracts import make_struct, resolve_capability
+from sengi.boundary.classification import CLASSIFICATION
 from sengi.warp.arrays import load_array
 from sengi.bvh.traversal.scheduling import make_walk
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
@@ -35,25 +36,16 @@ class ClassifyQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, H
         return self.launch(tree, geometry, shape, queries, metadata=(boundary.core,))
 
 
-def bind(spec, policy=None, *, adapter=None, metadata_host_type=None, stack_capacity=STACK_CAPACITY, block_dim=128):
-    if policy is not None and adapter is not None:
-        raise TypeError("supply a classification policy or an adapter")
+def bind(spec, policy=None, *, metadata_host_type=None, stack_capacity=STACK_CAPACITY, block_dim=128):
     primitive = spec.primitive
-    return _make_classify(primitive, policy, adapter=adapter, metadata_host_type=metadata_host_type,
-                          stack_capacity=stack_capacity, block_dim=block_dim)
+    policy = resolve_capability(primitive, CLASSIFICATION, policy)
+    return _make_classify(primitive, policy, metadata_host_type, stack_capacity, block_dim)
 
 
 @cache_query
-def _make_classify(primitive, policy=None, *, adapter=None, metadata_host_type=None,
-                   stack_capacity=STACK_CAPACITY, block_dim=128):
+def _make_classify(primitive, policy, metadata_host_type, stack_capacity, block_dim):
     if not 1 <= stack_capacity <= STACK_CAPACITY or not 1 <= block_dim <= 1024:
         raise ValueError("invalid stack capacity or block dimension")
-    if policy is None:
-        from sengi.boundary.data import resolve_boundary_adapter
-        adapter = resolve_boundary_adapter(primitive, adapter)
-        if adapter.classification is None:
-            raise TypeError("boundary adapter has no classification operation")
-        policy = adapter.classification(primitive)
     Vec, Geometry, Meta = primitive.space.point_type, primitive.data_type, policy.metadata_type
     Context = make_struct("ClassifyContext", {"point": Vec, "geometry": Geometry, "meta": Meta})
     State = make_struct("ClassifyState", {"limit": float, "failed": bool, "stop": bool,

@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 
 from sengi import bvh
-from sengi.primitives.triangles import Triangles
+from sengi.primitives.triangles import Triangles3
 
 
 # These are construction algorithms, independent of Warp query execution.
@@ -121,7 +121,7 @@ def _check_bvh_payload(payload, n_primitives: int):
 
 @pytest.mark.parametrize("builder", ("sah", "lbvh"))
 def test_bvh_build_invariants(tri_fixture, builder):
-    primitive = Triangles()
+    primitive = Triangles3()
     mesh = tri_fixture.mesh
     index = bvh.build(primitive, primitive.indexed(mesh.vertices, mesh.faces), builder=builder)
     _check_bvh_payload(index.data.tree, len(mesh.faces))

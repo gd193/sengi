@@ -5,7 +5,7 @@ import warp as wp
 from sengi.bvh.device_tree import DeviceTree
 from sengi.metrics.nearest import Euclidean
 from sengi.primitives.points.types import PointItem3
-from sengi.primitives.points import Points
+from sengi.primitives.points import Points3
 from sengi.primitives.points.types import PointsData3
 from sengi.queries.radius import RadiusAccumulator
 from sengi.warp.contracts import WarpRef, warp_func, warp_struct
@@ -59,13 +59,13 @@ def visit(ctx: Context, tree: DeviceTree, node: int, begin: int, end: int,
 
 
 accumulator = RadiusAccumulator(SumState, initialize, update, finish)
-reduction = bind_radius(bvh.IndexSpec(Points()), Euclidean(), mode="accumulate", accumulator=accumulator)
+reduction = bind_radius(bvh.IndexSpec(Points3()), Euclidean(), mode="accumulate", accumulator=accumulator)
 traversal = make_traversal(Context, SumState, bounds, visit)
 
 
 def signatures(tree: DeviceTree, geometry: PointsData3, point: wp.vec3) -> None:
-    assert_type(bind_radius(bvh.IndexSpec(Points()), Euclidean()).device(point, 1.0, tree, geometry), tuple[int, int])
-    assert_type(bind_radius(bvh.IndexSpec(Points()), Euclidean(), mode="count").device(point, 1.0, tree, geometry), tuple[int, int])
+    assert_type(bind_radius(bvh.IndexSpec(Points3()), Euclidean()).device(point, 1.0, tree, geometry), tuple[int, int])
+    assert_type(bind_radius(bvh.IndexSpec(Points3()), Euclidean(), mode="count").device(point, 1.0, tree, geometry), tuple[int, int])
     assert_type(reduction.device(point, 1.0, tree, geometry), tuple[float, int])
     state = SumState()
     traversal.device(tree, Context(), state)

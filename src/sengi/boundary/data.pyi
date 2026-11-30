@@ -1,24 +1,21 @@
 from dataclasses import dataclass
-from typing import Callable, Generic, Literal, NamedTuple, Protocol, TypeVar, overload
+from typing import Any, Callable, Generic, NamedTuple, Protocol, TypeVar, runtime_checkable
 import warp as wp
 from jax.typing import ArrayLike
-from sengi.warp.contracts import DevicePrimitiveSpec, DeviceArray, PrimitiveSpec, WarpFunction
-from sengi.bvh.index import IndexData
+from sengi.warp.contracts import Capability, DevicePrimitiveSpec, DeviceArray, PrimitiveSpec, WarpFunction
+from sengi.bvh.index import DeviceIndexSpec, IndexData
 from sengi.bvh.device_tree import DeviceTree, TreeData
-from sengi.boundary.sampling import MeasureOps
-from sengi.boundary.robin import RobinOps
-from sengi.metrics.nearest import Predicate
-from sengi.boundary.classification import ClassificationOps
+from sengi.metrics.nearest import PredicateContext
+from sengi.warp.native import NativeHeaderProvider, NativeHeaders
 H = TypeVar("H")
 D = TypeVar("D")
-ItemT = TypeVar("ItemT")
 P = TypeVar("P")
-Q = TypeVar("Q")
 CH = TypeVar("CH")
-CD = TypeVar("CD")
 FH = TypeVar("FH")
 FD = TypeVar("FD")
 FI = TypeVar("FI")
+
+
 class _BoundaryIndices(Protocol):
     @property
     def shape(self) -> tuple[int, ...]: ...
@@ -65,49 +62,118 @@ class BoundaryData(Generic[H, CH, FH]):
 
     data: IndexData[H]
     core: CH
-    silhouette: FH | None = ...
+    silhouette: FH
+
+I = TypeVar("I")
+FP = TypeVar("FP", bound=DevicePrimitiveSpec[Any, Any, Any], covariant=True)
+PredicatePrimitive = TypeVar("PredicatePrimitive", contravariant=True)
+PredicatedFeature = TypeVar("PredicatedFeature", bound=DevicePrimitiveSpec[Any, Any, Any])
+Q = TypeVar("Q")
+
 
 @dataclass(frozen=True)
-class BoundaryAdapter(Generic[H, D, ItemT, P, CH, CD, FH, FD, FI]):
-    prepare: Callable[[PrimitiveSpec[H, D, ItemT, P], H], CH]
+class BoundaryPreparationOps(Generic[H, CH]):
+    prepare: Callable[[H], CH]
     pack_core: Callable[[CH, H, TreeData, H], CH]
-    feature_primitive: DevicePrimitiveSpec[FD, FI, P] | None = ...
-    build_silhouette: Callable[[CH, TreeData, H], FH] | None = ...
-    visibility: WarpFunction[[wp.vec3, DeviceTree, FD, int], bool] | None = ...
-    classification: Callable[[PrimitiveSpec[H, D, ItemT, P]], ClassificationOps[P, D, CD]] | None = ...
-    predicate: Predicate[DevicePrimitiveSpec[FD, FI, P], P, FI] | WarpFunction[[P, FI], bool] | None = ...
-    measure: Callable[[PrimitiveSpec[H, D, ItemT, P]], MeasureOps[ItemT, P, CH]] | None = ...
-    robin: Callable[[PrimitiveSpec[H, D, ItemT, P]], RobinOps[P, D, ItemT, CD, FD]] | None = ...
 
-cone_visibility: WarpFunction[[wp.vec3, DeviceTree, SilhouetteMeta, int], bool]
 
-class BoundaryPrimitive(PrimitiveSpec[H, D, ItemT, P], Protocol[H, D, ItemT, P, CH, CD, FH, FD, FI]):
+@runtime_checkable
+class _HasBoundaryPreparation(Protocol):
     @property
-    def boundary_adapter(self) -> BoundaryAdapter[H, D, ItemT, P, CH, CD, FH, FD, FI]: ...
+    def boundary_preparation(self) -> BoundaryPreparationOps[Any, Any]: ...
 
-@overload
-def resolve_boundary_adapter(primitive: PrimitiveSpec[H, D, ItemT, P],
-    adapter: BoundaryAdapter[H, D, ItemT, P, CH, CD, FH, FD, FI]
-    ) -> BoundaryAdapter[H, D, ItemT, P, CH, CD, FH, FD, FI]: ...
-@overload
-def resolve_boundary_adapter(primitive: BoundaryPrimitive[H, D, ItemT, P, CH, CD, FH, FD, FI],
-    adapter: None = ...) -> BoundaryAdapter[H, D, ItemT, P, CH, CD, FH, FD, FI]: ...
 
-@overload
-def resolve_boundary_policy(primitive: PrimitiveSpec[H, D, ItemT, P], name: Literal["classification"],
-    adapter: BoundaryAdapter[H, D, ItemT, P, CH, CD, FH, FD, FI]) -> ClassificationOps[P, D, CD]: ...
-@overload
-def resolve_boundary_policy(primitive: BoundaryPrimitive[H, D, ItemT, P, CH, CD, FH, FD, FI],
-    name: Literal["classification"], adapter: None = ...) -> ClassificationOps[P, D, CD]: ...
-@overload
-def resolve_boundary_policy(primitive: PrimitiveSpec[H, D, ItemT, P], name: Literal["measure"],
-    adapter: BoundaryAdapter[H, D, ItemT, P, CH, CD, FH, FD, FI]) -> MeasureOps[ItemT, P, CH]: ...
-@overload
-def resolve_boundary_policy(primitive: BoundaryPrimitive[H, D, ItemT, P, CH, CD, FH, FD, FI],
-    name: Literal["measure"], adapter: None = ...) -> MeasureOps[ItemT, P, CH]: ...
-@overload
-def resolve_boundary_policy(primitive: PrimitiveSpec[H, D, ItemT, P], name: Literal["robin"],
-    adapter: BoundaryAdapter[H, D, ItemT, P, CH, CD, FH, FD, FI]) -> RobinOps[P, D, ItemT, CD, FD]: ...
-@overload
-def resolve_boundary_policy(primitive: BoundaryPrimitive[H, D, ItemT, P, CH, CD, FH, FD, FI],
-    name: Literal["robin"], adapter: None = ...) -> RobinOps[P, D, ItemT, CD, FD]: ...
+BOUNDARY_PREPARATION = Capability(_HasBoundaryPreparation, lambda provider: provider.boundary_preparation, BoundaryPreparationOps)
+
+
+@runtime_checkable
+class BoundaryPreparationPrimitive(PrimitiveSpec[H, D, I, P], Protocol[H, D, I, P, CH]):
+    @property
+    def boundary_preparation(self) -> BoundaryPreparationOps[H, CH]: ...
+
+
+@dataclass(frozen=True)
+class FeatureSchema(Generic[FH, FD]):
+    offsets: Callable[[FH], ArrayLike]
+    counts: Callable[[FH], ArrayLike]
+    references: Callable[[FH], ArrayLike]
+    offset_at: WarpFunction[[FD, int], int]
+    count_at: WarpFunction[[FD, int], int]
+    reference_at: WarpFunction[[FD, int], int]
+    arrays: WarpFunction[[FD], tuple[DeviceArray[int], DeviceArray[int], DeviceArray[int]]]
+    native: NativeHeaders | None = None
+
+
+@runtime_checkable
+class FeaturePredicate(NativeHeaderProvider, Protocol[PredicatePrimitive, FI]):
+    def bind(self, primitive: PredicatePrimitive, context: PredicateContext[Q]) -> WarpFunction[[Q, FI], bool]: ...
+
+
+FeatureGeometry = TypeVar("FeatureGeometry", contravariant=True)
+FeatureCore = TypeVar("FeatureCore", contravariant=True)
+FeatureItem = TypeVar("FeatureItem", covariant=True)
+FeatureHost = TypeVar("FeatureHost", covariant=True)
+
+
+class FeatureBuilder(Protocol[FeatureGeometry, FeatureCore, FeatureHost]):
+    """Build feature metadata from the packed tree, source-order core, and leaf-order geometry."""
+
+    def __call__(self, core: FeatureCore, tree: TreeData, packed_geometry: FeatureGeometry, /) -> FeatureHost: ...
+
+
+@dataclass(frozen=True)
+class SilhouetteFeatureOps(Generic[FeatureGeometry, FeatureCore, FH, FD, FeatureItem, P, FP]):
+    """Feature construction and the device ABI shared by the schema and index."""
+
+    build: FeatureBuilder[FeatureGeometry, FeatureCore, FH]
+    feature_spec: DeviceIndexSpec[FP, FD, FeatureItem, P]
+    schema: FeatureSchema[FH, FD]
+    native: NativeHeaders | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class PredicateFeatures(SilhouetteFeatureOps[FeatureGeometry, FeatureCore, FH, FD, FI, P, PredicatedFeature]):
+    predicate: FeaturePredicate[PredicatedFeature, FI]
+
+
+@dataclass(frozen=True, kw_only=True)
+class ConeFeatures(SilhouetteFeatureOps[FeatureGeometry, FeatureCore, FH, FD, FeatureItem, P, FP]):
+    visibility: WarpFunction[[wp.vec3, DeviceTree, FD, int], bool]
+
+@dataclass(frozen=True, kw_only=True)
+class ConePredicateFeatures(ConeFeatures[FeatureGeometry, FeatureCore, FH, FD, FI, P, PredicatedFeature]):
+    predicate: FeaturePredicate[PredicatedFeature, FI]
+
+
+@runtime_checkable
+class _HasSilhouetteFeatures(Protocol):
+    @property
+    def silhouette_features(self) -> SilhouetteFeatureOps[Any, Any, Any, Any, Any, Any, Any]: ...
+
+
+SILHOUETTE_FEATURES = Capability(_HasSilhouetteFeatures, lambda provider: provider.silhouette_features,
+                                 SilhouetteFeatureOps)
+
+
+@runtime_checkable
+class SilhouetteFeatureDevicePrimitive(DevicePrimitiveSpec[D, I, P],
+                                       Protocol[D, I, P, FeatureGeometry, FeatureCore, FH, FD, FeatureItem, FP]):
+    @property
+    def silhouette_features(self) -> SilhouetteFeatureOps[FeatureGeometry, FeatureCore, FH, FD, FeatureItem, P, FP]: ...
+
+
+class SilhouetteFeaturePrimitive(PrimitiveSpec[H, D, I, P],
+                                 SilhouetteFeatureDevicePrimitive[D, I, P, H, FeatureCore, FH, FD, FeatureItem, FP],
+                                 Protocol[H, D, I, P, FeatureCore, FH, FD, FeatureItem, FP]):
+    """Host-packable primitive with silhouette feature construction."""
+
+
+class PreparedFeaturePrimitive(BoundaryPreparationPrimitive[H, D, I, P, CH],
+                               SilhouetteFeaturePrimitive[H, D, I, P, CH, FH, FD, FeatureItem, FP],
+                               Protocol[H, D, I, P, CH, FH, FD, FeatureItem, FP]):
+    """Primitive with both core preparation and silhouette features."""
+
+
+
+CONE_VISIBILITY_HEADERS: NativeHeaders
+cone_visibility: WarpFunction[[wp.vec3, DeviceTree, SilhouetteMeta, int], bool]
