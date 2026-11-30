@@ -1,0 +1,74 @@
+from dataclasses import dataclass
+from typing import Any
+import jax
+import numpy as np
+import warp as wp
+from jax.typing import ArrayLike
+from numpy.typing import NDArray
+from sengi.metrics.nearest import EuclideanOps
+from sengi.warp.contracts import TraversalHints, WarpFunction, WarpType
+from sengi.primitives.planar_quads.types import PlanarQuadsArrays3, PlanarQuadsData3, PlanarQuadItem3
+from sengi.geometry.space import Space3
+from sengi.boundary.classification import ClassificationOps
+from sengi.boundary.sampling import MeasureOps
+from sengi.queries.region import RegionIntersectionPolicy
+from sengi.queries.domain import SingleRayOps
+from sengi.boundary.indexed import EdgeFeatures, SilhouetteFeature
+from sengi.boundary.data import BoundaryPreparationOps
+from sengi.boundary.data import ConePredicateFeatures
+from sengi.boundary.data import BoundaryCore
+from sengi.boundary.data import BoundaryCoreData
+from sengi.boundary.data import SilhouetteData
+from sengi.boundary.data import SilhouetteMeta
+from sengi.metrics.robin import RobinGeometryOps
+
+@dataclass(frozen=True)
+class PlanarQuads3:
+    @property
+    def space(self) -> Space3: ...
+
+    @property
+    def data_type(self) -> WarpType[PlanarQuadsData3]: ...
+
+    @property
+    def item_type(self) -> WarpType[PlanarQuadItem3]: ...
+
+    @property
+    def load(self) -> WarpFunction[[PlanarQuadsData3, int], PlanarQuadItem3]: ...
+
+    @property
+    def bounds_of_item(self) -> WarpFunction[[PlanarQuadItem3], tuple[wp.vec3, wp.vec3]]: ...
+
+    @property
+    def euclidean(self) -> EuclideanOps[PlanarQuadsData3, PlanarQuadItem3, wp.vec3, wp.vec3]: ...
+
+    @property
+    def traversal_hints(self) -> TraversalHints: ...
+
+    @property
+    def native(self) -> None: ...
+
+    @property
+    def region(self) -> RegionIntersectionPolicy[PlanarQuadsData3]: ...
+
+    @property
+    def ray(self) -> SingleRayOps[PlanarQuadsData3]: ...
+
+    @property
+    def boundary_preparation(self) -> BoundaryPreparationOps[PlanarQuadsArrays3, BoundaryCoreData]: ...
+
+    @property
+    def silhouette_features(self) -> ConePredicateFeatures[PlanarQuadsArrays3, BoundaryCoreData, SilhouetteData, SilhouetteMeta, SilhouetteFeature, wp.vec3, EdgeFeatures]: ...
+
+    @property
+    def classification(self) -> ClassificationOps[wp.vec3, PlanarQuadsData3, BoundaryCore]: ...
+
+    @property
+    def measure(self) -> MeasureOps[PlanarQuadItem3, wp.vec3, BoundaryCoreData]: ...
+
+    @property
+    def robin_geometry(self) -> RobinGeometryOps[PlanarQuadsData3, PlanarQuadItem3, wp.vec3, BoundaryCore, SilhouetteMeta]: ...
+
+    def indexed(self, vertices: ArrayLike, faces: ArrayLike) -> PlanarQuadsArrays3: ...
+    def bounds(self, data: PlanarQuadsArrays3) -> tuple[NDArray[np.float32], NDArray[np.float32]]: ...
+    def pack(self, data: PlanarQuadsArrays3, ids: NDArray[np.integer[Any]] | jax.Array) -> PlanarQuadsArrays3: ...

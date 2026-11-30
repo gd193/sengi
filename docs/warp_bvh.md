@@ -124,6 +124,12 @@ Sampling uses `MeasureOps.sample` for the conditional sample and density
 and `MeasureOps.weights` for the packed core's leaf weights. When overriding
 the measure, pass the same record as `measure=` to both
 `prepare_boundary_sample(index.spec, boundary)` and the query binder.
+The conditional density is a float32 value. A face whose conditional
+density overflows float32 is outside the supported sampling domain. For the
+built-in uniform measures, whose density is the reciprocal face measure,
+this happens for a face whose measure is below about `2^-128`. A draw
+that selects such a face returns status `-1`, ID `-1`, and PDF `0`, even
+when the final PDF would be representable.
 
 ```python
 import jax.numpy as jnp
@@ -190,6 +196,7 @@ original triangle vertices through `a`, `b` and `c`. The
 | `Discs2` | Yes | | | Yes | Yes | |
 | `Segments3` | Yes | Yes | | | Yes | |
 | `Triangles3` | Yes | | | Yes | Yes | Yes |
+| `PlanarQuads3` | Yes | | | Yes | Yes | Yes |
 | `SilhouetteEdges3` | Yes | Yes | Yes | | | |
 
 `Discs2().data(centers, radii)` takes finite float32 centers of shape
@@ -216,7 +223,42 @@ side yields status `-1`. Any and count can report the event without
 storing its time. Overlapping discs produce
 separate events with their original input IDs.
 
-`PlanarQuads3` is planned with the capabilities of `Triangles3`.
+`PlanarQuads3().indexed(vertices, faces)` takes shape `(V, 3)` vertices
+and shape `(N, 4)` connectivity. The four corners must form a strictly
+convex cyclic polygon and must be exactly coplanar after conversion to
+float32. Either cyclic winding works. Empty meshes are valid. The
+constructor preserves shared packed vertices. A face that fails the
+coplanarity or convexity test raises `ValueError`.
+
+Euclidean queries project to the face plane and use the closest of the
+four closed edges for exterior projections. As with `Triangles3`, the
+point and its squared score are float32. With `u = 2^-24` and `M` the
+largest absolute coordinate of the query or corners, the projection
+coordinate error is bounded by `512uM + 2^-149`. The score uses the rounded
+point inside the corner AABB and caps are closed in the computed score
+domain. A cap at the exact real distance can miss within the projection
+and score rounding error.
+A score that overflows float32 produces status `-1`.
+
+A nonparallel ray can report one event for each intersected face. The
+parameter interval is closed, coplanar rays report no isolated event, and
+count/all use the same top-left ownership rule as triangles on shared
+edges and corners. Signs for the projected edges and interval comparisons
+are refined on ambiguous inputs. Before rounding, the fast time estimate
+has relative error at most `2^-10`. Refined times are within one float32
+step of the correctly rounded time. Stored times are clamped to the
+closed interval. A time that rounds to infinity produces status `-1`
+when the query stores times. Exact region queries include contact with any of the
+four edges, the polygon interior, and boxes with zero extent.
+
+Boundary preparation counts the four external edges. Classification uses
+positive-X parity on closed indexed meshes, with separate face, edge, and
+corner contact detection. Area sampling uses a diagonal as a partition
+and samples each subregion in proportion to its area. The conditional PDF
+is the reciprocal of the whole face area. Silhouette and Robin queries
+use only the external edges. Robin uses the flat-surface objective over
+the interval from the closest point to the farthest of the four vertices.
+
 Bilinear `Quads3` is gated on its precision proof, closed-cap and ray
 behavior, and GPU cost. Exact box intersection and area sampling for
 bilinear quads are deferred.
@@ -312,6 +354,11 @@ typed face and feature accessors. Euclidean binds planar curves with two
 vertices per element in 2D and flat surfaces with at least three vertices
 per face in 3D. A surface model instantiates the metric's native templates
 with policies for its face and feature layouts and declares their headers.
+The Euclidean leaf template calls three policy operations:
+`closest_score` returns the float32 squared distance to the face,
+`vertex_distances` returns the minimum and maximum float32 vertex squared
+distances, and `farthest_score` returns the maximum vertex squared distance
+when only that value is needed.
 Node refinement uses the space's embedded query so it shares the frame of
 the BVH boxes and feature cones. Leaf bounds use the primitive's coordinates.
 A custom metric can read the model and use the raw accessors to construct

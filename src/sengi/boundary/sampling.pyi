@@ -64,3 +64,7 @@ def prepare_boundary_sample(spec: IndexSpec[SamplingPrimitive[H, D, I, P, CH]],
 @overload
 def prepare_boundary_sample(spec: IndexSpec[PrimitiveSpec[H, D, I, P]],
                             boundary: BoundaryData[H, CH, FH], measure: MeasureOps[I, P, CH]) -> SamplingData[H]: ...
+
+
+def sample_triangle_coordinates(a: wp.vec3d, b: wp.vec3d, c: wp.vec3d,
+                                u: wp.float64, v: wp.float64) -> wp.vec3d: ...

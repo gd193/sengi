@@ -85,3 +85,12 @@ def prepare_boundary_sample(spec, boundary, measure=None):
         raise ValueError("subtree sampling weight exceeds float32 range")
     return SamplingData(boundary.data, primitive_weight,
                         jnp.asarray(nodes, device=tree.node_lower.sharding))
+
+
+@wp.func
+def sample_triangle_coordinates(a: wp.vec3d, b: wp.vec3d, c: wp.vec3d,
+                                u: wp.float64, v: wp.float64) -> wp.vec3d:
+    """Map a uniform square to uniform area on a triangle."""
+    root = wp.sqrt(u)
+    one = wp.float64(1.0)
+    return (one - root) * a + root * ((one - v) * b + v * c)

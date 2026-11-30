@@ -1,5 +1,4 @@
 """Indexed segment boundary operations."""
-from jax.typing import ArrayLike
 
 import numpy as np
 import warp as wp
@@ -9,7 +8,7 @@ from sengi.boundary.data import (
 )
 from sengi.boundary.indexed import (
     INDEXED_CONE, INDEXED_FEATURE_SCHEMA, Connectivity, VertexFeatures, closed, feature_points,
-    indexed_core, indexed_core_packer, indexed_facets, indexed_silhouette,
+    indexed_core, indexed_core_packer, indexed_facets, indexed_measure_weights, indexed_silhouette,
 )
 from sengi.metrics.robin import PlanarCurve, RobinGeometryOps
 from sengi.geometry.space import Space2
@@ -61,11 +60,7 @@ def measure():
         length = wp.length(edge)
         normal = wp.vec2(edge[1], -edge[0])/length
         return item.a+uniforms[0]*edge, normal, 1.0/length
-    return MeasureOps(as_warp_function(sample), weights)
-
-
-def weights(core: BoundaryCoreData) -> ArrayLike:
-    return core.primitive_measure
+    return MeasureOps(as_warp_function(sample), indexed_measure_weights)
 
 
 @wp.func

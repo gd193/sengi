@@ -1,0 +1,120 @@
+"""Convex planar quadrilaterals with indexed 3D corners."""
+from dataclasses import dataclass
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import warp as wp
+from jax.typing import ArrayLike
+from numpy.typing import NDArray
+
+from sengi.geometry.packing import array_bounds, indexed_items, validate_finite
+from sengi.geometry.space import Space3
+from sengi.metrics.nearest import EuclideanOps, point_finalizer
+from sengi.primitives.planar_quads import boundary
+from sengi.primitives.planar_quads.types import PlanarQuadItem3, PlanarQuadsArrays3, PlanarQuadsData3
+from sengi.primitives.planar_quads.validation import validate_faces
+from sengi.queries.domain import SingleRayOps
+from sengi.queries.region import RegionIntersectionPolicy
+from sengi.warp.arrays import load_array
+from sengi.warp.contracts import Ray, TraversalHints, as_warp_function
+from sengi.warp.native import package_headers
+
+
+@wp.func
+def load(data: PlanarQuadsData3, slot: int) -> PlanarQuadItem3:
+    item = PlanarQuadItem3()
+    item.a = load_array(data.a, slot)
+    item.b = load_array(data.b, slot)
+    item.c = load_array(data.c, slot)
+    item.d = load_array(data.d, slot)
+    return item
+
+
+@wp.func
+def bounds_of_item(item: PlanarQuadItem3) -> tuple[wp.vec3, wp.vec3]:
+    return (wp.min(wp.min(item.a, item.b), wp.min(item.c, item.d)),
+            wp.max(wp.max(item.a, item.b), wp.max(item.c, item.d)))
+
+
+@wp.func_native("return bvh::planar_quad_candidate(query, {item.a, item.b, item.c, item.d}, limit);")
+def nearest_item(query: wp.vec3, item: PlanarQuadItem3, limit: float) -> wp.vec4: ...
+
+
+@wp.func_native("return bvh::planar_quad_candidate(query, bvh::load_planar_quad(data, slot), limit);")
+def nearest_at(query: wp.vec3, data: PlanarQuadsData3, slot: int, limit: float) -> wp.vec4: ...
+
+
+@wp.func
+def candidate_at(query: wp.vec3, data: PlanarQuadsData3, slot: int, limit: float):
+    value = nearest_at(query, data, slot, limit)
+    return wp.vec3(value[0], value[1], value[2]), value[3]
+
+
+@wp.func
+def candidate_item(query: wp.vec3, item: PlanarQuadItem3, limit: float):
+    value = nearest_item(query, item, limit)
+    return wp.vec3(value[0], value[1], value[2]), value[3]
+
+
+@wp.func_native("return bvh::planar_quad_crossing(ray, bvh::load_planar_quad(data, slot), lo, hi, half_open, store_times);")
+def intersect(ray: Ray, lo: float, hi: float, data: PlanarQuadsData3, slot: int,
+              half_open: bool, store_times: bool) -> wp.vec2: ...
+
+
+@wp.func_native("return bvh::planar_quad_intersects(bvh::load_planar_quad(data, slot), lo, hi);")
+def intersects_box(data: PlanarQuadsData3, slot: int, lo: wp.vec3, hi: wp.vec3) -> bool: ...
+
+
+_DISTANCE_HEADERS = package_headers(
+    "primitives/planar_quads", "planar_quad_distance.h",
+    dependencies=("primitives/planar_quads/native/planar_quad.h", "primitives/planar_quads/native/filtered_determinant.h", "geometry/native/determinant.h",
+                  "geometry/native/box_distance.h", "geometry/native/rounding.h",
+                  "geometry/native/segment_distance.h"),
+)
+_REGION_HEADERS = package_headers(
+    "primitives/planar_quads", "planar_quad_region.h",
+    dependencies=("primitives/planar_quads/native/planar_quad.h", "primitives/planar_quads/native/filtered_determinant.h", "geometry/native/determinant.h"),
+)
+_SPACE = Space3()
+
+
+@dataclass(frozen=True)
+class PlanarQuads3:
+    """Four strictly convex cyclic corners in a common plane."""
+
+    space = _SPACE
+    data_type = PlanarQuadsData3
+    item_type = PlanarQuadItem3
+    load = as_warp_function(load)
+    bounds_of_item = as_warp_function(bounds_of_item)
+    euclidean = EuclideanOps(wp.vec3, space.conservative_box_score, as_warp_function(candidate_at),
+                             as_warp_function(candidate_item), point_finalizer(wp.vec3, data_type, wp.vec3),
+                             native=_DISTANCE_HEADERS)
+    ray = SingleRayOps(as_warp_function(intersect), native=boundary.CROSSING_HEADERS)
+    region = RegionIntersectionPolicy(as_warp_function(intersects_box), native=_REGION_HEADERS)
+    boundary_preparation = boundary.PREPARATION
+    silhouette_features = boundary.FEATURES
+    classification = boundary.CLASSIFY
+    measure = boundary.MEASURE
+    robin_geometry = boundary.robin_geometry(load)
+    traversal_hints = TraversalHints(True, frozenset(("knn",)))
+    native = None
+
+    def indexed(self, vertices: ArrayLike, faces: ArrayLike) -> PlanarQuadsArrays3:
+        items, connectivity = indexed_items(vertices, faces, 3, 4)
+        source_vertices = jnp.asarray(vertices, dtype=jnp.float32)
+        validate_finite((source_vertices,))
+        validate_faces(items)
+        return PlanarQuadsArrays3(jnp.asarray(items[:, 0]), jnp.asarray(items[:, 1]),
+                                 jnp.asarray(items[:, 2]), jnp.asarray(items[:, 3]),
+                                 source_vertices, jnp.asarray(connectivity, dtype=jnp.int32))
+
+    def bounds(self, data: PlanarQuadsArrays3) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+        return array_bounds(data.a, data.b, data.c, data.d)
+
+    def pack(self, data: PlanarQuadsArrays3,
+             ids: NDArray[np.integer[Any]] | jax.Array) -> PlanarQuadsArrays3:
+        return PlanarQuadsArrays3(data.a[ids], data.b[ids], data.c[ids], data.d[ids],
+                                 data.vertices, data.indices[ids])

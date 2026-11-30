@@ -9,12 +9,12 @@ import numpy as np
 import warp as wp
 
 from sengi.boundary.data import BoundaryCore, BoundaryCoreData, CONE_VISIBILITY_HEADERS, FeatureSchema, SilhouetteData, SilhouetteMeta, cone_visibility
-from sengi.metrics.robin import ConeGeometry
+from sengi.metrics.robin import CoefficientMeta, ConeGeometry, FlatSurfaceAssembly
 from sengi.metrics.nearest import AdjacentNormalOps, EndpointOps, EuclideanOps, projected_euclidean
 from sengi.warp.contracts import SpaceSpec, WarpFunction, WarpType, as_warp_function, warp_struct
 from sengi.warp.arrays import load_array
 from sengi.warp.native import package_headers, resolve_native_headers
-from sengi.bvh.device_tree import TreeData
+from sengi.bvh.device_tree import DeviceTree, TreeData
 
 
 class IndexedBoundaryArrays(Protocol):
@@ -316,3 +316,43 @@ def cone_radius(meta: SilhouetteMeta, node: int) -> float:
 
 INDEXED_CONE = ConeGeometry(as_warp_function(cone_visibility), as_warp_function(cone_angles),
                             as_warp_function(cone_axis), as_warp_function(cone_radius), native=CONE_VISIBILITY_HEADERS)
+
+
+def specialize_indexed_surface(assembly: FlatSurfaceAssembly, geometry, policy: str):
+    """Instantiate a flat face policy with the shared indexed cone schema."""
+    Geometry = geometry
+
+    @wp.func_native(f"return {assembly.range_leaf}<{policy}>(query, geometry, core, coefficients, offset, count, best);")
+    def leaf_with_data(query: wp.vec3, geometry: Geometry, core: BoundaryCore,
+                       coefficients: CoefficientMeta, offset: int, count: int, best: float) -> float: ...
+
+    @wp.func_native(f"{assembly.node_visit}<bvh::IndexedConeGeometry>(query, feature, meta, node, lower, upper, best, score, bound, skip, accepted);")
+    def visit_values(query: wp.vec3, tree: DeviceTree, geometry: Geometry, core: BoundaryCore,
+                     feature: SilhouetteMeta, meta: CoefficientMeta, node: int,
+                     lower: wp.vec3, upper: wp.vec3, best: float, score: wp.ref[float], bound: wp.ref[float],
+                     skip: wp.ref[bool], accepted: wp.ref[bool]): ...
+
+    @wp.func
+    def visit(query: wp.vec3, tree: DeviceTree, geometry: Geometry, core: BoundaryCore,
+              feature: SilhouetteMeta, meta: CoefficientMeta, node: int,
+              lower: wp.vec3, upper: wp.vec3, best: float):
+        score, bound, skip, accepted = float(0.0), float(best), bool(False), bool(False)
+        visit_values(query, tree, geometry, core, feature, meta, node, lower, upper, best, score, bound, skip, accepted)
+        return score, bound, skip, accepted
+    return as_warp_function(visit), as_warp_function(leaf_with_data)
+
+
+
+def cyclic_edge_keys(face):
+    """Undirected external edges of a cyclic indexed polygon."""
+    return (tuple(sorted((face[i], face[(i + 1) % len(face)]))) for i in range(len(face)))
+
+
+@wp.func
+def indexed_normal(core: BoundaryCore, slot: int) -> wp.vec3:
+    value = load_array(core.primitive_normal, slot)
+    return value
+
+
+def indexed_measure_weights(core: BoundaryCoreData) -> ArrayLike:
+    return core.primitive_measure

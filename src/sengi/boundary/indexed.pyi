@@ -7,12 +7,13 @@ import warp as wp
 from jax.typing import ArrayLike
 
 from sengi.boundary.data import BoundaryCore, BoundaryCoreData, FeatureSchema, SilhouetteData, SilhouetteMeta
-from sengi.bvh.device_tree import TreeData
-from sengi.metrics.robin import ConeGeometry
+from sengi.bvh.device_tree import DeviceTree, TreeData
+from sengi.metrics.robin import CoefficientMeta, ConeGeometry, FlatSurfaceAssembly
 from sengi.metrics.nearest import AdjacentNormalOps, EndpointOps, EuclideanOps
 from sengi.warp.contracts import SpaceSpec, WarpFunction, WarpType
 
 H = TypeVar("H")
+D = TypeVar("D")
 P = TypeVar("P")
 
 class IndexedBoundaryArrays(Protocol):
@@ -69,3 +70,14 @@ class Connectivity(Generic[H]):
     packed_indices: Callable[[H], ArrayLike]
 
 def indexed_core_packer(connectivity: Connectivity[H]) -> Callable[[BoundaryCoreData, H, TreeData, H], BoundaryCoreData]: ...
+
+
+def cyclic_edge_keys(face: np.ndarray) -> Any: ...
+indexed_normal: WarpFunction[[BoundaryCore, int], wp.vec3]
+def indexed_measure_weights(core: BoundaryCoreData) -> ArrayLike: ...
+def specialize_indexed_surface(assembly: FlatSurfaceAssembly, geometry: WarpType[D],
+                               policy: str) -> tuple[
+    WarpFunction[[wp.vec3, DeviceTree, D, BoundaryCore, SilhouetteMeta, CoefficientMeta, int,
+                  wp.vec3, wp.vec3, float], tuple[float, float, bool, bool]],
+    WarpFunction[[wp.vec3, D, BoundaryCore, CoefficientMeta, int, int, float], float],
+]: ...

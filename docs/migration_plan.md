@@ -482,6 +482,25 @@ highest disc-to-segment timing ratio was 1.99× across the three GPU trials.
 The resource inventory, timings, and comparisons are in
 `sengi-assets/kernel-inspect/phase7-2/report.md`.
 
+Sub-commit 3 adds indexed `PlanarQuads3` in `primitives/planar_quads/`.
+It uses the existing Euclidean, single-ray, exact region and indexed
+boundary interfaces. Planarity and cyclic convexity are validated on packed
+float32 vertices. The four external edges supply topology and silhouette
+features. Robin supplies four vertex witnesses to the existing flat-surface
+metric templates. The widened quad projection certifies edge sides before
+selecting the plane projection or the closest boundary point. The sampling
+diagonal partitions the face by area.
+
+Verification passed 936 tests, including all 14 architecture checks.
+Strict Pyright reported zero valid diagnostics and 230 expected negative
+diagnostics. All 115 existing configurations match the normalized PTX
+from `75d1522`, including triangle Robin. This covers the 94 query
+configurations and 21 supplemental score configurations. The 19 new
+quad configurations assembled without spills. Three independent GPU
+runs per mesh compare quads with their diagonal splits on Bunny,
+Armadillo, and the sheared cube. The numerical derivations, timings,
+and resource inventory are in `sengi-assets/kernel-inspect/phase7-3/report.md`.
+
 The proposal also covers:
 - the protocol list and attribute names
 - the typed capability descriptors used by the resolver
@@ -523,8 +542,9 @@ Implementation:
   class over a generic base and its space:
   - `Points2`, `Points3`, `Segments2`, `Segments3`, `Triangles3`
   - `PlanarQuads3`: convex planar quadrilaterals with the full capability
-    set of `Triangles3`, validating planarity and convexity with a tolerance
-    set in the proposal. It replaces the test quad.
+    set of `Triangles3`. Validation requires exact coplanarity and strictly
+    convex cyclic turns on the packed float32 corners. The foreign test
+    quad continues to exercise external native headers.
   - `Quads3`: bilinear patches. The proposal covers:
     - which capabilities it provides, each with an exact or provably bounded
       method

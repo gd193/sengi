@@ -29,6 +29,7 @@ from sengi.primitives.points import Points2, Points3
 from sengi.primitives.segments import Segments2, Segments3
 from sengi.primitives.silhouette_edges import SilhouetteEdges3
 from sengi.primitives.triangles import Triangles3
+from sengi.primitives.planar_quads import PlanarQuads3
 from sengi.queries.boundary_sample import bind as bind_boundary_sample
 from sengi.queries.classification import bind as bind_classification
 from sengi.boundary.classification import ClassificationOps
@@ -169,7 +170,7 @@ def test_native_symbol_audit_rejects_an_unincluded_dependency(tmp_path):
 
 def test_builtin_records_declare_the_native_symbols_their_callbacks_emit():
     primitives = (Points2(), Points3(), Segments2(), Segments3(), Triangles3(),
-                  SilhouetteEdges3(), NativeQuads())
+                  SilhouetteEdges3(), PlanarQuads3(), NativeQuads())
     feature_primitives = (Segments2().silhouette_features.feature_spec.primitive,
                           Triangles3().silhouette_features.feature_spec.primitive)
     euclidean, angular = Euclidean(), Angular()
