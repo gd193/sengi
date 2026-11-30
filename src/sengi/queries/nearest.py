@@ -8,7 +8,7 @@ import warp as wp
 from sengi.warp.launch import ArrayQuery, BoundQuery, bind_device_query, bind_query, cache_query
 from sengi.warp.arrays import load_array
 from sengi.bvh.traversal.scheduling import make_walk
-from sengi.warp.contracts import make_struct, resolve_traversal_hints
+from sengi.warp.contracts import make_struct
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 from sengi.metrics.specialization import (
@@ -65,26 +65,25 @@ def bind(spec, metric=None, *, evaluate=None, lower_bound=None, predicate=None,
     """
     primitive = spec.primitive
     metric = resolve_metric(metric, evaluate, lower_bound, "nearest.bind")
-    hints = resolve_traversal_hints(primitive)
-    if cache_bounds is None:
-        cache_bounds = "nearest" in hints.cached_bounds_for
-    if group_leaves is None:
-        group_leaves = hints.grouped_leaves
+    ops = bind_metric(primitive, metric)
+    hints = ops.traversal_hints
+    cache_bounds = "nearest" in hints.cached_bounds_for if cache_bounds is None else bool(cache_bounds)
+    group_leaves = hints.grouped_leaves if group_leaves is None else bool(group_leaves)
+    packed_nodes = bool(packed_nodes)
     if result_policy is not None:
         result_policy = resolve_result(result_policy, primitive)
-    return _make_nearest(primitive, metric, predicate=predicate,
+    return _make_nearest(primitive, metric, ops, predicate=predicate,
                          stack_capacity=stack_capacity, block_dim=block_dim,
                          cache_bounds=cache_bounds, packed_nodes=packed_nodes,
                          group_leaves=group_leaves, result_policy=result_policy)
 
 
 @cache_query
-def _make_nearest(primitive, metric, *, predicate=None,
+def _make_nearest(primitive, metric, ops, *, predicate=None,
                   stack_capacity=STACK_CAPACITY, block_dim=64, cache_bounds=True,
                   packed_nodes=True, group_leaves=False, result_policy=None):
     if not 1 <= stack_capacity <= STACK_CAPACITY or not 1 <= block_dim <= 1024:
         raise ValueError("invalid stack capacity or block dimension")
-    ops = bind_metric(primitive, metric)
     Query, Point, Geometry = ops.query_type, primitive.space.point_type, primitive.data_type
     Context = make_struct("NearestContext", {"query": Query, "geometry": Geometry, "initial": wp.float32})
     state_fields = {"limit": wp.float32, "failed": wp.bool, "stop": wp.bool,

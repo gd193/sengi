@@ -5,7 +5,7 @@ Function markers to static checking. They return the actual Warp descriptors;
 they never wrap a device callable.
 """
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, Generic, Literal, ParamSpec, Protocol, TypeAlias, TypeVar, cast, overload, runtime_checkable
+from typing import TYPE_CHECKING, Any, Callable, Generic, Literal, ParamSpec, Protocol, TypeAlias, TypeVar, cast, get_args, overload, runtime_checkable
 
 import jax
 import numpy as np
@@ -253,10 +253,20 @@ ScoreQueryFamily = Literal["nearest", "knn", "radius"]
 
 @dataclass(frozen=True)
 class TraversalHints:
-    """Primitive scheduling defaults for bind-time specialization."""
+    """Scheduling defaults for a primitive or a bound metric and primitive."""
 
     grouped_leaves: bool = False
     cached_bounds_for: frozenset[ScoreQueryFamily] = frozenset(("nearest", "knn"))
+
+    def __post_init__(self) -> None:
+        grouped = cast(object, self.grouped_leaves)
+        families = cast(object, self.cached_bounds_for)
+        if not isinstance(grouped, bool):
+            raise TypeError("TraversalHints.grouped_leaves must be a bool")
+        if not isinstance(families, frozenset):
+            raise TypeError("TraversalHints.cached_bounds_for must be a frozenset")
+        if not families <= frozenset(get_args(ScoreQueryFamily)):
+            raise ValueError("TraversalHints.cached_bounds_for must name score query families")
 
 
 @runtime_checkable

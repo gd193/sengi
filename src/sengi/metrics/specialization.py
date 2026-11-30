@@ -1,12 +1,14 @@
 """Host specialization of metric evaluation and traversal callbacks."""
 from dataclasses import dataclass
 from functools import lru_cache
+from threading import RLock
 from typing import Any, TypeVar
 
 import warp as wp
 
 from sengi.metrics.nearest import Euclidean, Metric, MetricOps, NearestCallbacks, Predicate, PredicateContext
 from sengi.bvh.device_tree import DeviceTree
+from sengi.warp.contracts import TraversalHints
 from sengi.warp.native import NativeHeaderProvider
 
 
@@ -35,12 +37,23 @@ def resolve_metric(metric, evaluate, lower_bound, query_name):
     return NearestCallbacks(evaluate, lower_bound)
 
 
-@lru_cache(maxsize=None)
+_BIND_LOCK = RLock()
+
+
 def bind_metric(primitive: PrimitiveT, metric: Metric[PrimitiveT, Any, Any, Any, Any, Any]
                 ) -> MetricOps[Any, Any, Any, Any, Any]:
+    """Bind each primitive and metric pair once, also under concurrent first binds."""
+    with _BIND_LOCK:
+        return _bind_metric(primitive, metric)
+
+
+@lru_cache(maxsize=None)
+def _bind_metric(primitive, metric):
     ops = metric.bind(primitive)
     if not isinstance(ops, MetricOps):
         raise TypeError("Metric.bind must return MetricOps")
+    if not isinstance(ops.traversal_hints, TraversalHints):
+        raise TypeError("MetricOps.traversal_hints must be a TraversalHints record")
     return ops
 
 

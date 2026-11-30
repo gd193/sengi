@@ -8,7 +8,7 @@ from sengi.metrics.nearest import Euclidean, NearestCallbacks, Metric
 from sengi.jax.ffi import flatten_vector_queries
 from sengi.primitives.points import Points
 from sengi.primitives.segments.types import SegmentsArrays3
-from sengi.warp.contracts import DevicePrimitiveSpec, PrimitiveSpec, warp_func
+from sengi.warp.contracts import DevicePrimitiveSpec, PrimitiveSpec, TraversalHints, warp_func
 from sengi.warp.native import NativeHeaderProvider, resolve_native_headers
 from sengi.queries.nearest import bind as bind_nearest
 from sengi.queries.radius import bind as bind_radius
@@ -82,3 +82,5 @@ def wrong_host_data(tree: TreeData, segments: SegmentsArrays3, queries: jax.Arra
 
     validate_tree(tree, "2")  # expect: reportArgumentType
     flatten_vector_queries(queries, "3")  # expect: reportArgumentType
+
+bad_hints = TraversalHints(grouped_leaves="yes")  # expect: reportArgumentType

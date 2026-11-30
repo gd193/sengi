@@ -17,7 +17,7 @@ from sengi.queries.candidates import candidate_functions
 from sengi.queries.output import id_writer, selected_result_writer
 from sengi.warp.arrays import load_array
 from sengi.bvh.traversal.scheduling import make_walk
-from sengi.warp.contracts import make_struct, resolve_traversal_hints
+from sengi.warp.contracts import make_struct
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 
@@ -84,14 +84,14 @@ def bind(spec, k, metric=None, *, evaluate=None, lower_bound=None, predicate=Non
     if result_policy is not None and return_points:
         raise ValueError("result_policy and return_points are mutually exclusive")
     metric = resolve_metric(metric, evaluate, lower_bound, "knn.bind")
-    hints = resolve_traversal_hints(primitive)
-    if cache_bounds is None:
-        cache_bounds = "knn" in hints.cached_bounds_for
-    if group_leaves is None:
-        group_leaves = hints.grouped_leaves
+    ops = bind_metric(primitive, metric)
+    hints = ops.traversal_hints
+    cache_bounds = "knn" in hints.cached_bounds_for if cache_bounds is None else bool(cache_bounds)
+    group_leaves = hints.grouped_leaves if group_leaves is None else bool(group_leaves)
+    packed_nodes = bool(packed_nodes)
     if result_policy is not None:
         result_policy = resolve_result(result_policy, primitive)
-    return _make_knn(primitive, k, metric, predicate=predicate,
+    return _make_knn(primitive, k, metric, ops, predicate=predicate,
                      stack_capacity=stack_capacity, block_dim=block_dim,
                      cache_bounds=cache_bounds, packed_nodes=packed_nodes,
                      group_leaves=group_leaves, return_points=return_points,
@@ -104,13 +104,12 @@ def _payload_type(fields):
 
 
 @cache_query
-def _make_knn(primitive, k, metric, *, predicate=None,
+def _make_knn(primitive, k, metric, ops, *, predicate=None,
               stack_capacity=STACK_CAPACITY, block_dim=64, cache_bounds=True,
               packed_nodes=True, group_leaves=False, return_points=False,
               result_policy=None):
     if not 1 <= stack_capacity <= STACK_CAPACITY or not 1 <= block_dim <= 1024:
         raise ValueError("invalid stack capacity or block dimension")
-    ops = bind_metric(primitive, metric)
     Query, Geometry = ops.query_type, primitive.data_type
     Point = primitive.space.point_type
     selected = return_points or result_policy is not None

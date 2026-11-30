@@ -267,10 +267,14 @@ declaration.
 
 `TraversalHints` in `sengi.warp.contracts` declares grouped leaves and the
 score-query families that cache deferred bounds. Omitting it selects flat
-leaves and cached bounds for nearest and kNN. The score query binders accept
-`group_leaves` and `cache_bounds` overrides. Every ray mode accepts
-`group_leaves`. First-hit rays default to the primitive's hint. Other ray
-modes default to flat scheduling.
+leaves and cached bounds for nearest and kNN at the primitive level. A
+metric's `bind` supplies the defaults for the pair in the required
+`MetricOps.traversal_hints` field. Euclidean and callback metrics pass
+through the primitive's hints. Angular selects flat leaves, caches deferred
+bounds for nearest and kNN, and recomputes them for radius. The score query
+binders apply explicit `group_leaves` and `cache_bounds` arguments over
+those defaults. Every ray mode accepts `group_leaves`. First-hit rays
+default to the primitive's hint. Other ray modes default to flat scheduling.
 
 `NearestCallbacks` adapts an item evaluator and an AABB lower bound to this
 interface. Its raw scores must be finite and nonnegative or the query fails.

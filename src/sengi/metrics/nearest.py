@@ -6,7 +6,8 @@ from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar, runtime_check
 import warp as wp
 
 from sengi.warp.contracts import (
-    DevicePrimitiveSpec, PrimitiveSpec, WarpFunction, WarpType, resolve_capability,
+    DevicePrimitiveSpec, PrimitiveSpec, TraversalHints, WarpFunction, WarpType,
+    resolve_capability, resolve_traversal_hints,
 )
 from sengi.warp.native import NativeHeaderProvider, NativeHeaders, package_headers
 
@@ -68,6 +69,7 @@ class MetricOps(Generic[QueryT, DeviceDataT, ItemT, CandidateT, PointT]):
     finalize: WarpFunction[[QueryT, DeviceDataT, CandidateT], PointT]
     to_score: WarpFunction[[float], float]
     to_distance: WarpFunction[[float], float]
+    traversal_hints: TraversalHints
     node_filters: tuple[NodeFilter[QueryT, DeviceDataT], ...] = ()
     node_refinements: tuple[NodeRefinement[QueryT, DeviceDataT], ...] = ()
     item_cull: tuple[ItemCull[QueryT]] | tuple[()] = ()
@@ -205,7 +207,9 @@ class NearestCallbacks(Generic[ItemT, PointT]):
         return MetricOps(Vec, space.point_shape, Vec, _finite, self.lower_bound,
                          slot_evaluator(Vec, primitive.data_type, primitive.load, evaluate_item),
                          evaluate_item, point_finalizer(Vec, primitive.data_type, Vec),
-                         _identity_score, _identity_score, item_cull=(ItemCull(_unchanged_limit),),
+                         _identity_score, _identity_score,
+                         traversal_hints=resolve_traversal_hints(primitive),
+                         item_cull=(ItemCull(_unchanged_limit),),
                          native=self.native)
 
 
@@ -220,7 +224,8 @@ class Euclidean:
         space = primitive.space
         return MetricOps(space.point_type, space.point_shape, ops.candidate_type, _finite,
                          ops.node_bound, ops.evaluate, ops.evaluate_item, ops.finalize,
-                         _square, _euclidean_distance, item_cull=ops.item_cull,
+                         _square, _euclidean_distance,
+                         traversal_hints=resolve_traversal_hints(primitive), item_cull=ops.item_cull,
                          viewpoint=(Viewpoint(space.embed_point),), native=ops.native)
 
 
@@ -274,7 +279,8 @@ class Angular:
         return MetricOps(Query, space.point_pair_shape, space.point_type, valid, bound,
                          slot_evaluator(Query, primitive.data_type, primitive.load, evaluate_item),
                          evaluate_item, point_finalizer(Query, primitive.data_type, space.point_type),
-                         _identity_score, _identity_score, item_cull=(ItemCull(cull_limit),),
+                         _identity_score, _identity_score,
+                         traversal_hints=TraversalHints(), item_cull=(ItemCull(cull_limit),),
                          viewpoint=(Viewpoint(viewpoint),), native=_ANGULAR_HEADERS)
 
 

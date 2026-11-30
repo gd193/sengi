@@ -329,6 +329,9 @@ Verification against phase 4:
 
 ### 6. Fused metric interface and traversal hints (implemented)
 
+The owner approved traversal hints on the bound metric pair on 2026-11-30.
+Score query binders use these defaults and honor explicit traversal options.
+
 This lands before the capability classes, so every primitive is written once
 against the final metric contract.
 
@@ -623,9 +626,8 @@ Benchmark boundary sampling against FCPW.
       declare `item_type` and `EuclideanOps` for Euclidean queries.
     - `NearestCallbacks` rejects negative and nonfinite evaluated scores
       with query failure.
-    - `TraversalHints` owns defaults. Tied result order and radius
-      accumulation visit order can change for external metrics that
-      previously set grouping.
+    - Bound metrics supply `TraversalHints` for the metric and primitive
+      pair. Explicit query options override the defaults.
     - `IndexData.spec` removed
     - `prepare_boundary` moved to `sengi.boundary.prepare`
     - `ClassificationOps` moved to `sengi.boundary.classification`, and

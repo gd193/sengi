@@ -10,19 +10,23 @@ import warp as wp
 from dataclasses import replace
 
 from sengi.bvh.device_tree import STACK_CAPACITY
+from sengi.metrics.nearest import Angular, Euclidean
+from sengi.primitives.points import Points
 from sengi.primitives.segments import Segments
 from sengi.primitives.triangles import Triangles
 from sengi.queries.classification import bind as bind_classification
 from sengi.queries.domain import RayOps
+from sengi.queries.knn import bind as bind_knn
 from sengi.queries.nearest import bind as bind_nearest
 from sengi.queries.overlap import bind as bind_overlap
+from sengi.queries.radius import bind as bind_radius
 from sengi.queries.rays import bind as bind_rays
 from sengi.queries.robin_radius import bind as bind_robin
 from sengi.queries.silhouette import bind as bind_silhouette
 from sengi.warp.contracts import TraversalHints, resolve_traversal_hints
 from sengi.warp.launch import struct_arguments
 from tests.typing.warp_api.query_extension import Cursor, next_hit
-from tests.typing.warp_api.real_extension import ExternalArrays, ExternalPoints
+from tests.typing.warp_api.real_extension import ExternalArrays, ExternalPoints, builtin_evaluate, external_bound
 
 
 def test_ray_stage_selection_and_canonical_identity():
@@ -71,6 +75,106 @@ def test_traversal_hint_record_validation():
 
     with pytest.raises(TypeError, match="traversal_hints must be a TraversalHints record"):
         bind_rays(bvh.IndexSpec(InvalidHints()), ops=RayOps(state_type=Cursor, next_hit=next_hit))
+
+
+@pytest.mark.parametrize("bind,args,cache_bounds", [
+    (bind_nearest, (), True), (bind_knn, (3,), True), (bind_radius, (), False),
+])
+@pytest.mark.parametrize("dimension", [2, 3])
+def test_bound_metric_traversal_defaults_and_overrides(bind, args, cache_bounds, dimension):
+    spec = bvh.IndexSpec(Points(dimension))
+    for metric, grouped in ((Angular(), False), (Euclidean(), True)):
+        default = bind(spec, *args, metric=metric)
+        assert default is bind(spec, *args, metric=metric, group_leaves=grouped, cache_bounds=cache_bounds)
+        components = default.describe()["components"]
+        assert components["scheduling"] == ("grouped" if grouped else "flat")
+        assert components["deferred"] == ("cached_bound" if cache_bounds else "recomputed_bound")
+        override = bind(spec, *args, metric=metric, group_leaves=not grouped, cache_bounds=not cache_bounds)
+        components = override.describe()["components"]
+        assert components["scheduling"] == ("flat" if grouped else "grouped")
+        assert components["deferred"] == ("recomputed_bound" if cache_bounds else "cached_bound")
+
+
+def test_angular_triangle_silhouette_traversal():
+    spec = bvh.IndexSpec(Triangles())
+    with pytest.raises(TypeError, match="Angular requires a point or segment endpoint operation"):
+        bind_nearest(spec, Angular())
+    components = bind_silhouette(spec, Angular()).describe()["components"]
+    assert components["scheduling"] == "flat"
+    assert components["deferred"] == "recomputed_bound"
+
+
+def test_callback_metric_retains_primitive_traversal_hints():
+    primitive = replace(Points(3), traversal_hints=TraversalHints(True, frozenset()))
+    query = bind_nearest(bvh.IndexSpec(primitive), evaluate=builtin_evaluate, lower_bound=external_bound)
+    assert query.ops.traversal_hints == primitive.traversal_hints
+    components = query.describe()["components"]
+    assert components["scheduling"] == "grouped"
+    assert components["deferred"] == "recomputed_bound"
+
+
+def test_metric_bind_rejects_invalid_traversal_hints():
+    class InvalidHints:
+        native = None
+
+        def bind(self, primitive):
+            return replace(Euclidean().bind(primitive), traversal_hints=None)
+
+    with pytest.raises(TypeError, match="MetricOps.traversal_hints must be a TraversalHints record"):
+        bind_nearest(bvh.IndexSpec(Points(3)), InvalidHints())
+
+
+def test_traversal_hints_validate_fields():
+    with pytest.raises(TypeError, match="grouped_leaves must be a bool"):
+        TraversalHints(grouped_leaves="false")
+    with pytest.raises(TypeError, match="cached_bounds_for must be a frozenset"):
+        TraversalHints(cached_bounds_for={"nearest"})
+    with pytest.raises(ValueError, match="must name score query families"):
+        TraversalHints(cached_bounds_for=frozenset(("closest",)))
+
+
+@pytest.mark.parametrize("bind,args,deferred", [
+    (bind_nearest, (), "recomputed_bound"), (bind_knn, (3,), "cached_bound"),
+    (bind_radius, (), "recomputed_bound"),
+])
+def test_triangle_euclidean_traversal_defaults(bind, args, deferred):
+    components = bind(bvh.IndexSpec(Triangles()), *args, metric=Euclidean()).describe()["components"]
+    assert components["scheduling"] == "grouped"
+    assert components["deferred"] == deferred
+
+
+def test_uncached_metric_binds_once_under_concurrent_first_binds():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    calls = []
+    barrier = Barrier(4)
+
+    class FreshMetric:
+        native = None
+
+        def bind(self, primitive):
+            calls.append(primitive)
+            ops = Euclidean().bind(primitive)
+
+            @wp.func
+            def fresh_score(value: float):
+                return value * value
+
+            return replace(ops, to_score=fresh_score)
+
+    metric = FreshMetric()
+    spec = bvh.IndexSpec(Points(3))
+
+    def bind_once(_):
+        barrier.wait()
+        return bind_nearest(spec, metric)
+
+    with ThreadPoolExecutor(4) as pool:
+        queries = list(pool.map(bind_once, range(4)))
+    assert len(calls) == 1
+    assert all(query is queries[0] for query in queries)
+    assert queries[0] is bind_nearest(spec, metric, group_leaves=True, cache_bounds=True)
 
 
 def test_stateful_all_capacity_and_exclusion():

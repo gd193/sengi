@@ -257,8 +257,9 @@ module first.
      for winners.
    - `to_score` and `to_distance` convert caps and reported distances.
 
-   The approved interface also covers data-aware node pruning, predicates
-   and result policies that reuse an already loaded item, and the
+   `MetricOps.traversal_hints` supplies bind-time defaults for the metric
+   and primitive pair. The interface also covers data-aware node pruning,
+   predicates and result policies that reuse an already loaded item, and the
    distinction between rejecting a candidate and failing. kNN without points
    stores no candidate. The candidate type belongs to the metric. One metric
    can store a point, another a slot. Queries store it without inspecting
@@ -378,9 +379,10 @@ operations. They never select behavior by inspecting a callback's identity
 or implementation.
 
 - A **hint** is a traversal scheduling default, such as leaf grouping or
-  caching node scores. It goes in one hint record with defaults on the primitive. Query
-  `bind` arguments can override it. It never enables or disables a
-  capability.
+  caching node scores. The primitive declares the geometry defaults in one
+  hint record. A metric's `bind` supplies the defaults for the pair. Query
+  `bind` arguments override those defaults. A hint never enables or disables
+  a capability.
 
 Every new capability or hint makes the contract wider. Add one only when all
 of these hold:

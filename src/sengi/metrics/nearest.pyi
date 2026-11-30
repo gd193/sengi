@@ -5,7 +5,7 @@ from typing import Generic, Protocol, TypeVar, runtime_checkable
 import warp as wp
 
 from sengi.warp.contracts import (
-    DevicePrimitiveSpec, PrimitiveSpec, WarpFunction, WarpType, PointPair, SpaceSpec,
+    DevicePrimitiveSpec, PrimitiveSpec, TraversalHints, WarpFunction, WarpType, PointPair, SpaceSpec,
 )
 from sengi.warp.native import NativeHeaderProvider, NativeHeaders
 
@@ -66,6 +66,7 @@ class MetricOps(Generic[QueryT, DeviceDataT, ItemT, CandidateT, PointT]):
     finalize: WarpFunction[[QueryT, DeviceDataT, CandidateT], PointT]
     to_score: WarpFunction[[float], float]
     to_distance: WarpFunction[[float], float]
+    traversal_hints: TraversalHints
     node_filters: tuple[NodeFilter[QueryT, DeviceDataT], ...] = ()
     node_refinements: tuple[NodeRefinement[QueryT, DeviceDataT], ...] = ()
     item_cull: tuple[ItemCull[QueryT]] | tuple[()] = ()

@@ -7,7 +7,7 @@ from warp.types import type_is_struct
 
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
-from sengi.warp.contracts import make_struct, resolve_traversal_hints
+from sengi.warp.contracts import make_struct
 from sengi.warp.native import NativeHeaders
 from sengi.warp.arrays import load_array
 from sengi.warp.launch import ArrayQuery, BoundQuery, bind_device_query, bind_query, cache_query
@@ -83,22 +83,21 @@ def bind(spec, metric=None, *, evaluate=None, lower_bound=None,
         raise TypeError("accumulator is required only for mode='accumulate'")
     if accumulator is not None and not isinstance(accumulator, RadiusAccumulator):
         raise TypeError("accumulator must be a RadiusAccumulator")
-    hints = resolve_traversal_hints(primitive)
-    if cache_bounds is None:
-        cache_bounds = "radius" in hints.cached_bounds_for
-    if group_leaves is None:
-        group_leaves = hints.grouped_leaves
-    return _make_radius(primitive, metric, predicate, mode, accumulator,
+    ops = bind_metric(primitive, metric)
+    hints = ops.traversal_hints
+    cache_bounds = "radius" in hints.cached_bounds_for if cache_bounds is None else bool(cache_bounds)
+    group_leaves = hints.grouped_leaves if group_leaves is None else bool(group_leaves)
+    packed_nodes = bool(packed_nodes)
+    return _make_radius(primitive, metric, ops, predicate, mode, accumulator,
                         stack_capacity, block_dim, cache_bounds, packed_nodes,
                         group_leaves)
 
 
 @cache_query
-def _make_radius(primitive, metric, predicate, mode, accumulator, stack_capacity,
+def _make_radius(primitive, metric, ops, predicate, mode, accumulator, stack_capacity,
                  block_dim, cache_bounds, packed_nodes, group_leaves):
     if not 1 <= stack_capacity <= STACK_CAPACITY or not 1 <= block_dim <= 1024:
         raise ValueError("invalid stack capacity or block dimension")
-    ops = bind_metric(primitive, metric)
     Query, Geometry = ops.query_type, primitive.data_type
     Context = make_struct("RadiusContext", {"query": Query, "geometry": Geometry,
                                            "initial": wp.float32})
