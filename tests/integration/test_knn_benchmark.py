@@ -4,10 +4,35 @@ import csv
 
 import numpy as np
 import pytest
+import warp as wp
 
 from benchmarks.adapters import sengi
+from benchmarks.assets import Geometry
+from benchmarks.cases import Case
 from benchmarks.cli import main
+from benchmarks.execution import Job, Timing
 from benchmarks.queries import validation
+
+
+@pytest.mark.parametrize("dimension", [2, 3])
+def test_point_knn_uses_squared_caps_and_scores(dimension):
+    if not wp.is_cuda_available():
+        pytest.skip("benchmark adapter requires CUDA")
+    points = np.zeros((3, dimension), dtype=np.float32)
+    points[:, 0] = [0.0, 2.0, 3.0]
+    name = f"points{dimension}"
+    geometry = Geometry(name, "3", name, {"points": points})
+    case = Case("knn", name, "3", workload="uniform", batch_size=2, parameters={"k": 3})
+    inputs = {
+        "points": points[[0, 0]],
+        "radii": np.array([4.0, 3.0], dtype=np.float32),
+    }
+    ((_, result, _, _),) = sengi.execute(geometry, [Job(case, inputs, "fixture")],
+                                         Timing(builder="lbvh", repeats=1))
+    np.testing.assert_array_equal(result["status"], [1, 1])
+    np.testing.assert_array_equal(result["count"], [2, 1])
+    np.testing.assert_array_equal(result["distance"], [[0.0, 4.0, np.inf], [0.0, np.inf, np.inf]])
+    np.testing.assert_array_equal(result["id"], [[0, 1, -1], [0, -1, -1]])
 
 
 @pytest.mark.parametrize("failure_stage", ["prepare", "execute", "validate", None])

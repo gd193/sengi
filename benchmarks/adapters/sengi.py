@@ -1,6 +1,6 @@
 """Sengi query bindings over indexes and Warp arrays resident on the target device."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from time import perf_counter
 from typing import Any
 
@@ -42,6 +42,20 @@ from sengi.warp.launch import ArrayQuery, bind_query, cache_query, struct_arrays
 from . import sah_cache
 from ._timing import bind_kernel, describe, dtypes, measure
 
+@wp.func
+def _squared_units(value: float):
+    return value
+
+
+@dataclass(frozen=True)
+class _SquaredEuclidean(Euclidean):
+    """Use the point kNN benchmark's squared caps and scores."""
+
+    def bind(self, primitive):
+        ops = super().bind(primitive)
+        return replace(ops, to_score=_squared_units, to_distance=_squared_units)
+
+
 PRIMITIVES = {
     "points2": Points(2),
     "points3": Points(3),
@@ -51,6 +65,7 @@ PRIMITIVES = {
     "edges": SilhouetteEdges(),
 }
 METRICS = {"euclidean": Euclidean(), "angular": Angular()}
+_POINT_KNN_METRIC = _SquaredEuclidean()
 RAY_MODES = {
     "first_hit": "first",
     "any_hit": "any",
@@ -212,6 +227,8 @@ def bound_query(case, spec, block_dim=None):
         )
     if query == "knn":
         kwargs = {}
+        if case.metric == "euclidean" and spec.primitive in (PRIMITIVES["points2"], PRIMITIVES["points3"]):
+            metric = _POINT_KNN_METRIC
         for key in ("cache_bounds", "packed_nodes", "group_leaves"):
             if key in params:
                 kwargs[key] = params[key]
