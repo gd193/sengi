@@ -1,7 +1,11 @@
 #pragma once
-#include "../../../geometry/native/determinant.h"
+#include "determinant.h"
 
 namespace bvh {
+
+CUDA_CALLABLE inline wp::vec3 axis_direction(int i) {
+    return wp::vec3(float(i == 0), float(i == 1), float(i == 2));
+}
 
 struct CoordinateDifference {
     wp::vec3 end, start;
@@ -146,9 +150,10 @@ double exact_det3(const CoordinateDifference &a, const CoordinateDifference &b,
 template <bool Unroll>
 CUDA_CALLABLE inline DeterminantEstimate<double> wide_det3(const CoordinateDifference &a,
                                                           const CoordinateDifference &b,
-                                                          const CoordinateDifference &c) {
+                                                          const CoordinateDifference &c,
+                                                          double relative_error = 0x1p-40) {
     auto result = estimate_det3(a.value<double>(), b.value<double>(), c.value<double>());
-    if (result.error > 0x1p-40 * wp::abs(result.value)) {
+    if (result.error > relative_error * wp::abs(result.value)) {
         result.value = exact_det3<Unroll>(a, b, c);
         // The signed accumulator converts at most 39 nonnegative bins.
         result.error = 0x1p-45 * wp::abs(result.value);
@@ -178,6 +183,19 @@ int exact_plane_parameter(const CoordinateDifference &a, const CoordinateDiffere
     if (limit != 0.0)
         expansion.add_det(a, b, direction, -limit);
     return expansion.sign();
+}
+
+struct PlaneNormalEstimate {
+    wp::vec3d value, error;
+};
+
+template <bool Unroll, class Face>
+CUDA_CALLABLE inline PlaneNormalEstimate plane_normal(const Face &face, double relative_error = 0x1p-40) {
+    const auto ab = face.edge(0), bc = face.edge(1);
+    const auto x = wide_det3<Unroll>(ab, bc, {axis_direction(0), {}}, relative_error);
+    const auto y = wide_det3<Unroll>(ab, bc, {axis_direction(1), {}}, relative_error);
+    const auto z = wide_det3<Unroll>(ab, bc, {axis_direction(2), {}}, relative_error);
+    return {{x.value, y.value, z.value}, {x.error, y.error, z.error}};
 }
 
 } // namespace bvh

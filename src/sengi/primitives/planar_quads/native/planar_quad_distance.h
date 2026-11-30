@@ -53,7 +53,7 @@ inline
 #endif
 wp::vec3d refine_planar_quad_projection(const wp::vec3 &p, const PlanarQuad &face) {
     const wp::vec3d q(p), a(face.a), b(face.b), c(face.c), d(face.d);
-    const auto normal = planar_quad_normal<true>(face);
+    const auto normal = plane_normal<true>(face);
     const auto ab = face.edge(0), bc = face.edge(1);
     const auto abs_n = wp::abs(normal.value);
     auto n = normal.value;

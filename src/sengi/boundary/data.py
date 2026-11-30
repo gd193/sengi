@@ -213,7 +213,9 @@ class PreparedFeaturePrimitive(BoundaryPreparationPrimitive[H, D, I, P, CH],
     """Primitive with both core preparation and silhouette features."""
 
 
-CONE_VISIBILITY_HEADERS = package_headers("boundary", "silhouette.h")
+CONE_VISIBILITY_HEADERS = package_headers(
+    "boundary", "silhouette.h", dependencies=("geometry/native/cone_height.h",),
+)
 
 
 @wp.func_native("return bvh::cone_may_have_silhouette(viewpoint, node, tree.node_lower, tree.node_upper, meta.node_cone_sin_cos, meta.node_cone_axis, meta.node_cone_radius);")

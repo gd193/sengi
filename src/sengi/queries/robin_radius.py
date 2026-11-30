@@ -8,7 +8,7 @@ from warp.types import type_is_struct
 
 from sengi.metrics.robin import (
     CoarseNode, CoefficientMeta, ConvertedScores, DataFeature, DataNode, FusedNode, RangeLeaf,
-    RefinedNode, ResumableFusedNode, RobinOps, bind_robin_metric,
+    ResumableFusedNode, RobinOps, bind_robin_metric,
 )
 from sengi.warp.native import native_record_providers
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
@@ -67,7 +67,7 @@ def _make_robin_radius(primitive, ops, stack_capacity, block_dim):
     node_strategy, leaf_strategy, feature_strategy = ops.node, ops.leaf, ops.feature
     if isinstance(node_strategy, CoarseNode):
         coarse = node_strategy.bound
-    elif isinstance(node_strategy, (RefinedNode, ResumableFusedNode)):
+    elif isinstance(node_strategy, ResumableFusedNode):
         coarse = node_strategy.coarse.bound
     else:
         coarse = None
@@ -87,14 +87,6 @@ def _make_robin_radius(primitive, ops, stack_capacity, block_dim):
             state.failed = wp.where(bound >= 0.0, state.failed, True)
             state.limit = wp.min(state.limit, bound)
             return score, eligible, skip
-    elif isinstance(node_strategy, RefinedNode):
-        @wp.func
-        def bounds(ctx: Context, tree: DeviceTree, node: int, lower: wp.vec3, upper: wp.vec3, state: wp.ref[State]):
-            score = wp.static(coarse)(ctx.query, lower, upper, load_array(ctx.coefficients.node_bounds, node))
-            if score <= state.limit:
-                score = wp.static(node_strategy.refine)(ctx.query, tree, ctx.geometry,
-                    ctx.core, ctx.feature, ctx.coefficients, node)
-            return score, score < wp.inf, False
     elif isinstance(node_strategy, DataNode):
         @wp.func
         def bounds(ctx: Context, tree: DeviceTree, node: int, lower: wp.vec3, upper: wp.vec3, state: wp.ref[State]):
@@ -196,7 +188,6 @@ def _make_robin_radius(primitive, ops, stack_capacity, block_dim):
         device=radius, ops=ops, native_providers=tuple(native_record_providers(ops)),
         groups=(("core", Core), ("feature", Feature), ("meta", CoefficientMeta)),
         components=(("node", "visit" if isinstance(node_strategy, FusedNode) else
-                     "coarse_and_data" if isinstance(node_strategy, RefinedNode) else
                      "data" if isinstance(node_strategy, DataNode) else "coarse"),
                     ("feature", "data" if isinstance(feature_strategy, DataFeature) else "geometry"),
                     ("leaf", "data" if isinstance(leaf_strategy, RangeLeaf) else "primitive")))

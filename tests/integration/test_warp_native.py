@@ -981,17 +981,25 @@ def test_composed_binders_validate_native_declarations_before_merging(tmp_path):
 
 
 def test_robin_records_validate_native_declarations_at_construction():
-    ops = Euclidean().bind_robin(Segments2())
+    primitive = Segments2()
+    ops = Euclidean().bind_robin(primitive)
     surface = Euclidean().bind_robin(Triangles3())
+    Geometry = primitive.data_type
+
     @wp.func
     def convert(value: float):
         return value
+
+    @wp.func
+    def data_bound(query: wp.vec2, tree: DeviceTree, geometry: Geometry, core: BoundaryCore,
+                   feature: SilhouetteMeta, meta: CoefficientMeta, node: int):
+        return 0.0
 
     for record in (ops, ops.node, ops.node.coarse, ops.leaf, ops.feature, INDEXED_CONE,
                    surface.node, surface.leaf, surface.feature, ConvertedScores(convert, convert)):
         with pytest.raises(TypeError, match="native must be a NativeHeaders declaration"):
             replace(record, native=False)
     with pytest.raises(TypeError, match="native must be a NativeHeaders declaration"):
-        DataNode(ops.node.refine, native=False)
+        DataNode(data_bound, native=False)
     with pytest.raises(TypeError, match="native must be a NativeHeaders declaration"):
         FusedNode(surface.node.visit, native=False)

@@ -1,5 +1,6 @@
 #pragma once
 #include "planar_quad_distance.h"
+#include "../../../geometry/native/plane_height.h"
 
 namespace bvh {
 
@@ -11,20 +12,29 @@ struct PlanarQuadRobinGeometry {
 
     CUDA_CALLABLE static wp::vec3 anchor(const PlanarQuad &face) { return face.a; }
 
+    CUDA_CALLABLE static double refine_height(const wp::vec3 &p, const PlanarQuad &face, double relative_error) {
+        return refine_plane_height(p, face.a, face.b, face.c, relative_error);
+    }
+
     template <class Core>
     CUDA_CALLABLE static wp::vec3 normal(const Core &core, int slot) {
         return core.primitive_normal.data[slot];
     }
 
-    CUDA_CALLABLE static wp::vec2 vertex_distances(
-        const wp::vec3 &p, const wp::vec3 &view, const PlanarQuad &face) {
-        const auto db = face.b - p, dc = face.c - p, dd = face.d - p;
-        const float a = wp::dot(view, view), b = wp::dot(db, db), c = wp::dot(dc, dc), d = wp::dot(dd, dd);
+    template <typename T>
+    CUDA_CALLABLE static wp::vec_t<2, T> vertex_distances(
+        const wp::vec_t<3, T> &p, const wp::vec_t<3, T> &view, const PlanarQuad &face) {
+        const auto db = wp::vec_t<3, T>(face.b) - p;
+        const auto dc = wp::vec_t<3, T>(face.c) - p;
+        const auto dd = wp::vec_t<3, T>(face.d) - p;
+        const T a = wp::dot(view, view), b = wp::dot(db, db), c = wp::dot(dc, dc), d = wp::dot(dd, dd);
         return {wp::min(wp::min(a, b), wp::min(c, d)), wp::max(wp::max(a, b), wp::max(c, d))};
     }
 
-    CUDA_CALLABLE static float farthest_score(const wp::vec3 &p, const PlanarQuad &face) {
-        return vertex_distances(p, p - face.a, face)[1];
+    template <typename T = float>
+    CUDA_CALLABLE static T farthest_score(const wp::vec3 &p, const PlanarQuad &face) {
+        const wp::vec_t<3, T> point(p);
+        return vertex_distances(point, point - wp::vec_t<3, T>(face.a), face)[1];
     }
 
     CUDA_CALLABLE static float closest_score(const wp::vec3 &p, const PlanarQuad &face) {

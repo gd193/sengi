@@ -70,11 +70,6 @@ class DataNode(Generic[Q, D, CD, FD]):
     native: NativeHeaders | None = field(default=None, kw_only=True)
 
 @dataclass(frozen=True)
-class RefinedNode(DataNode[Q, D, CD, FD]):
-    coarse: CoarseNode[Q]
-
-
-@dataclass(frozen=True)
 class FusedNode(Generic[Q, D, CD, FD]):
     visit: WarpFunction[[Q, DeviceTree, D, CD, FD, CoefficientMeta, int, wp.vec3, wp.vec3, float],
                         tuple[float, float, bool, bool]]
@@ -130,7 +125,6 @@ def bind_robin_metric(primitive: PrIn, metric: RobinMetric[PrIn, Q, D, I, CD, FD
 
 @dataclass(frozen=True)
 class ConeGeometry(Generic[FD]):
-    visibility: WarpFunction[[wp.vec3, DeviceTree, FD, int], bool]
     angles: WarpFunction[[FD, int], wp.vec2]
     axis: WarpFunction[[FD, int], wp.vec3]
     radius: WarpFunction[[FD, int], float]

@@ -8,7 +8,7 @@ from jax.typing import ArrayLike
 import numpy as np
 import warp as wp
 
-from sengi.boundary.data import BoundaryCore, BoundaryCoreData, CONE_VISIBILITY_HEADERS, FeatureSchema, SilhouetteData, SilhouetteMeta, cone_visibility
+from sengi.boundary.data import BoundaryCore, BoundaryCoreData, FeatureSchema, SilhouetteData, SilhouetteMeta
 from sengi.metrics.robin import CoefficientMeta, ConeGeometry, FlatSurfaceAssembly
 from sengi.metrics.nearest import AdjacentNormalOps, EndpointOps, EuclideanOps, projected_euclidean
 from sengi.warp.contracts import SpaceSpec, WarpFunction, WarpType, as_warp_function, warp_struct
@@ -314,8 +314,8 @@ def cone_radius(meta: SilhouetteMeta, node: int) -> float:
     return meta.node_cone_radius[node]
 
 
-INDEXED_CONE = ConeGeometry(as_warp_function(cone_visibility), as_warp_function(cone_angles),
-                            as_warp_function(cone_axis), as_warp_function(cone_radius), native=CONE_VISIBILITY_HEADERS)
+INDEXED_CONE = ConeGeometry(as_warp_function(cone_angles), as_warp_function(cone_axis),
+                            as_warp_function(cone_radius))
 
 
 def specialize_indexed_surface(assembly: FlatSurfaceAssembly, geometry, policy: str):

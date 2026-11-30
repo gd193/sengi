@@ -86,7 +86,11 @@ can cross JIT and vmap boundaries.
 
 Ordinary candidate queries use status `1` for a match, `0` for a miss and
 `-1` for invalid inputs or traversal failure. Ray intervals and distance caps
-are closed. A first-hit ray may return any face at the earliest hit time.
+are closed. A first-hit ray may return any face tied for the earliest
+computed hit time. Triangle hit times are poorly conditioned near parallel
+incidence. Even at oblique incidence, rounding the difference between the
+ray origin and a face vertex can erase offsets that distinguish two hit
+times. Triangle first-hit ordering therefore has no fixed few-ulp guarantee.
 Ray origins and directions must have matching batch shapes. Ray interval
 bounds and excluded face IDs broadcast over that shape.
 Ray binders use the space’s slab strategy. The 3D first-hit strategy uses
@@ -167,6 +171,21 @@ source primitive order. Supply an optional maximum for interval bounds.
 Prepare new coefficient metadata when coefficients change and reuse the same
 index data and bound query.
 
+For Euclidean planar curves and flat surfaces, Robin radius returns the
+minimum of the cap, eligible feature distances, and the element objectives.
+Each objective is minimized over the distances reachable on that element.
+The radius can round in either direction. On ordinary-scale inputs, objective
+rounding is within a few float32 epsilons (epsilon = 2^-23) relative to the radius.
+As with the Euclidean projection, displacements below one epsilon times
+the input coordinate magnitude may be unresolved. Conservative factors
+apply to traversal bounds.
+
+The calculation requires finite float32 squared distances, including the
+farthest endpoint or vertex of a tested element. The precision target excludes
+extreme inputs, including underflow of squared separations, coefficient products,
+or the height-to-coefficient ratio, overflow of squared distances, and
+far-endpoint denominators arbitrarily close to zero.
+
 ## Extending queries
 
 A custom primitive implements the typed
@@ -243,7 +262,9 @@ A score that overflows float32 produces status `-1`.
 A nonparallel ray can report one event for each intersected face. The
 parameter interval is closed, coplanar rays report no isolated event, and
 count/all use the same top-left ownership rule as triangles on shared
-edges and corners. Signs for the projected edges and interval comparisons
+edges and corners. When a projected hit is indistinguishable from the edge
+or corner at float32 precision, the owning face can differ between
+primitive types. Signs for the projected edges and interval comparisons
 are refined on ambiguous inputs. Before rounding, the fast time estimate
 has relative error at most `2^-10`. Refined times are within one float32
 step of the correctly rounded time. Stored times are clamped to the
@@ -352,21 +373,65 @@ Use `Euclidean.with_robin_geometry(geometry)` to provide explicit geometry.
 The geometry record declares a `PlanarCurve` or `FlatSurface` model alongside
 typed face and feature accessors. Euclidean binds planar curves with two
 vertices per element in 2D and flat surfaces with at least three vertices
-per face in 3D. A surface model instantiates the metric's native templates
+per face in 3D. For a planar curve, the squared objective is
+`d * exp(2*h/(mu*d))` for squared distance `d`, unsigned height `h`, and
+coefficient `mu > 0`. The curve leaf clamps the stationary distance squared
+`2*h/mu` to the segment's distance interval and evaluates the unscaled
+objective. Its compensated determinant uses the packed endpoints to
+certify the height and score rounding. Axis-aligned segments obtain the
+height from the perpendicular coordinate. An infinite coefficient uses the
+Euclidean nearest-item score. Competitive witnesses outside the float32
+certificate recompute the height and distance interval in float64. A surface model instantiates the metric's native templates
 with policies for its face and feature layouts and declares their headers.
-The Euclidean leaf template calls three policy operations:
+The Euclidean leaf template uses the packed unit normal to bound the height
+and tests the effect of height and endpoint rounding on the radius. The
+witness uses the unscaled objective. The template calls `refine_height`
+when the packed data cannot certify the witness or the closest score rounds
+to zero. This policy operation accepts a relative error
+budget and computes the unsigned height in float64 from the original face
+coordinates, preserving exact contact. The
+template also uses three distance operations.
 `closest_score` returns the float32 squared distance to the face,
 `vertex_distances` returns the minimum and maximum float32 vertex squared
-distances, and `farthest_score` returns the maximum vertex squared distance
-when only that value is needed.
+distances, and `farthest_score<T>` returns the maximum vertex squared
+distance in the requested precision (float32 by default). The refined
+witness evaluates the objective and compares it with the current squared
+cap in float64 before returning a float32 score.
 Node refinement uses the space's embedded query so it shares the frame of
-the BVH boxes and feature cones. Leaf bounds use the primitive's coordinates.
+the BVH boxes and feature cones. The curve model's `ConeGeometry` provides
+the node's cone angles, axis, and enclosing radius. In both dimensions, the
+Euclidean metric subtracts the query from the box corners before averaging.
+The reduced cone height includes a rounding allowance and must be positive
+for cone-based feature skips or bound tightening. A surface node whose
+coefficients are all infinite can skip its features before evaluating the
+cone because the nearest incident face distance dominates.
+Leaf bounds use the primitive's coordinates.
 A custom metric can read the model and use the raw accessors to construct
 its own `RobinOps`.
 `RobinOps` and the Warp `CoefficientMeta` schema live in
 `sengi.metrics.robin`. Coefficient preparation stays in
 `sengi.boundary.robin`. Select the node, leaf, feature, and score strategy
 when constructing bound operations.
+
+Custom Robin policies migrating from `RefinedNode` use
+`ResumableFusedNode(visit, coarse, native=headers)`. Pass the same
+`CoarseNode` as `coarse` so deferred nodes can resume from its admissible
+score. The new Warp `visit` callback receives the box and current limit.
+It runs the coarse test, then refines eligible nodes. A policy whose
+refinement supplies only a lower bound can use the following callback body.
+
+```python
+score = coarse_bound(query, lower, upper, meta.node_bounds[node])
+if score > best:
+    return score, best, False, False
+score = refine(query, tree, geometry, core, feature, meta, node)
+return score, best, False, score < wp.inf
+```
+
+The four results are the node score, the updated limit, whether the
+traversal can skip feature tests, and whether the node is eligible.
+Declare the refinement's native headers in `headers`.
+
 Custom selected-result policies and radius accumulators use decorated Warp
 structs for their result and state types, respectively.
 

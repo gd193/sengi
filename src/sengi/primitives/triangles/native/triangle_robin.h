@@ -1,5 +1,6 @@
 #pragma once
 #include "triangle_nearest.h"
+#include "../../../geometry/native/plane_height.h"
 
 namespace bvh {
 
@@ -17,24 +18,28 @@ struct TriangleRobinGeometry {
 
     CUDA_CALLABLE static inline wp::vec3 anchor(const Face &face) { return face.a; }
 
+    CUDA_CALLABLE static double refine_height(const wp::vec3 &p, const Face &face, double relative_error) {
+        return refine_plane_height(p, face.a, face.b, face.c, relative_error);
+    }
+
     template <class Core>
     CUDA_CALLABLE static inline wp::vec3 normal(const Core &core, int slot) {
         return core.primitive_normal.data[slot];
     }
 
-    CUDA_CALLABLE static inline wp::vec2 vertex_distances(const wp::vec3 &p, const wp::vec3 &view,
-                                                         const Face &face) {
-        const float da2 = wp::dot(view, view);
-        const float db2 = wp::dot(face.b - p, face.b - p);
-        const float dc2 = wp::dot(face.c - p, face.c - p);
-        return wp::vec2(wp::min(da2, wp::min(db2, dc2)), wp::max(da2, wp::max(db2, dc2)));
+    template <typename T>
+    CUDA_CALLABLE static inline wp::vec_t<2, T> vertex_distances(
+        const wp::vec_t<3, T> &p, const wp::vec_t<3, T> &view, const Face &face) {
+        const auto db = wp::vec_t<3, T>(face.b) - p;
+        const auto dc = wp::vec_t<3, T>(face.c) - p;
+        const T a = wp::dot(view, view), b = wp::dot(db, db), c = wp::dot(dc, dc);
+        return {wp::min(a, wp::min(b, c)), wp::max(a, wp::max(b, c))};
     }
 
-    CUDA_CALLABLE static inline float farthest_score(const wp::vec3 &p, const Face &face) {
-        const wp::vec3 da = face.a - p;
-        const wp::vec3 db = face.b - p;
-        const wp::vec3 dc = face.c - p;
-        return wp::max(wp::dot(da, da), wp::max(wp::dot(db, db), wp::dot(dc, dc)));
+    template <typename T = float>
+    CUDA_CALLABLE static inline T farthest_score(const wp::vec3 &p, const Face &face) {
+        const wp::vec_t<3, T> point(p);
+        return vertex_distances(point, point - wp::vec_t<3, T>(face.a), face)[1];
     }
 
     CUDA_CALLABLE static inline float closest_score(const wp::vec3 &p, const Face &face) {

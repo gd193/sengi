@@ -12,6 +12,7 @@ from sengi.boundary.indexed import (
     indexed_normal, indexed_silhouette, specialize_indexed_surface,
 )
 from sengi.metrics.robin import FlatSurface, FlatSurfaceAssembly, RobinGeometryOps
+from sengi.geometry.plane import facet_normals
 from sengi.geometry.space import Space3
 from sengi.primitives.triangles.types import TrianglesArrays3, TrianglesData3, TriangleItem3
 from sengi.warp.contracts import as_warp_function
@@ -26,13 +27,7 @@ from sengi.warp.native import package_headers
 
 def triangle_metadata(facets):
     """Measure indexed triangles in float64 before packing boundary metadata."""
-    a, b, c = np.asarray(facets, np.float64).transpose(1, 0, 2)
-    ab, bc, ca = b - a, c - b, a - c
-    # Include the shortest edge to preserve normals when two vertices are close.
-    ab2, bc2, ca2 = (np.einsum("ij,ij->i", edge, edge) for edge in (ab, bc, ca))
-    use_ca = (ca2 < ab2) & (ca2 < bc2)
-    cross = np.cross(ab, bc)
-    cross[use_ca] = np.cross(bc[use_ca], ca[use_ca])
+    cross = facet_normals(np.asarray(facets, np.float32))
     lengths = np.linalg.norm(cross, axis=1)
     area = 0.5 * lengths
     normal = cross / np.where(lengths[:, None] > 0, lengths[:, None], 1.)
@@ -83,7 +78,9 @@ def measure():
 _ROBIN_HEADERS = package_headers(
     "primitives/triangles", "triangle_robin.h",
     dependencies=("primitives/triangles/native/triangle_nearest.h", "primitives/triangles/native/triangle_distance.h",
-                  "geometry/native/box_distance.h", "geometry/native/rounding.h"),
+                  "geometry/native/box_distance.h", "geometry/native/rounding.h",
+                  "geometry/native/plane_height.h", "geometry/native/filtered_determinant.h",
+                  "geometry/native/determinant.h"),
 ).merged(CONE_VISIBILITY_HEADERS)
 
 

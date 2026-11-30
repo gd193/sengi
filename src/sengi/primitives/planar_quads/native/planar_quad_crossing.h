@@ -177,7 +177,7 @@ int refine_planar_quad_classification(PlanarQuad face, wp::vec3 point) {
     const wp::vec3 axis_x(1.f, 0.f, 0.f);
     const double distance = robust_det3(ab, bc, offset);
     if (distance == 0.0) {
-        const auto n = planar_quad_normal<false>(face).value;
+        const auto n = plane_normal<false>(face).value;
         const auto m = wp::abs(n);
         const int axis = m[0] >= m[1] && m[0] >= m[2] ? 0 : m[1] >= m[2] ? 1 : 2;
         return planar_quad_contains_projection(face, point, {axis_direction(axis), {}},

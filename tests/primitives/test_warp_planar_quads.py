@@ -316,6 +316,146 @@ def test_sampling_weights_for_cancellation_in_area_vector():
     np.testing.assert_allclose(np.asarray(pdf) * area, .5, rtol=2e-7)
 
 
+@pytest.mark.parametrize("primitive", [Triangles3(), PlanarQuads3()])
+@pytest.mark.parametrize("scale", [0.25, 1., 4.])
+def test_robin_refines_the_plane_height_near_contact(primitive, scale):
+    vertices = scale * np.array([[x, y, 3*x] for x, y in [(-2, -1), (2, -1), (2, 1), (-2, 1)]])
+    faces = [[0, 1, 2], [0, 2, 3]] if isinstance(primitive, Triangles3) else [[0, 1, 2, 3]]
+    source = primitive.indexed(vertices, faces)
+    index = bvh.build(primitive, source)
+    robin = prepare_robin(prepare_boundary(index, source), 1. / scale)
+    x = 94 * 2.**-24
+    points = scale * np.array([[0, 0, 0], [x, -.75, 3*x], [0, 0, 2.**-20]])
+    radii, statuses = robin_radius.bind(index.spec)(robin, points, scale)
+    np.testing.assert_array_equal(statuses, [1, 1, 1])
+    np.testing.assert_allclose(radii[:2], 0., atol=6. * scale * np.finfo(np.float32).eps)
+    height = 2.**-20 / np.sqrt(10.)
+    np.testing.assert_allclose(radii[2], scale * np.sqrt(6.75 * height), rtol=4e-6, atol=0.)
+
+
+@pytest.mark.parametrize("primitive", [Triangles3(), PlanarQuads3()])
+@pytest.mark.parametrize(("slope", "center", "width", "point", "offset"), [
+    (3, 0, 2, (0.34375, -0.625, 3 * 0.34375 - 129 * 2.**-20), 129 * 2.**-20),
+    (3, 0, 2, (0, 0.25, 2.**-13), 2.**-13),
+    (3, 0, 2, (-0.65625, -0.625, -1.96875 + 2.**-22), 2.**-22),
+    (31, 2, 0.25, (2, 2.25, 2 + 2.**-19), 2.**-19),
+])
+def test_robin_certifies_near_surface_witnesses(primitive, slope, center, width, point, offset):
+    vertices = np.array([
+        [center + x, center + y, center + slope * x]
+        for x, y in [(-width, -1), (width, -1), (width, 1), (-width, 1)]
+    ], np.float32)
+    faces = [[0, 1, 2], [0, 2, 3]] if isinstance(primitive, Triangles3) else [[0, 1, 2, 3]]
+    source = primitive.indexed(vertices, faces)
+    index = bvh.build(primitive, source)
+    metadata = prepare_robin(prepare_boundary(index, source), 1.)
+    radius, status = robin_radius.bind(index.spec)(metadata, np.asarray(point, np.float32), 1.)
+
+    # The stationary distance is reachable on the face in every case.
+    height = offset / np.hypot(slope, 1)
+    expected = np.sqrt(6.75 * height)
+    tolerance = np.finfo(np.float32).eps * np.max(np.abs(vertices))
+    np.testing.assert_array_equal(status, 1)
+    np.testing.assert_allclose(radius, expected, atol=tolerance, rtol=0.)
+
+
+@pytest.mark.parametrize("primitive", [Triangles3(), PlanarQuads3()])
+@pytest.mark.parametrize("closed_prism", [False, True])
+def test_robin_refines_farthest_vertex_witnesses_around_cap(primitive, closed_prism):
+    if closed_prism:
+        width = 2.**-10
+        sx, sy = 3., 2.
+        bottom = np.array([[1 + x, y, sx*x + sy*y]
+                           for x, y in [(-width, -width), (width, -width),
+                                        (width, width), (-width, width)]], np.float32)
+        vertices = np.concatenate((bottom, bottom + np.array([0, 0, .25], np.float32)))
+        faces = np.array([[3, 2, 1, 0], [4, 5, 6, 7], [0, 1, 5, 4],
+                          [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]])
+        active = 0
+        point = np.array([1., 0., 2.**-18], np.float32)
+        coefficient = np.float32(0.039932411164045334)
+        cap = 1.
+    else:
+        sx, sy = .25, .125
+        axis = np.array([-256., -1., 1., 256.]) / 32
+        vertices = np.array([[x, y, sx*x + sy*y] for y in axis for x in axis], np.float32)
+        faces = np.array([[4*y + x, 4*y + x + 1, 4*y + x + 5, 4*y + x + 4]
+                          for y in range(3) for x in range(3)])
+        active = 4
+        point = np.array([0., 0., 2.**-8], np.float32)
+        coefficient = np.float32(1.7236328125)
+        cap = 7.5
+
+    height = float(point[2]) / np.sqrt(1 + sx*sx + sy*sy)
+    farthest = np.max(np.sum((vertices[faces[active]].astype(np.float64) - point)**2, axis=1))
+    scale = float(coefficient) * farthest
+    assert height < scale < 3 * height
+    expected = np.sqrt(farthest) * scale / (scale - height)
+    tolerance = np.finfo(np.float32).eps * np.max(np.abs(vertices))
+    caps = np.array([expected - 2*tolerance, expected + 2*tolerance, cap], np.float32)
+
+    coefficients = np.zeros(len(faces), np.float32)
+    coefficients[active] = coefficient
+    if isinstance(primitive, Triangles3):
+        faces = faces[:, [[0, 1, 2], [0, 2, 3]]].reshape(-1, 3)
+        coefficients = np.repeat(coefficients, 2)
+    source = primitive.indexed(vertices, faces)
+    index = bvh.build(primitive, source)
+    metadata = prepare_robin(prepare_boundary(index, source), coefficients)
+    radii, statuses = robin_radius.bind(index.spec)(metadata, np.tile(point, (len(caps), 1)), caps)
+
+    np.testing.assert_array_equal(statuses, 1)
+    np.testing.assert_array_equal(radii[0], caps[0])
+    np.testing.assert_allclose(radii[1:], expected, atol=tolerance, rtol=0.)
+
+
+@pytest.mark.parametrize("primitive", [Triangles3(), PlanarQuads3()])
+@pytest.mark.parametrize(("z", "z_query", "mu", "cap"), [
+    (0., .01, .5, .36742315),
+    (0., .005, 1., .25),
+    (1., 1.001129150390625, .25, .7),
+], ids=["stationary-tight-cap", "stationary", "farthest-vertex"])
+def test_robin_returns_unscaled_face_radius(primitive, z, z_query, mu, cap):
+    if z == 0.:
+        vertices = np.array([[-1, -1, z], [1, -1, z], [1, 1, z], [-1, 1, z]], np.float32)
+        faces = np.array([[0, 1, 2, 3]])
+        active = 0
+    else:
+        axis = [-.75, -.0625, .0625, .75]
+        vertices = np.array([[x, y, z] for y in axis for x in axis], np.float32)
+        faces = np.array([[4*y + x, 4*y + x + 1, 4*y + x + 5, 4*y + x + 4]
+                          for y in range(3) for x in range(3)])
+        active = 4
+
+    point = np.array([0., 0., z_query], np.float32)
+    height = float(point[2]) - z
+    far2 = np.max(np.sum((vertices[faces[active]].astype(np.float64) - point)**2, axis=1))
+    if z == 0.:
+        assert height**2 < 3*height/mu < far2
+        expected = np.sqrt(6.75 * height / mu)
+    else:
+        assert height < mu*far2 < 3*height
+        expected = np.sqrt(far2) * (mu*far2) / (mu*far2 - height)
+
+    tolerance = 2*np.finfo(np.float32).eps * expected
+    caps = np.array([expected - 3*tolerance, expected + 3*tolerance, cap], np.float32)
+    coefficients = np.zeros(len(faces), np.float32)
+    coefficients[active] = mu
+    if isinstance(primitive, Triangles3):
+        faces = faces[:, [[0, 1, 2], [0, 2, 3]]].reshape(-1, 3)
+        coefficients = np.repeat(coefficients, 2)
+    source = primitive.indexed(vertices, faces)
+    index = bvh.build(primitive, source)
+    metadata = prepare_robin(prepare_boundary(index, source), coefficients)
+    radii, statuses = robin_radius.bind(index.spec)(metadata, np.tile(point, (len(caps), 1)), caps)
+
+    np.testing.assert_array_equal(statuses, 1)
+    np.testing.assert_array_equal(radii[0], caps[0])
+    np.testing.assert_allclose(radii[1:], np.minimum(expected, caps[1:]), atol=tolerance, rtol=0.)
+    if cap < expected:
+        np.testing.assert_array_equal(radii[2], caps[2])
+
+
 def test_robin_face_thresholds_against_analytic_surface_objective():
     from sengi.metrics.robin import CoefficientMeta
 

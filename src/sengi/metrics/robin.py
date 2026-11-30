@@ -89,16 +89,6 @@ class DataNode(Generic[Q, D, CD, FD]):
 
 
 @dataclass(frozen=True)
-class RefinedNode(DataNode[Q, D, CD, FD]):
-    coarse: CoarseNode[Q]
-
-    def __post_init__(self):
-        super().__post_init__()
-        if not isinstance(self.coarse, CoarseNode):
-            raise TypeError("RefinedNode requires a CoarseNode")
-
-
-@dataclass(frozen=True)
 class FusedNode(Generic[Q, D, CD, FD]):
     visit: WarpFunction[[Q, DeviceTree, D, CD, FD, CoefficientMeta, int, wp.vec3, wp.vec3, float],
                         tuple[float, float, bool, bool]]
@@ -219,7 +209,6 @@ def _bind_robin_metric(primitive, metric):
 
 @dataclass(frozen=True)
 class ConeGeometry(Generic[FD]):
-    visibility: WarpFunction[[wp.vec3, DeviceTree, FD, int], bool]
     angles: WarpFunction[[FD, int], wp.vec2]
     axis: WarpFunction[[FD, int], wp.vec3]
     radius: WarpFunction[[FD, int], float]
@@ -227,7 +216,6 @@ class ConeGeometry(Generic[FD]):
 
     def __post_init__(self):
         resolve_native_headers(self)
-        as_warp_function(self.visibility)
         as_warp_function(self.angles)
         as_warp_function(self.axis)
         as_warp_function(self.radius)
@@ -325,6 +313,13 @@ _SURFACE_HEADERS = package_headers(
     "metrics", "surface_robin.h", dependencies=(
         "geometry/native/box_distance.h", "geometry/native/rounding.h",
         "bvh/traversal/native/traversal.h",
+        "geometry/native/cone_height.h",
+    ),
+)
+_CONE_HEADERS = package_headers("geometry", "cone_height.h")
+_CURVE_HEADERS = package_headers(
+    "metrics", "curve_robin.h", dependencies=(
+        "geometry/native/filtered_determinant.h", "geometry/native/determinant.h",
     ),
 )
 
@@ -370,7 +365,7 @@ def bind_euclidean_robin(primitive, nearest, geometry):
     if isinstance(model, PlanarCurve):
         if Vec is not wp.vec2 or geometry.vertex_count != 2:
             raise TypeError("PlanarCurve requires 2D points and two vertices per element")
-        node, leaf = _planar_curve_robin(geometry, primitive, coarse, nearest, model.cone)
+        node, leaf = _planar_curve_robin(geometry, primitive, nearest, coarse, model.cone)
     else:
         if Vec is not wp.vec3 or geometry.vertex_count < 3:
             raise TypeError("FlatSurface requires 3D points and at least three vertices per face")
@@ -395,67 +390,81 @@ def bind_euclidean_robin(primitive, nearest, geometry):
                     valid, node, leaf, feature,
                     ConvertedScores(nearest.to_score, nearest.to_distance, nearest_native))
 
-def _planar_curve_robin(geometry, primitive, coarse, nearest, cone):
+def _planar_curve_robin(geometry, primitive, nearest, coarse, cone):
     node_bound, evaluate_item = coarse.bound, nearest.evaluate_item
     embed_point = primitive.space.embed_point
     Geometry, Core, Feature = primitive.data_type, geometry.core_type, geometry.feature_type
-    Item, vertex = primitive.item_type, geometry.vertex
-    visibility, cone_angles, cone_axis, cone_radius = cone.visibility, cone.angles, cone.axis, cone.radius
+    load, vertex = geometry.load_face, geometry.vertex
+    cone_angles, cone_axis, cone_radius = cone.angles, cone.axis, cone.radius
+
+    @wp.func_native("return bvh::cone_height(relative_lower, relative_upper, extent, axis, angles, radius);")
+    def cone_height(relative_lower: wp.vec3, relative_upper: wp.vec3, extent: wp.vec3,
+                    axis: wp.vec3, angles: wp.vec2, radius: float) -> float: ...
 
     @wp.func
-    def bound_with_data(query: wp.vec2, tree: DeviceTree, geometry: Geometry, core: Core,
-                        feature: Feature, meta: CoefficientMeta, node: int):
-        lower, upper = tree.node_lower[node], tree.node_upper[node]
-        box2 = node_bound(query, lower, upper, meta.node_bounds[node])
-        point = wp.static(embed_point)(query)
-        coefficient = meta.node_bounds[node][1]
-        if coefficient == 0.0:
-            return wp.where(wp.static(visibility)(point, tree, feature, node), box2, wp.inf)
+    def visit_node(query: wp.vec2, tree: DeviceTree, geometry: Geometry, core: Core,
+                   feature: Feature, meta: CoefficientMeta, node: int,
+                   lower: wp.vec3, upper: wp.vec3, best: float):
+        bounds = meta.node_bounds[node]
+        box2 = node_bound(query, lower, upper, bounds)
+        if box2 > best:
+            return box2, best, False, False
+        coefficient = bounds[1]
         angles = wp.static(cone_angles)(feature, node)
-        if angles[0] < 0.0 or angles[1] <= 0.0 or wp.isinf(coefficient):
-            return box2
-        view = .5*(lower+upper)-point
-        axis = wp.static(cone_axis)(feature, node)
-        projection = wp.dot(axis, view)
-        extent = .5*(upper-lower)
-        gap = wp.abs(projection)-wp.dot(wp.abs(axis), extent)
-        if gap <= 0.0:
-            return box2
-        radius = wp.static(cone_radius)(feature, node)
-        h = gap*angles[1]-angles[0]*(wp.length(view-projection*axis)+radius)-4e-6*(wp.length(view)+radius)
+        if angles[0] < 0.0:
+            return box2, best, False, coefficient > 0.0
+        if angles[1] <= 0.0 or wp.isinf(coefficient):
+            return box2, best, False, True
+        point = wp.static(embed_point)(query)
+        relative_lower, relative_upper = lower - point, upper - point
+        h = cone_height(relative_lower, relative_upper, .5*(upper-lower),
+                        wp.static(cone_axis)(feature, node), angles, wp.static(cone_radius)(feature, node))
         if not (h > 0.0 and wp.isfinite(h)):
-            return box2
-        far = wp.max(wp.abs(lower-point), wp.abs(upper-point))
-        distance2 = wp.clamp(2.0*(h/coefficient), box2, wp.dot(far, far))
-        bound = distance2*wp.exp(2.0*h/(coefficient*distance2))*0.999996
-        return wp.max(box2, bound)
+            return box2, best, False, True
+        if coefficient == 0.0 or 5.4*h > coefficient*best:
+            return box2, best, False, False
+        far = wp.max(wp.abs(relative_lower), wp.abs(relative_upper))
+        far2 = wp.dot(far, far)*1.000002
+        stationary2 = 2.0*(h/coefficient)*0.999999
+        distance2 = wp.clamp(stationary2, box2, far2)
+        if not (distance2 > 0.0 and wp.isfinite(stationary2)):
+            return box2, best, True, True
+        # Limit the lower-bound exponent before exp can overflow. The power
+        # and the inward score rounding both stay below the true objective.
+        exponent = wp.min(80.0, (stationary2/distance2)*0.999999)
+        bound = (distance2*0.999996)*wp.exp(exponent)
+        score = wp.max(box2, bound)
+        # A positive cone height excludes opposite signs at every feature.
+        return score, best, True, score < wp.inf
+
+    @wp.func_native("return bvh::curve_robin(query, a, b, coefficient, best);")
+    def witness(query: wp.vec2, a: wp.vec2, b: wp.vec2,
+                coefficient: float, best: float) -> float: ...
 
     @wp.func
-    def primitive_bound(query: wp.vec2, item: Item, coefficient: float):
-        if coefficient == 0.0:
-            return wp.inf
-        closest, near2 = wp.static(evaluate_item)(query, item, wp.inf)
-        if not wp.isfinite(near2):
-            return wp.nan
-        if wp.isinf(coefficient) or near2 == 0.0:
-            return near2
-        start, end = wp.static(vertex)(item, 0), wp.static(vertex)(item, 1)
-        edge = end-start
-        normal = wp.vec2(edge[1], -edge[0])/wp.length(edge)
-        height = wp.abs(wp.dot(query-start, normal))
-        if height == 0.0:
-            return near2
-        a, b = query-start, query-end
-        far2 = wp.max(wp.dot(a, a), wp.dot(b, b))
-        distance2 = wp.clamp(2.0*(height/coefficient), near2, far2)
-        bound = distance2*wp.exp(2.0*height/(coefficient*distance2))*0.999996
-        return wp.max(near2, bound)
+    def bound_range(query: wp.vec2, geometry: Geometry, core: Core, meta: CoefficientMeta,
+                    offset: int, count: int, limit: float):
+        best = limit
+        for slot in range(offset, offset + count):
+            coefficient = meta.primitive_bounds[slot][1]
+            if coefficient > 0.0:
+                item = wp.static(load)(geometry, slot)
+                if wp.isinf(coefficient):
+                    _, score = wp.static(evaluate_item)(query, item, wp.inf)
+                    if not (score >= 0.0):
+                        return wp.nan
+                    best = wp.min(best, score)
+                else:
+                    best = wp.static(witness)(query, wp.static(vertex)(item, 0),
+                                              wp.static(vertex)(item, 1),
+                                              coefficient, best)
+        return best
 
     return (
-        RefinedNode(as_warp_function(bound_with_data), coarse,
-                    native=merge_native_headers(resolve_native_headers(cone), coarse.native,
-                                                resolve_native_headers(primitive.space))),
-        ItemLeaf(as_warp_function(primitive_bound), merge_native_headers(
-            resolve_native_headers(geometry), resolve_native_headers(nearest))),
+        ResumableFusedNode(as_warp_function(visit_node), coarse,
+                          native=merge_native_headers(_CONE_HEADERS, resolve_native_headers(cone), coarse.native,
+                                                      resolve_native_headers(primitive.space))),
+        RangeLeaf(as_warp_function(bound_range), merge_native_headers(
+            resolve_native_headers(geometry), resolve_native_headers(nearest), _CURVE_HEADERS)),
     )
 

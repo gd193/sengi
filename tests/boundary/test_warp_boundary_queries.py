@@ -1,7 +1,7 @@
 """Boundary measure/PDF contracts and dimension-specific Robin bounds."""
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from collections import namedtuple
-from typing import Any
+from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -16,13 +16,14 @@ from sengi.bvh.device_tree import DeviceTree
 from sengi.bvh import Config  # noqa: E402
 
 from sengi.primitives.points import Points3
+from sengi.primitives.planar_quads import PlanarQuads3
 from sengi.primitives.segments import Segments2
 from sengi.primitives.triangles import Triangles3
-from sengi.metrics.nearest import Angular, Euclidean
+from sengi.metrics.nearest import Angular, Euclidean, projected_euclidean
 from sengi.boundary.robin import prepare_robin, prepare_robin_coefficients
 from sengi.metrics.robin import (
     CoarseNode, CoefficientMeta, DataFeature, FlatSurface, GeometryFeature, ItemLeaf, PlanarCurve, RangeLeaf,
-    RefinedNode, ResumableFusedNode, RobinOps,
+    ResumableFusedNode, RobinOps,
 )
 from sengi.boundary.indexed import INDEXED_CONE, INDEXED_FEATURE_SCHEMA, feature_points
 from sengi.geometry.space import Space2, Space3
@@ -30,8 +31,12 @@ from sengi.boundary.data import BoundaryCore, ConePredicateFeatures, FeatureSche
 from sengi.boundary.sampling import MeasureOps, prepare_boundary_sample
 from sengi.queries.boundary_sample import RegionOps, bind as bind_boundary_sample
 from sengi.queries.robin_radius import bind as bind_robin_radius
+from sengi.queries.silhouette import bind as bind_silhouette
+from sengi.queries.star_radius import bind as bind_star_radius
 from sengi.primitives.triangles.types import TrianglesData3
+from sengi.warp.contracts import warp_struct
 from sengi.warp.native import NativeHeaders
+from tests.support._warp_device import device_payload, run_kernel
 
 
 @pytest.mark.parametrize("cone", [False, True])
@@ -173,19 +178,25 @@ struct ForeignFace {
     CUDA_CALLABLE static wp::vec3 anchor(const Face &face) { return face.a; }
     template <class Core>
     CUDA_CALLABLE static wp::vec3 normal(const Core &, int) { return wp::vec3(0.0f, 0.0f, 1.0f); }
+    CUDA_CALLABLE static double refine_height(const wp::vec3 &p, const Face &face, double) {
+        return wp::abs(double(p[2]) - double(face.a[2]));
+    }
     CUDA_CALLABLE static float closest_score(const wp::vec3 &p, const Face &face) {
         // The test point projects inside the face.
         const float dz = p[2] - face.a[2];
         return dz * dz;
     }
-    CUDA_CALLABLE static wp::vec2 vertex_distances(const wp::vec3 &p, const wp::vec3 &view, const Face &face) {
-        const float a = wp::dot(view, view);
-        const float b = wp::dot(p - face.b, p - face.b);
-        const float c = wp::dot(p - face.c, p - face.c);
-        return wp::vec2(wp::min(a, wp::min(b, c)), wp::max(a, wp::max(b, c)));
+    template <typename T>
+    CUDA_CALLABLE static wp::vec_t<2, T> vertex_distances(
+        const wp::vec_t<3, T> &p, const wp::vec_t<3, T> &view, const Face &face) {
+        const auto db = p - wp::vec_t<3, T>(face.b), dc = p - wp::vec_t<3, T>(face.c);
+        const T a = wp::dot(view, view), b = wp::dot(db, db), c = wp::dot(dc, dc);
+        return {wp::min(a, wp::min(b, c)), wp::max(a, wp::max(b, c))};
     }
-    CUDA_CALLABLE static float farthest_score(const wp::vec3 &p, const Face &face) {
-        return vertex_distances(p, p - face.a, face)[1];
+    template <typename T = float>
+    CUDA_CALLABLE static T farthest_score(const wp::vec3 &p, const Face &face) {
+        const wp::vec_t<3, T> point(p);
+        return vertex_distances(point, point - wp::vec_t<3, T>(face.a), face)[1];
     }
 };
 struct ForeignCone {
@@ -319,10 +330,9 @@ def test_robin_range_leaf_carries_foreign_node_headers_and_invalidates_after_edi
     np.testing.assert_array_equal(second(metadata, point, 3.), [1., 1.])
 
 
-@pytest.mark.parametrize("record_type", [RefinedNode, ResumableFusedNode])
-def test_robin_resume_strategy_requires_coarse_node(record_type):
+def test_robin_resume_strategy_requires_coarse_node():
     with pytest.raises(TypeError, match="CoarseNode"):
-        record_type(_ignore_robin_range, None)
+        ResumableFusedNode(_ignore_robin_range, None)
 
 
 @pytest.mark.parametrize("dimension", [2, 3])
@@ -458,6 +468,224 @@ def test_warp_robin_dimension_correct_bounds_and_dynamic_coefficients(dimension)
     actual, status = query(metadata, jnp.full((2, dimension), jnp.nan), jnp.array([1., -1.]))
     assert np.isnan(actual).all()
     np.testing.assert_array_equal(status, -1)
+
+
+@pytest.mark.parametrize("coefficient, far_endpoint", [(2., False), (.5, True)])
+def test_segment_robin_returns_unscaled_radius_at_closed_cap(coefficient, far_endpoint):
+    primitive = Segments2()
+    vertices = [[-8, 0], [-1, 0], [1, 0], [8, 0], [8, 10], [-8, 10]]
+    edges = [[i, (i + 1) % len(vertices)] for i in range(len(vertices))]
+    source = primitive.indexed(vertices, edges)
+    index = bvh.build(primitive, source)
+    coefficients = np.zeros(len(edges), np.float32)
+    coefficients[1] = coefficient
+    metadata = prepare_robin(prepare_boundary(index, source), coefficients)
+
+    height = .75
+    far2 = 1. + height**2
+    stationary2 = 2. * height / coefficient
+    assert (stationary2 > far2) == far_endpoint
+    assert stationary2 > height**2
+    distance2 = min(stationary2, far2)
+    expected = np.sqrt(distance2) * np.exp(height / (coefficient * distance2))
+    tolerance = 2. * np.finfo(np.float32).eps * expected
+    caps = np.array([expected - 3. * tolerance, expected + 3. * tolerance, 6.], np.float32)
+    radii, statuses = bind_robin_radius(index.spec)(
+        metadata, np.tile([0., height], (len(caps), 1)).astype(np.float32), caps,
+    )
+
+    np.testing.assert_array_equal(statuses, 1)
+    np.testing.assert_array_equal(radii[0], caps[0])
+    np.testing.assert_allclose(radii[1:], expected, atol=tolerance, rtol=0.)
+
+
+def test_segment_robin_cone_preserves_nearby_stationary_witness():
+    primitive = Segments2()
+    epsilon = 2.**-23
+    vertices = [(1 + i * epsilon, y * .006) for i in (1, 258) for y in range(-4, 5)]
+    edges = [(j + i, j + i + 1) for j in (0, 9) for i in range(8)]
+    source = primitive.indexed(vertices, edges)
+    index = bvh.build(primitive, source, builder="sah", config=Config(leaf_size_threshold=2))
+    metadata = prepare_robin(prepare_boundary(index, source), 1.)
+    point = np.array([1 - 28 * epsilon, .000125], np.float32)
+    height = 29 * epsilon
+    expected = np.sqrt(2. * np.e * height)
+    cap = np.float32(expected * 1.005)
+
+    radius, status = bind_robin_radius(index.spec)(metadata, point, cap)
+    np.testing.assert_array_equal(status, 1)
+    np.testing.assert_allclose(radius, expected, rtol=2. * epsilon, atol=0.)
+
+
+@pytest.mark.parametrize("upper_coefficient", [0., 1.], ids=["zero", "mixed"])
+def test_segment_cone_preserves_tangent_features(upper_coefficient):
+    primitive = Segments2()
+    xs = np.arange(-21, 22, 2) * .001
+    vertices = [(x, y) for y in (1., 1. + 19 * 2.**-23) for x in xs]
+    edges = [(j + i, j + i + 1) for j in (0, len(xs)) for i in range(len(xs) - 1)]
+    source = primitive.indexed(vertices, edges)
+    index = bvh.build(primitive, source, config=Config(leaf_size_threshold=2))
+    boundary = prepare_boundary(index, source)
+    coefficients = np.repeat(np.array([0., upper_coefficient], np.float32), len(xs) - 1)
+    metadata = prepare_robin(boundary, coefficients)
+    caps = np.array([.0008, .001, .0012, .0014, .002, .003, .004, .01], np.float32)
+    points = np.broadcast_to(np.array([0., 1.], np.float32), (len(caps), 2))
+
+    closest, distances, _, statuses = bind_silhouette(index.spec)(boundary, points, caps)
+    assert statuses[0] == 0
+    np.testing.assert_array_equal(statuses[1:], 1)
+    np.testing.assert_allclose(distances[1:], .001, rtol=2. * 2.**-23, atol=0.)
+    np.testing.assert_allclose(np.abs(closest[1:, 0]), .001, rtol=2. * 2.**-23, atol=0.)
+    np.testing.assert_array_equal(closest[1:, 1], 1.)
+
+    for query, data in ((bind_star_radius(index.spec), boundary),
+                        (bind_robin_radius(index.spec), metadata)):
+        radii, statuses = query(data, points, caps)
+        np.testing.assert_array_equal(statuses, 1)
+        np.testing.assert_array_equal(radii[0], caps[0])
+        np.testing.assert_allclose(radii[1:], .001, rtol=2. * 2.**-23, atol=0.)
+
+
+@pytest.mark.parametrize("primitive", [Triangles3(), PlanarQuads3()], ids=["triangles", "quads"])
+def test_surface_robin_cone_preserves_nearby_stationary_witness(primitive):
+    epsilon = 2.**-23
+    size = 9
+    coordinates = .006 * np.arange(-4, 5)
+    vertices = [(1 + i * epsilon, y, z) for i in (1, 258) for y in coordinates for z in coordinates]
+    cells = [(k, k + size, k + size + 1, k + 1)
+             for sheet in (0, size**2) for row in range(size - 1) for col in range(size - 1)
+             for k in (sheet + row * size + col,)]
+    if isinstance(primitive, Triangles3):
+        faces = [(a, b, c) for a, b, c, _ in cells] + [(a, c, d) for a, _, c, d in cells]
+    else:
+        faces = cells
+    source = primitive.indexed(vertices, faces)
+    index = bvh.build(primitive, source, builder="sah", config=Config(leaf_size_threshold=2))
+    metadata = prepare_robin(prepare_boundary(index, source), 1.)
+    point = np.array([1 - 28 * epsilon, .000125, .001], np.float32)
+    expected = np.sqrt(6.75 * 29 * epsilon)
+
+    radius, status = bind_robin_radius(index.spec)(metadata, point, np.float32(expected * 1.005))
+    np.testing.assert_array_equal(status, 1)
+    np.testing.assert_allclose(radius, expected, rtol=2. * epsilon, atol=0.)
+
+
+@warp_struct
+class CurveData:
+    starts: wp.array(dtype=wp.vec2)
+    stops: wp.array(dtype=wp.vec2)
+
+
+@warp_struct
+class CurveItem:
+    first: wp.vec2
+    last: wp.vec2
+
+
+class CurveArrays(NamedTuple):
+    starts: jax.Array
+    stops: jax.Array
+    vertices: jax.Array
+    indices: jax.Array
+
+
+@wp.func
+def load_curve(data: CurveData, slot: int):
+    item = CurveItem()
+    item.first = data.starts[slot]
+    item.last = data.stops[slot]
+    return item
+
+
+@wp.func
+def curve_vertex(item: CurveItem, corner: int):
+    return item.first if corner == 0 else item.last
+
+
+@wp.func
+def curve_bounds(item: CurveItem):
+    lo, hi = wp.min(item.first, item.last), wp.max(item.first, item.last)
+    return wp.vec3(lo[0], lo[1], 0.), wp.vec3(hi[0], hi[1], 0.)
+
+
+@wp.func
+def closest_on_curve(point: wp.vec2, item: CurveItem):
+    edge = item.last - item.first
+    t = wp.clamp(wp.dot(point - item.first, edge) / wp.dot(edge, edge), 0., 1.)
+    return item.first + t * edge
+
+
+@dataclass(frozen=True)
+class AlternateCurve:
+    native = None
+    space = Space2()
+    data_type = CurveData
+    item_type = CurveItem
+    load = load_curve
+    bounds_of_item = curve_bounds
+    euclidean = projected_euclidean(space, data_type, load, closest_on_curve)
+    boundary_preparation = Segments2().boundary_preparation
+    silhouette_features = Segments2().silhouette_features
+    robin_geometry = replace(Segments2().robin_geometry, load_face=load_curve, vertex=curve_vertex)
+
+    indexed = Segments2().indexed
+    bounds = Segments2().bounds
+
+    def pack(self, data, ids):
+        return CurveArrays(data.a[ids], data.b[ids], data.vertices, data.indices[ids])
+
+
+@pytest.mark.parametrize("primitive", [Segments2(), AlternateCurve()], ids=["segments", "alternate"])
+def test_curve_robin_oblique_far_endpoint_and_contact(primitive):
+    # Collinear neighbors keep the active segment's endpoints out of the
+    # feature minimum for the separated query.
+    vertices = [[-8., -8.], [0., 0.], [1., 1.], [8., 8.], [8., -8.]]
+    edges = [(i, (i + 1) % len(vertices)) for i in range(len(vertices))]
+    source = primitive.indexed(vertices, edges)
+    index = bvh.build(primitive, source, config=Config(leaf_size_threshold=1))
+    coefficient = .25
+    metadata = prepare_robin(prepare_boundary(index, source), [0., coefficient, 0., 0., 0.])
+    query = bind_robin_radius(index.spec)
+
+    height, far2 = .5 / np.sqrt(2.), 1.25
+    exponent = 2. * height / (coefficient * far2)
+    assert 1.75 < exponent < 3.
+    far_radius = np.sqrt(far2) * np.exp(.5 * exponent)
+    near_height = 2.**-18 / np.sqrt(2.)
+    near_radius = np.sqrt(2. * np.e * near_height / coefficient)
+    epsilon = 2.**-23
+    caps = np.array([far_radius * (1. - 6. * epsilon), far_radius * (1. + 6. * epsilon),
+                     6., 6., 6.], np.float32)
+    points = np.array([[1., .5]] * 3 + [[.5, .5], [.5, .5 + 2.**-18]], np.float32)
+    radii, statuses = query(metadata, points, caps)
+    np.testing.assert_array_equal(statuses, 1)
+    np.testing.assert_array_equal(radii[0], caps[0])
+    np.testing.assert_allclose(radii[1:], [far_radius, far_radius, 0., near_radius],
+                               rtol=2. * epsilon, atol=0.)
+
+    Geometry = primitive.data_type
+    Core, Feature, Coefficients = query.group_types
+    evaluate = query.device
+
+    @wp.kernel(module="unique", enable_backward=False)
+    def caller(tree: DeviceTree, geometry: Geometry, core: Core, feature: Feature,
+               coefficients: Coefficients, points: wp.array(dtype=wp.vec2), caps: wp.array(dtype=float),
+               radii: wp.array(dtype=float), statuses: wp.array(dtype=int)):
+        i = wp.tid()
+        radius, status = wp.static(evaluate)(points[i], caps[i], tree, geometry, core, feature, coefficients)
+        radii[i] = radius
+        statuses[i] = status
+
+    device = "cuda:0" if jax.default_backend() == "gpu" else "cpu"
+    inputs = [device_payload(schema, payload, device) for schema, payload in (
+        (DeviceTree, index.data.tree), (Geometry, index.data.geometry), (Core, metadata.core),
+        (Feature, metadata.silhouette), (Coefficients, metadata.coefficients),
+    )]
+    inputs.extend([wp.array(points, dtype=wp.vec2, device=device), wp.array(caps, dtype=float, device=device)])
+    caller_result = run_kernel(caller, len(caps), inputs, [(len(caps), float), (len(caps), int)],
+                               queries=(query,), device=device)
+    np.testing.assert_array_equal(caller_result[0], radii)
+    np.testing.assert_array_equal(caller_result[1], statuses)
 
 
 def test_warp_boundary_policy_and_coefficient_validation():

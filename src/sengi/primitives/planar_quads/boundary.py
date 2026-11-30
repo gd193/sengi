@@ -15,11 +15,11 @@ from sengi.boundary.indexed import (
 from sengi.boundary.sampling import MeasureOps, sample_triangle_coordinates
 from sengi.bvh.device_tree import TreeData
 from sengi.bvh.index import IndexSpec
+from sengi.geometry.plane import facet_normals
 from sengi.geometry.space import Space3
 from sengi.metrics.nearest import Silhouette
 from sengi.metrics.robin import FlatSurface, FlatSurfaceAssembly, RobinGeometryOps
 from sengi.primitives.planar_quads.types import PlanarQuadItem3, PlanarQuadsArrays3, PlanarQuadsData3
-from sengi.primitives.planar_quads.validation import facet_normals
 from sengi.warp.contracts import as_warp_function
 from sengi.warp.native import package_headers
 
@@ -83,18 +83,20 @@ def _specialize_surface(assembly: FlatSurfaceAssembly):
 
 CROSSING_HEADERS = package_headers(
     "primitives/planar_quads", "planar_quad_crossing.h",
-    dependencies=("primitives/planar_quads/native/planar_quad.h", "primitives/planar_quads/native/filtered_determinant.h", "geometry/native/determinant.h"),
+    dependencies=("primitives/planar_quads/native/planar_quad.h",
+                  "geometry/native/filtered_determinant.h", "geometry/native/determinant.h"),
 )
 _MEASURE_HEADERS = package_headers(
     "primitives/planar_quads", "planar_quad_sample.h",
     dependencies=("primitives/planar_quads/native/planar_quad.h",
-                  "primitives/planar_quads/native/filtered_determinant.h",
+                  "geometry/native/filtered_determinant.h",
                   "geometry/native/determinant.h"),
 )
 _ROBIN_HEADERS = package_headers(
     "primitives/planar_quads", "planar_quad_robin.h",
     dependencies=("primitives/planar_quads/native/planar_quad_distance.h",
-                  "primitives/planar_quads/native/planar_quad.h", "primitives/planar_quads/native/filtered_determinant.h", "geometry/native/determinant.h",
+                  "primitives/planar_quads/native/planar_quad.h", "geometry/native/plane_height.h",
+                  "geometry/native/filtered_determinant.h", "geometry/native/determinant.h",
                   "geometry/native/box_distance.h", "geometry/native/rounding.h",
                   "geometry/native/segment_distance.h"),
 ).merged(CONE_VISIBILITY_HEADERS)

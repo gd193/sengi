@@ -69,13 +69,15 @@ def intersects_box(data: PlanarQuadsData3, slot: int, lo: wp.vec3, hi: wp.vec3) 
 
 _DISTANCE_HEADERS = package_headers(
     "primitives/planar_quads", "planar_quad_distance.h",
-    dependencies=("primitives/planar_quads/native/planar_quad.h", "primitives/planar_quads/native/filtered_determinant.h", "geometry/native/determinant.h",
+    dependencies=("primitives/planar_quads/native/planar_quad.h",
+                  "geometry/native/filtered_determinant.h", "geometry/native/determinant.h",
                   "geometry/native/box_distance.h", "geometry/native/rounding.h",
                   "geometry/native/segment_distance.h"),
 )
 _REGION_HEADERS = package_headers(
     "primitives/planar_quads", "planar_quad_region.h",
-    dependencies=("primitives/planar_quads/native/planar_quad.h", "primitives/planar_quads/native/filtered_determinant.h", "geometry/native/determinant.h"),
+    dependencies=("primitives/planar_quads/native/planar_quad.h",
+                  "geometry/native/filtered_determinant.h", "geometry/native/determinant.h"),
 )
 _SPACE = Space3()
 

@@ -21,7 +21,7 @@ CUDA_CALLABLE inline bool planar_quad_intersects(const PlanarQuad &face,
 
     // The polygon plane is one SAT axis. Its support interval is a point.
     const auto ab = face.edge(0), bc = face.edge(1);
-    const auto normal = planar_quad_normal<false>(face).value;
+    const auto normal = plane_normal<false>(face).value;
     wp::vec3 near, far;
     for (int i = 0; i < 3; ++i) {
         near[i] = normal[i] >= 0 ? lo[i] : hi[i];

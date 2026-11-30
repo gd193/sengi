@@ -8,10 +8,11 @@ CUDA_CALLABLE inline double subtraction_tail(double x, double y, double differen
     return (x - (difference + virtual_y)) + (virtual_y - y);
 }
 
-CUDA_CALLABLE inline bool area_component_certain(wp::vec3d u, wp::vec3d v, double normal, int axis) {
-    const int j = (axis + 1) % 3, k = (axis + 2) % 3;
-    const double permanent = wp::abs(u[j] * v[k]) + wp::abs(u[k] * v[j]);
-    return 0x1p-47 * permanent <= 0x1p-40 * wp::abs(normal);
+CUDA_CALLABLE inline PlaneNormalEstimate estimate_area_vector(const wp::vec3d &u, const wp::vec3d &v) {
+    const auto x = estimate_det3(u, v, wp::vec3d(axis_direction(0)));
+    const auto y = estimate_det3(u, v, wp::vec3d(axis_direction(1)));
+    const auto z = estimate_det3(u, v, wp::vec3d(axis_direction(2)));
+    return {{x.value, y.value, z.value}, {x.error, y.error, z.error}};
 }
 
 #if defined(__CUDA_ARCH__)
@@ -22,9 +23,10 @@ inline
 wp::vec3d refine_planar_quad_area_vector(wp::vec3 a, wp::vec3 b, wp::vec3 c) {
     const wp::vec3d da(a), db(b), dc(c);
     const auto u = db - da, v = dc - db;
-    auto normal = wp::cross(u, v);
+    const auto estimate = estimate_area_vector(u, v);
+    auto normal = estimate.value;
     for (int i = 0; i < 3; ++i) {
-        if (area_component_certain(u, v, normal[i], i))
+        if (estimate.error[i] <= 0x1p-40 * wp::abs(normal[i]))
             continue;
         const int j = (i + 1) % 3, k = (i + 2) % 3;
         const double xy = u[j] * v[k], yx = u[k] * v[j];
@@ -45,12 +47,12 @@ wp::vec3d refine_planar_quad_area_vector(wp::vec3 a, wp::vec3 b, wp::vec3 c) {
 
 CUDA_CALLABLE inline wp::vec3d planar_quad_area_vector(wp::vec3 a, wp::vec3 b, wp::vec3 c) {
     const auto u = wp::vec3d(b) - wp::vec3d(a), v = wp::vec3d(c) - wp::vec3d(b);
-    const auto normal = wp::cross(u, v);
+    const auto estimate = estimate_area_vector(u, v);
     for (int i = 0; i < 3; ++i) {
-        if (!area_component_certain(u, v, normal[i], i))
+        if (estimate.error[i] > 0x1p-40 * wp::abs(estimate.value[i]))
             return refine_planar_quad_area_vector(a, b, c);
     }
-    return normal;
+    return estimate.value;
 }
 
 } // namespace bvh
