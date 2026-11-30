@@ -463,6 +463,25 @@ and the two device star-radius CUDA-only differences. All 103 normalized CUDA
 and PTX outputs match the sixth-round candidate. The focused GPU timings for
 the accepted kernels found no regression under the three-run threshold.
 
+Sub-commit 2 adds `Discs2`. Typed Warp functions implement the Euclidean,
+single-ray, and exact region records in `primitives/discs/`. The primitive
+reuses Space2 embedding and directed scores. Its reported projection lies
+in the outward-rounded item box, so the same score arithmetic makes a
+containing node's bound admissible. Region and ray predicates filter in
+binary32 and widen when needed. Both use
+error-free expansions for ambiguous binary64 results. Ray events use the
+first occupied parameter, including closed interval endpoints and interior
+starts.
+
+Verification passed 910 tests, all 14 architecture checks, and strict
+Pyright with zero valid diagnostics and 227 expected negative diagnostics.
+The 2D oracles run on SAH and LBVH through public JAX binds and configured
+Warp device kernels. All 103 existing bindings match the normalized CUDA
+and PTX from `1c96d53`. All 12 disc kernels assemble without spills. The
+highest disc-to-segment timing ratio was 1.99× across the three GPU trials.
+The resource inventory, timings, and comparisons are in
+`sengi-assets/kernel-inspect/phase7-2/report.md`.
+
 The proposal also covers:
 - the protocol list and attribute names
 - the typed capability descriptors used by the resolver
@@ -513,8 +532,8 @@ Implementation:
     - the closest-point solver, with a proven float32 error bound
     - its benchmark cost against `PlanarQuads3` and two triangles
   - `Discs2`: filled discs with a center and radius per item. It implements
-    Euclidean distance (zero inside), rays, and region without native
-    headers. A ray that starts inside hits at its start parameter.
+    Euclidean distance (zero inside), rays, and region with typed Warp
+    geometry functions. A ray that starts inside hits at its start parameter.
   - `SilhouetteEdges3`
   - the boundary feature primitive in `boundary/indexed.py`
 - `data` and `indexed` become ordinary methods.
@@ -532,8 +551,8 @@ Implementation:
 - Genericity tests: two distinct layouts per consumer and dimension, with
   test primitives whose field names differ from the primitive they are
   paired with.
-- Tests for `Discs2`: an interior point, an interior-origin ray, tangency,
-  and zero radius.
+- Disc tests cover closed contacts, interior points, tangency and nearby
+  misses, zero-radius discs, and exact high-precision oracles.
 - Kernel inspection.
 
 ### 8. Probe cleanup and remaining pre-existing violations

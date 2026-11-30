@@ -187,14 +187,38 @@ original triangle vertices through `a`, `b` and `c`. The
 | --- | --- | --- | --- | --- | --- | --- |
 | `Points2`, `Points3` | Yes | Yes | | | Yes | |
 | `Segments2` | Yes | Yes | | Yes | Yes | Yes |
+| `Discs2` | Yes | | | Yes | Yes | |
 | `Segments3` | Yes | Yes | | | Yes | |
 | `Triangles3` | Yes | | | Yes | Yes | Yes |
 | `SilhouetteEdges3` | Yes | Yes | Yes | | | |
 
-The later Phase 7 additions are filled `Discs2` with Euclidean distance,
-rays, and exact region tests, and `PlanarQuads3` with the capabilities of
-`Triangles3`. Bilinear `Quads3` is gated on its precision proof, closed-cap
-and ray behavior, and GPU cost. Exact box intersection and area sampling for
+`Discs2().data(centers, radii)` takes finite float32 centers of shape
+`(N, 2)` and nonnegative radii of shape `(N,)`. Zero radius represents a
+point. Each disc must fit in a finite float32 node box. For Euclidean
+queries exact containment, including the boundary, projects a point to
+itself with zero distance. An exterior projection is rounded to float32.
+Each coordinate differs from the exact closest point by at most
+`32uM + 2^-149`, where `u = 2^-24` and `M` is the largest absolute input
+coordinate or the radius. Closed caps apply to the computed float32
+score. A cap at the exact real distance can miss within projection and
+score rounding error. Exact region queries include edge, corner, and
+point contact with a closed query box. Each overlapping disc is counted
+independently.
+
+Ray queries report one event per disc at the first occupied parameter of
+the closed query interval. If the ray is already in the disc at `min_t`,
+that parameter is the event time. Tangency and an occupied zero-length
+interval each produce one event. First and all report a float32 time
+within one representable step of the correctly rounded time and clamp
+it to the interval. Overflow follows the exact event time at the
+round-to-nearest-even boundary. An overflowing time on an unbounded
+side yields status `-1`. Any and count can report the event without
+storing its time. Overlapping discs produce
+separate events with their original input IDs.
+
+`PlanarQuads3` is planned with the capabilities of `Triangles3`.
+Bilinear `Quads3` is gated on its precision proof, closed-cap and ray
+behavior, and GPU cost. Exact box intersection and area sampling for
 bilinear quads are deferred.
 
 Former `Points(2)` and `Points(3)` calls become `Points2()` and

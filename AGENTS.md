@@ -92,8 +92,10 @@ before editing it.
 
   Phase 7 migrated the existing geometry to `Points2`, `Points3`,
   `Segments2`, `Segments3`, `Triangles3` and `SilhouetteEdges3`.
-  The disc and quad primitives follow in separate changes. The separately
-  importable quad fixture covers foreign native headers and specialization.
+  The second sub-commit adds filled `Discs2` with Euclidean distance,
+  single-event rays, and exact region intersection. The quad primitives
+  follow separately. The separately importable quad fixture covers foreign
+  native headers and specialization.
   Indexed boundary operations and native headers belong to their primitives.
   Triangle crossings and fused projection live in `primitives/triangles/`.
 
