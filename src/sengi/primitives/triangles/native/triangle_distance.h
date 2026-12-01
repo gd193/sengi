@@ -159,6 +159,8 @@ CUDA_CALLABLE inline wp::vec3 triangle_region_fp32(const wp::vec3 &p, const wp::
     return c;
 }
 
+// The caller must establish max_abs(p - a) > 512 * max_edge, where
+// max_edge is the largest absolute component of the three edge differences.
 #if defined(__CUDA_ARCH__)
 __device__ __noinline__
 #else
@@ -172,10 +174,10 @@ wp::vec3 triangle_far_fp32(wp::vec3 p, wp::vec3 a, wp::vec3 b, wp::vec3 c) {
     const float max_offset = triangle_max_abs(pa);
     if (max_edge >= 0x1p-30f && max_edge <= 0x1p30f && max_offset <= 0x1p60f) {
         // A vertex minimizes the distance if both outgoing edge dots are
-        // negative. The far condition puts max_offset above 512 * max_edge,
-        // so the other vertex offsets are bounded by 2 * max_offset up to
-        // rounding. In this exponent range the dot error, including
-        // subnormal error, is less than 16 FP32 eps times that scale product.
+        // negative. By the precondition, the other vertex offsets are
+        // bounded by 2 * max_offset up to rounding. In this exponent range
+        // the dot error, including subnormal error, is less than 16 FP32
+        // eps times max_offset * max_edge.
         const float safe_negative = -0x1p-19f * (max_offset * max_edge);
         if (wp::dot(pa, ab) < safe_negative) {
             if (wp::dot(pa, ca) > -safe_negative) return a;
