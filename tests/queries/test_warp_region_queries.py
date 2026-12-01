@@ -13,6 +13,7 @@ from dataclasses import replace
 from sengi import bvh
 from sengi.boundary.prepare import prepare_boundary
 from sengi.bvh.device_tree import DeviceTree
+from sengi.primitives.planar_quads import PlanarQuads3
 from sengi.primitives.points.types import PointsData3
 from sengi.primitives.points import Points2, Points3
 from sengi.primitives.segments import Segments2, Segments3
@@ -96,22 +97,32 @@ def test_segment3_closed_faces_and_bbox_false_positive():
     np.testing.assert_array_equal(status, 1)
 
 
-def test_triangle_exact_not_just_bounding_box():
-    primitive = Triangles3()
-    vertices = np.array([[0, 0, 0], [2, 0, 0], [0, 2, 0]], np.float32)
-    index = bvh.build(primitive, primitive.indexed(vertices, [[0, 1, 2]]))
-    q = bind_region(index.spec)
+@pytest.mark.parametrize("primitive,vertices", [
+    (Triangles3(), [[0, 0, 0], [2, 0, 0], [0, 2, 0]]),
+    (PlanarQuads3(), [[0, 0, 0], [2, 0, 0], [1.5, .75, 0], [0, 2, 0]]),
+])
+def test_polygon_exact_closed_box_contacts(primitive, vertices):
+    index = bvh.build(primitive, primitive.indexed(vertices, [list(range(len(vertices)))]))
     lo = np.array([[1.5, 1.5, -.1], [.2, .2, 0], [2, 0, 0],
-                   [0, 0, .1], [0, 0, 0]], np.float32)
-    hi = np.array([[1.6, 1.6, .1], [.3, .3, 0], [2, 0, 0],
-                   [2, 2, .2], [0, 0, 0]], np.float32)
-    result, status = q(index.data, lo, hi)
-    np.testing.assert_array_equal(result, [False, True, True, False, True])
+                   [0, 0, .1], [-.1, -.1, -.1], [.5, -.1, -.1]], np.float32)
+    hi = np.array([[1.6, 1.6, .1], [.3, .3, 0], [2.1, .1, .1],
+                   [2, 2, .2], [.1, .1, .1], [1.5, 0, .1]], np.float32)
+    for mode in ("any", "count"):
+        query = bind_region(index.spec, primitive.region, mode=mode)
+        result, status = jax.jit(query)(index.data, lo, hi)
+        np.testing.assert_array_equal(result, [0, 1, 1, 0, 1, 1])
+        np.testing.assert_array_equal(status, 1)
+
+
+def test_degenerate_triangle_closed_box_contacts():
+    primitive = Triangles3()
+    vertices = np.array([[0, 0, 0], [2, 0, 0], [1, 0, 0]], np.float32)
+    index = bvh.build(primitive, primitive.indexed(vertices, [[0, 1, 2]]))
+    # The first point equals a packed vertex. The second lies between vertices.
+    points = np.array([[1, 0, 0], [.5, 0, 0], [.5, .1, 0]], np.float32)
+    result, status = bind_region(index.spec)(index.data, points, points)
+    np.testing.assert_array_equal(result, [1, 1, 0])
     np.testing.assert_array_equal(status, 1)
-    # Degenerate triangle is a segment; a box touching that segment counts.
-    degenerate = np.array([[0, 0, 0], [2, 0, 0], [1, 0, 0]], np.float32)
-    built_index = bvh.build(primitive, primitive.indexed(degenerate, [[0, 1, 2]]))
-    assert bool(q(built_index.data, np.array([1, 0, 0], np.float32), np.array([1, 0, 0], np.float32))[0])
 
 
 @pytest.mark.parametrize("far,near", [(3., -.1), (1.e8, 1.)])
@@ -211,10 +222,10 @@ def test_closed_surface_inside_outside_intersects():
     boundary = prepare_boundary(index, source, silhouettes=False)
     q = bind_region_classify(index.spec,
                              metadata_host_type=type(boundary.core))
-    lo = np.array([[0, 0, 0], [2, 2, 2], [.9, 0, 0], [1, 0, 0]], np.float32)
-    hi = np.array([[.1, .1, .1], [2.1, 2.1, 2.1], [1.1, .1, .1], [1, 0, 0]], np.float32)
+    lo = np.array([[0, 0, 0], [2, 2, 2], [.9, 0, 0], [1, 0, 0], [1, 1, 1]], np.float32)
+    hi = np.array([[.1, .1, .1], [2.1, 2.1, 2.1], [1.1, .1, .1], [1, 0, 0], [1.1, 1.1, 1.1]], np.float32)
     result, status = jax.jit(q)(boundary, lo, hi)
-    np.testing.assert_array_equal(result, [1, -1, 0, 0])
+    np.testing.assert_array_equal(result, [1, -1, 0, 0, 0])
     np.testing.assert_array_equal(status, 1)
     # Intersecting boxes must also reject metadata for an open surface.
     invalid_core = boundary.core._replace(closed=jnp.array([0], jnp.int32))

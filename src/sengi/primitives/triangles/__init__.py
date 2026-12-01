@@ -9,6 +9,7 @@ import warp as wp
 from jax.typing import ArrayLike
 from numpy.typing import NDArray
 
+from sengi.geometry.boxes import box_contains_point
 from sengi.geometry.space import Space3
 from sengi.geometry.packing import indexed_items, validate_finite
 from sengi.primitives.triangles.crossings import native_triangle_crossing
@@ -32,7 +33,6 @@ def _separated(axis: wp.vec3d, a: wp.vec3d, b: wp.vec3d, c: wp.vec3d,
 
 
 _read_point = array_reader(wp.vec3)
-_read_indices = array_reader(wp.vec3i)
 
 
 @wp.func
@@ -45,12 +45,13 @@ def _edge_separated(edge: wp.vec3d, a: wp.vec3d, b: wp.vec3d, c: wp.vec3d,
 
 @wp.func
 def triangle3_intersects(data: TrianglesData3, slot: int, lo: wp.vec3, hi: wp.vec3) -> bool:
-    # Packed indices retain the input vertices; float32 edges may not reconstruct
-    # them when a triangle spans very different coordinate magnitudes.
-    indices = _read_indices(data.indices, slot)
-    a = wp.vec3d(_read_point(data.vertices, indices[0]))
-    b = wp.vec3d(_read_point(data.vertices, indices[1]))
-    c = wp.vec3d(_read_point(data.vertices, indices[2]))
+    # Each packed corner is an exact witness, including for a degenerate triangle.
+    pa = _read_point(data.a, slot)
+    pb = _read_point(data.b, slot)
+    pc = _read_point(data.c, slot)
+    if box_contains_point(pa, lo, hi) or box_contains_point(pb, lo, hi) or box_contains_point(pc, lo, hi):
+        return True
+    a, b, c = wp.vec3d(pa), wp.vec3d(pb), wp.vec3d(pc)
     # The box axes test the three coordinate ranges, including flat boxes.
     for axis in range(3):
         if wp.min(a[axis], wp.min(b[axis], c[axis])) > hi[axis] or wp.max(a[axis], wp.max(b[axis], c[axis])) < lo[axis]:
