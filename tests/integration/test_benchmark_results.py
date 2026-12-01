@@ -1,7 +1,9 @@
 """Exercise resumable publication and the comparison gate through the benchmark CLI."""
 
 import json
+from dataclasses import asdict
 
+import numpy as np
 import pytest
 import warp as wp
 
@@ -93,6 +95,71 @@ def test_run_rejects_cpu_device(tmp_path):
     assert not (tmp_path / "run.json").exists()
 
 
+@pytest.mark.parametrize(
+    ("reference", "statuses", "listed_adapter", "status", "code"),
+    [
+        ([1, 2], [1, 1], "warp", "xfail", 0),
+        ([2, 2], [1, 1], "warp", "xpass", 1),
+        ([1, 2], [1, 1], "cubql", "mismatch", 1),
+        ([1, 1], [1, 1], "warp", "mismatch", 1),
+        ([0, 2], [1, 1], "warp", "mismatch", 1),
+        ([1, 2], [0, 1], "warp", "mismatch", 1),
+        ([1, 2], [-1, 1], "warp", "mismatch", 1),
+    ],
+)
+def test_expected_mismatch_is_strict_through_run_and_resume(
+    tmp_path, monkeypatch, capsys, reference, statuses, listed_adapter, status, code
+):
+    from benchmarks import runner
+    from benchmarks.cases import Case
+    from benchmarks.expected_mismatches import ExpectedMismatch, FieldMismatch
+    from benchmarks.results import digest, report_rows
+
+    case = Case("count_hits", "sphere", "small", batch_size=2)
+    key = digest(asdict(case))
+    reason = "The reference misses a crossing in the first ray."
+    expectation = ExpectedMismatch(reason, (0,), (FieldMismatch("value", (1,), (2,)),))
+    monkeypatch.setattr(
+        runner, "EXPECTED_MISMATCHES", {(key, listed_adapter): expectation}
+    )
+    monkeypatch.setattr(runner, "hardware", lambda device: {})
+    monkeypatch.setattr(runner, "provenance", lambda *args: {})
+
+    def execute(values, statuses):
+        def measurements(geometry, jobs, options):
+            for job in jobs:
+                yield (
+                    job,
+                    {"value": np.array(values), "status": np.array(statuses)},
+                    [1.0],
+                    {"device": "cuda:0", "precision": {"internal": "float32"}},
+                )
+
+        return measurements
+
+    monkeypatch.setattr(runner.sengi, "execute", execute([2, 2], [1, 1]))
+    monkeypatch.setattr(runner.warp, "execute", execute(reference, statuses))
+    args = (
+        "run --suite triangles --mesh sphere --size small --query count_hits "
+        "--count 2 --adapter sengi,warp --repeats 1"
+    ).split() + ["--output", str(tmp_path)]
+    assert main(args) == code
+    assert f"'{status}': 1" in capsys.readouterr().out
+    anchor, result = report_rows(tmp_path)
+    assert result["status"] == status and result["median_ms"] == 1
+    assert "sengi_over_reference" not in result and not result["verified"]
+    assert result["reason"] == (reason if status in {"xfail", "xpass"} else "")
+    if status == "xfail":
+        assert anchor["disputed"] and result["disputed"]
+        assert anchor["disagreeing_adapters"] == ["warp"]
+    monkeypatch.setattr(runner.sengi, "execute", lambda *args: pytest.fail("rerun"))
+    monkeypatch.setattr(runner.warp, "execute", lambda *args: pytest.fail("rerun"))
+    assert main([*args, "--resume"]) == code
+    output = capsys.readouterr().out
+    if status == "xpass":
+        assert f"XPASS sphere/small count_hits (warp, {key}) {reason}" in output
+
+
 def test_full_suite_contains_the_distinct_cases_from_every_preset():
     from argparse import Namespace
 
@@ -150,8 +217,9 @@ def test_targeted_queries_use_the_same_workloads_as_the_triangle_suite(capsys):
     assert len(targeted.splitlines()) == 2
 
 
+@pytest.mark.parametrize("status", ["mismatch", "xfail"])
 def test_disagreement_preserves_passing_pairs_and_fp32_filter_requires_visible_peer(
-    monkeypatch,
+    monkeypatch, status,
 ):
     from benchmarks import results
 
@@ -173,7 +241,7 @@ def test_disagreement_preserves_passing_pairs_and_fp32_filter_requires_visible_p
     records = [
         row("sengi", "unchecked", "mixed"),
         row("warp", "pass", "float32", "sengi"),
-        row("cubql", "mismatch", "float32", "sengi"),
+        row("cubql", status, "float32", "sengi"),
     ]
     monkeypatch.setattr(results, "load_rows", lambda _: records)
     anchor, passed, mismatch = results.report_rows(None)
@@ -188,8 +256,6 @@ def test_disagreement_preserves_passing_pairs_and_fp32_filter_requires_visible_p
 
 
 def test_reference_only_anchor_and_resume_observations(tmp_path, monkeypatch):
-    import numpy as np
-
     from benchmarks import runner
     from benchmarks.assets import Geometry
     from benchmarks.cases import Case

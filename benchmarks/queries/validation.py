@@ -106,7 +106,7 @@ def _check_lists(case, geometry, inputs, out, ok):
 
 def _compare(case, actual, expected):
     n = len(actual["status"])
-    ok = np.ones(n, dtype=bool)
+    failures = {}
     for key in CATALOG[case.query].outputs:
         if key in {"id", "point"} and (case.query in WINNERS or case.query == "knn"):
             continue
@@ -122,13 +122,13 @@ def _compare(case, actual, expected):
                 )
                 for out in (actual, expected)
             ]
-            ok[complete] &= _close(*distances).all(axis=1)
+            bad = np.flatnonzero(complete)[~_close(*distances).all(axis=1)]
         elif key == "distance" and case.query in WINNERS:
             found = (actual["status"] == 1) & (expected["status"] == 1)
-            ok[found] &= _close(a[found], b[found])
+            bad = np.flatnonzero(found)[~_close(a[found], b[found])]
         elif key == "distance" and case.query == "knn":
             slots = np.arange(a.shape[1])[None, :] < actual["count"][:, None]
-            ok &= (_close(a, b) | ~slots).all(axis=1)
+            bad = np.flatnonzero(~(_close(a, b) | ~slots).all(axis=1))
         else:
             if key == "value" and case.query == "radius_accumulate":
                 # Integer face weights sum exactly in FP32 through 2**24.
@@ -138,8 +138,10 @@ def _compare(case, actual, expected):
                 cells = np.where(exact, a == b, _close(a, b))
             else:
                 cells = _close(a, b) if key == "distance" else a == b
-            ok &= cells.reshape(n, -1).all(axis=1)
-    return ok
+            bad = np.flatnonzero(~cells.reshape(n, -1).all(axis=1))
+        if bad.size:
+            failures[key] = bad
+    return failures
 
 
 def _example_values(arrays, indices):
@@ -157,6 +159,39 @@ def _example_values(arrays, indices):
             values = safe
         result[key] = values.tolist()
     return result
+
+
+def matches_expected_mismatch(case, details, expectation):
+    """Match the complete set of failing comparisons and their recorded values."""
+    if (
+        details.get("contract_failed_rows")
+        or details.get("failed_rows") != len(expectation.rows)
+        or details.get("mismatched_fields")
+        != {field.field: list(expectation.rows) for field in expectation.fields}
+    ):
+        return False
+    for field in expectation.fields:
+        for side, witness in (
+            ("actual", field.reference),
+            ("expected", field.sengi),
+        ):
+            outputs = details[side]
+            values = outputs[field.field]
+            if field.field != "distance":
+                if tuple(values) != witness:
+                    return False
+                continue
+            if case.query == "all_hits":
+                values = [
+                    sorted(t for t, face in zip(row, ids, strict=True) if face >= 0)
+                    for row, ids in zip(values, outputs["id"], strict=True)
+                ]
+            for value, recorded in zip(values, witness, strict=True):
+                if np.shape(value) != np.shape(recorded) or not np.all(
+                    _close(np.asarray(value, dtype=float), recorded)
+                ):
+                    return False
+    return True
 
 
 def validate(case, geometry, inputs, actual, expected=None):
@@ -236,8 +271,16 @@ def validate(case, geometry, inputs, actual, expected=None):
     elif "value" in actual and mode not in {"classify_point", "classify_box"}:
         details["hit_rate"] = float((actual["value"] > 0).mean())
 
+    if not ok.all():
+        details["contract_failed_rows"] = int(np.count_nonzero(~ok))
     if expected is not None and mode != "sample_boundary":
-        ok &= _compare(case, actual, expected)
+        failures = _compare(case, actual, expected)
+        if failures:
+            details["mismatched_fields"] = {
+                field: indices[:16].tolist() for field, indices in failures.items()
+            }
+            for indices in failures.values():
+                ok[indices] = False
         status = "pass"
     if not ok.all():
         bad = np.flatnonzero(~ok)

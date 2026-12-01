@@ -111,9 +111,9 @@ def report_rows(root, *, fp32_only=False):
             r = pairs[key] = dict(r, status="unchecked", compared_to=None, validation={})
         elif r["status"] == "sample support" and not sample_area_is_resolved(r["validation"]):
             r = pairs[key] = dict(r, status="unchecked", reason="sample area uncertainty exceeds 10%")
-        if r["status"] == "mismatch":
+        if r["status"] in DISAGREEMENTS:
             disputed.add(r["case_id"])
-        if peer in pairs and (r["status"] in GOOD or r["status"] == "mismatch"):
+        if peer in pairs and r["status"] in GOOD | DISAGREEMENTS:
             peers = agreements if r["status"] in GOOD else disagreements
             peers[key].append(peer[1])
             peers[peer].append(key[1])
@@ -204,6 +204,7 @@ def report_rows(root, *, fp32_only=False):
 
 
 GOOD = {"pass", "sample support"}
+DISAGREEMENTS = {"mismatch", "xfail"}
 
 
 def write_report(roots, path, *, fp32_only=False):

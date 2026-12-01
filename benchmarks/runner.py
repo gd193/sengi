@@ -19,6 +19,7 @@ import numpy as np
 from benchmarks import assets, cases, workloads
 from benchmarks.adapters import native, sengi, warp
 from benchmarks.execution import Job, Timing, require_cuda_device, selected_suite
+from benchmarks.expected_mismatches import EXPECTED_MISMATCHES
 from benchmarks.queries import validation
 from benchmarks.results import (
     RUN_SCHEMA,
@@ -174,9 +175,23 @@ def publish(root, item, **data):
     write_json(root / "results" / (item["id"] + ".json"), data)
 
 
-def check_answers(job, geometry, outputs, expected):
+def check_answers(job, geometry, outputs, expected, adapter, peer):
     try:
-        return validation.validate(job.case, geometry, job.inputs, outputs, expected)
+        status, detail = validation.validate(
+            job.case, geometry, job.inputs, outputs, expected
+        )
+        expectation = (
+            EXPECTED_MISMATCHES.get((job.key, adapter)) if peer == "sengi" else None
+        )
+        reason = ""
+        if expectation is not None:
+            if status == "pass":
+                status, reason = "xpass", expectation.reason
+            elif status == "mismatch" and validation.matches_expected_mismatch(
+                job.case, detail, expectation
+            ):
+                status, reason = "xfail", expectation.reason
+        return status, detail, reason
     except (
         ValueError,
         TypeError,
@@ -185,7 +200,7 @@ def check_answers(job, geometry, outputs, expected):
         ArithmeticError,
         RuntimeError,
     ) as exc:
-        return "failed", {"error": f"validation: {type(exc).__name__}: {exc}"}
+        return "failed", {"error": f"validation: {type(exc).__name__}: {exc}"}, ""
 
 
 def observations(detail, times):
@@ -234,12 +249,13 @@ def save_measurement(
         raise ValueError(f"{name} produced invalid timing samples")
     output_key = store_arrays(root, outputs)
     peer, expected = comparison_peer(anchor, job.key, name)
-    status, detail = check_answers(job, geometry, outputs, expected)
+    status, detail, reason = check_answers(job, geometry, outputs, expected, name, peer)
     publish(
         root,
         item,
         status=status,
         validation=detail,
+        reason=reason,
         compared_to=peer,
         observation=observations(detail, times),
         samples_ms=times.tolist(),
@@ -290,12 +306,13 @@ def execute_group(root, group, geometry, options, resume):
                 ):
                     answers = load_arrays(root, old["outputs"])
                     peer, expected = comparison_peer(anchor, cid, name)
-                    status, detail = check_answers(
-                        batches[cid][0], geometry, answers, expected
+                    status, detail, reason = check_answers(
+                        batches[cid][0], geometry, answers, expected, name, peer
                     )
                     updates = {
                         "status": status,
                         "validation": detail,
+                        "reason": reason,
                         "compared_to": peer,
                         "observation": observations(detail, old["samples_ms"]),
                     }
@@ -460,6 +477,13 @@ def run(args, jobs):
         rows = write_report([root], root / "summary.csv")
         counts = Counter(r["status"] for r in rows)
         print(dict(counts), root / "summary.csv", flush=True)
+        for row in rows:
+            if row["status"] == "xpass":
+                print(
+                    f"XPASS {row['geometry']}/{row['size']} {row['query']} "
+                    f"({row['adapter']}, {row['case_id']}) {row['reason']}",
+                    flush=True,
+                )
         explicit_unsupported = (
             all(
                 len(values or ()) == 1
@@ -469,7 +493,7 @@ def run(args, jobs):
         )
         return int(
             bool(explicit_unsupported)
-            or any(counts[x] for x in ("failed", "mismatch", "pending"))
+            or any(counts[x] for x in ("failed", "mismatch", "pending", "xpass"))
             or (bool(args.adapter) and bool(counts["missing"]))
             or not any("median_ms" in r for r in rows)
         )
