@@ -136,6 +136,21 @@ this happens for a face whose measure is below about `2^-128`. A draw
 that selects such a face returns status `-1`, ID `-1`, and PDF `0`, even
 when the final PDF would be representable.
 
+Boundary sampling passes its subtree weights and conservative region
+predicate to `sengi.bvh.traversal.weighted.make_weighted_descent`. The
+factory binds a Warp query context type and a Warp predicate
+`(context, lower, upper) -> bool`. Bounds are packed `wp.vec3` values
+in either dimension. Call `descent.device(tree, context, weights, u)`
+with one finite nonnegative float32 weight per packed node and a
+validated uniform in `[0, 1)`. The raw weights of each pair of children
+must have a finite float32 sum. The result is the half-open leaf slot
+range, the remapped uniform, and the path probability. An empty tree,
+an ineligible or zero-weight root, or a path with no eligible positive
+child returns `(0, 0, 0.0, 0.0)`. Boundary sampling returns a null
+sample on a rejected path and keeps the original proposal probability.
+For a caller-owned kernel, pass predicate headers through `native=`
+and use `configure_query_kernel(kernel, descent)`.
+
 ```python
 import jax.numpy as jnp
 
@@ -541,8 +556,9 @@ launch to configure native dependencies. Pass every bound query and traversal
 policy the kernel uses, including those called indirectly. When editing the
 module preamble, preserve the markers around Sengi's requirements so
 reconfiguration can replace that block in place. A `TraversalPolicy`
-from `make_traversal` supplies a device walk and state type. Bound queries and
-traversals expose their native requirements through the read-only
+from `make_traversal` supplies a device walk and state type. A `WeightedDescent`
+from `make_weighted_descent` supplies a weighted root-to-leaf selection. Bound queries,
+traversals and weighted descents expose their native requirements through the read-only
 `build_options` attribute. The JAX array entry points use the query's stored
 options to build their kernels. Nearest and kNN queries with a `result_policy`
 and radius queries in `accumulate` mode bind device functions for use in your

@@ -6,15 +6,14 @@ from typing import Any, Generic, TypeVar
 import jax.numpy as jnp
 import warp as wp
 
-from sengi.warp.native import NativeHeaders, resolve_native_headers
-from sengi.boundary.sampling import MEASURE
-from sengi.warp.contracts import resolve_capability
-from sengi.boundary.sampling import SamplingMeta
+from sengi.boundary.sampling import MEASURE, SamplingMeta
 from sengi.bvh.device_tree import DeviceTree
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
+from sengi.bvh.traversal.weighted import make_weighted_descent
 from sengi.queries.nearest import prepare_nearest
-from sengi.warp.contracts import validate_warp_callbacks
+from sengi.warp.contracts import make_struct, resolve_capability, validate_warp_callbacks
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query
+from sengi.warp.native import NativeHeaders, resolve_native_headers
 
 H = TypeVar("H")
 D = TypeVar("D")
@@ -85,6 +84,15 @@ def _make_boundary_sample(primitive, measure, region, block_dim):
     validate_warp_callbacks(measure.sample, region.valid, region.overlaps, region.contains)
     Vec, Query, Geometry = primitive.space.point_type, region.query_type, primitive.data_type
 
+    Context = make_struct("BoundarySampleContext", {"query": Query, "radius": wp.float32})
+
+    @wp.func
+    def node_overlaps(context: Context, lower: wp.vec3, upper: wp.vec3):
+        return wp.static(region.overlaps)(context.query, context.radius, lower, upper)
+
+    # The query binder already collects the region's native headers.
+    descent = make_weighted_descent(Context, node_overlaps)
+
     @wp.func
     def sample(query: Query, radius: float, randoms: wp.vec3, tree: DeviceTree,
                geometry: Geometry, meta: SamplingMeta):
@@ -92,34 +100,10 @@ def _make_boundary_sample(primitive, measure, region, block_dim):
         if (not wp.static(region.valid)(query, radius) or not wp.isfinite(randoms)
                 or wp.min(randoms) < 0.0 or wp.max(randoms) >= 1.0):
             return point, normal, density, index, -1
-        if tree.node_left.shape[0] == 0 or meta.node_weight[0] <= 0.0:
-            return point, normal, density, index, status
-        if not wp.static(region.overlaps)(query, radius, tree.node_lower[0], tree.node_upper[0]):
-            return point, normal, density, index, status
-        node, u, probability = int(0), float(randoms[0]), float(1.0)
-        while tree.node_leaf_count[node] == 0:
-            left, right = tree.node_left[node]+0, tree.node_right[node]+0
-            a, b = float(0.0), float(0.0)
-            if wp.static(region.overlaps)(query, radius, tree.node_lower[left], tree.node_upper[left]):
-                a = meta.node_weight[left]
-            if wp.static(region.overlaps)(query, radius, tree.node_lower[right], tree.node_upper[right]):
-                b = meta.node_weight[right]
-            if a+b <= 0.0:
-                return point, normal, density, index, status
-            threshold = a/(a+b)
-            if b <= 0.0 or (a > 0.0 and u < threshold):
-                probability *= threshold
-                u /= threshold
-                node = left
-            else:
-                probability *= 1.0-threshold
-                u = (u-threshold)/(1.0-threshold)
-                node = right
-            u = wp.clamp(u, 0.0, 0.99999994)
-        offset, count = tree.node_leaf_offset[node], tree.node_leaf_count[node]
+        begin, end, u, probability = wp.static(descent.device)(
+            tree, Context(query, radius), meta.node_weight, randoms[0])
         total, selected = float(0.0), int(-1)
-        for j in range(count):
-            slot = offset+j
+        for slot in range(begin, end):
             item = wp.static(primitive.load)(geometry, slot)
             lower, upper = wp.static(primitive.bounds_of_item)(item)
             if meta.primitive_weight[slot] > 0.0 and wp.static(region.overlaps)(query, radius, lower, upper):
@@ -128,8 +112,7 @@ def _make_boundary_sample(primitive, measure, region, block_dim):
         if total <= 0.0:
             return point, normal, density, index, status
         threshold, accumulated = u*total, float(0.0)
-        for j in range(count):
-            slot = offset+j
+        for slot in range(begin, end):
             item = wp.static(primitive.load)(geometry, slot)
             lower, upper = wp.static(primitive.bounds_of_item)(item)
             if meta.primitive_weight[slot] > 0.0 and wp.static(region.overlaps)(query, radius, lower, upper):
@@ -160,5 +143,6 @@ def _make_boundary_sample(primitive, measure, region, block_dim):
     return bind_query(BoundarySampleQuery, "boundary_sample_kernel", primitive, inputs, outputs, body,
         {"sample": sample}, block_dim, abi=TRAVERSAL_ABI,
         device=sample, groups=(("meta", SamplingMeta),), region=region, native_providers=(measure, region),
-        components=(("selection", "subtree_weight"), ("region", type(region).__name__),
+        native_requirements=(descent.build_options,),
+        components=(("selection", "packed_weighted_descent"), ("region", type(region).__name__),
                     ("measure", type(measure).__name__)))

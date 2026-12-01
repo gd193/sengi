@@ -651,10 +651,12 @@ bindings returned identical errors. Reports are under
 
 ### 10. Weighted descent into the traversal engine
 
-Start with a proposal for owner approval. Move boundary sampling's weighted
-root-to-leaf descent from `queries/boundary_sample.py` into
-`bvh/traversal/`, as a generic weighted descent over the packed node layout.
-Benchmark boundary sampling against FCPW.
+Boundary sampling uses `bvh.traversal.weighted.make_weighted_descent` for
+root-to-leaf selection over the packed node layout. The sampler prepares
+subtree weights and supplies the region predicate, then selects and samples
+a primitive in the returned leaf. Verify output identity, inspect generated
+array and caller-owned kernels, and run the focused three-pair FCPW
+comparison and the full-suite wall-time gate.
 
 ### Release 0.5.1
 

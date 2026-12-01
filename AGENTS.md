@@ -64,7 +64,7 @@ before editing it.
   load and bounds operations.
 - **Generic algorithms** work for any primitive that supplies the operations
   they require. They include the traversal engine in `bvh/traversal/`
-  (`make_walk`, `make_traversal`, node access, stack, deferred restore), the
+  (`make_walk`, `make_traversal`, `make_weighted_descent`, node access, stack, deferred restore), the
   builders (`bvh/sah.py` and `bvh/lbvh.py`), the query families in
   `queries/`, metrics in `metrics/`, and the generic boundary machinery in
   `boundary/`.
@@ -211,10 +211,7 @@ module first.
    This applies to native code too. Query and primitive callbacks supply
    bounds, candidate operations, and result updates. They do not schedule
    nodes or manage stacks. Every tree walk belongs in `bvh/traversal`,
-   including non-stack walks. Boundary sampling's weighted root-to-leaf
-   descent in `queries/boundary_sample.py` is a pre-existing violation. It is
-   scheduled to move into `bvh/traversal` as a generic weighted descent over
-   the packed node layout. Do not add another walk outside the engine.
+   including non-stack walks.
 5. **Follow the query contracts.** `docs/warp_bvh.md` defines the shared
    conventions and each family's outputs. Shared rules: `-1` is invalid input
    or failure, and `-2` is truncation of bounded output. Ray intervals and
@@ -317,7 +314,7 @@ around a missing abstraction.
 
 Search for an existing helper before adding one. The common building blocks
 are `bind_query`, `cache_query`, `array_kernel`, `make_struct`, `make_walk`,
-`make_traversal`, `load_array`, `store_array`, `candidate_functions`,
+`make_traversal`, `make_weighted_descent`, `load_array`, `store_array`, `candidate_functions`,
 `selected_result_writer`, `resolve_result`, `resolve_metric`, `bind_metric`,
 `metric_functions`, `resolve_capability`,
 `bind_device_query`, the `geometry/`
