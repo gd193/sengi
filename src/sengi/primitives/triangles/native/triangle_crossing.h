@@ -50,10 +50,12 @@ CUDA_CALLABLE inline wp::vec2 triangle_crossing(const Ray &ray, float min_t, flo
                     e[i] = cross2(x[a], y[a], x[b], y[b]);
                     error[i] = 0;
                 }
-                positive |= e[i] > error[i];
-                negative |= e[i] < -error[i];
+                const bool edge_positive = e[i] > error[i];
+                const bool edge_negative = e[i] < -error[i];
+                positive |= edge_positive;
+                negative |= edge_negative;
                 if constexpr (sizeof(S) == sizeof(float))
-                    uncertain |= !(wp::abs(e[i]) > error[i]);
+                    uncertain |= !(edge_positive || edge_negative);
             }
             if (positive && negative)
                 return 0;
@@ -61,11 +63,11 @@ CUDA_CALLABLE inline wp::vec2 triangle_crossing(const Ray &ray, float min_t, flo
                 if (uncertain)
                     return -1;
             }
-            const S det = e[0] + e[1] + e[2];
-            if (det == 0)
-                return 0; // Parallel/coplanar faces have no isolated crossing.
             S t;
             if constexpr (sizeof(S) == sizeof(float)) {
+                const S det = e[0] + e[1] + e[2];
+                if (det == 0)
+                    return 0;
                 const S numerator = e[0] * z[0] + e[1] * z[1] + e[2] * z[2];
                 const S denominator = det * static_cast<S>(ray.frame_direction[2]);
                 t = numerator / denominator;
@@ -87,6 +89,20 @@ CUDA_CALLABLE inline wp::vec2 triangle_crossing(const Ray &ray, float min_t, flo
                 if (t - t_error < lo_t || t + t_error > hi_t)
                     return -1;
             } else {
+                // Mixed signs have already been rejected. The determinant
+                // vanishes only when all three projected edges vanish.
+                if (!positive && !negative)
+                    return 0; // Parallel/coplanar faces have no isolated crossing.
+                // Resolve ownership while the projected edges are live, before
+                // computing the plane time from the original vertices.
+                const S orientation = positive ? 1 : -1;
+                for (int i = 0; i < 3; ++i) {
+                    if (half_open && e[i] == 0) {
+                        const int a = (i + 1) % 3, b = (i + 2) % 3;
+                        if (!owns_edge(x[a], y[a], x[b], y[b], orientation))
+                            return 0;
+                    }
+                }
                 // Recompute from the original plane at ambiguous interval endpoints.
                 const wp::vec3 a = a0;
                 const wp::vec3 b = b0;
@@ -108,14 +124,6 @@ CUDA_CALLABLE inline wp::vec2 triangle_crossing(const Ray &ray, float min_t, flo
                 t = plane / velocity;
                 if (t < lo_t || t > hi_t)
                     return 0;
-                const S orientation = det > 0 ? 1 : -1;
-                for (int i = 0; i < 3; ++i) {
-                    if (half_open && e[i] == 0) {
-                        const int a = (i + 1) % 3, b = (i + 2) % 3;
-                        if (!owns_edge(x[a], y[a], x[b], y[b], orientation))
-                            return 0;
-                    }
-                }
             }
             result = static_cast<float>(t);
             return store_times && !wp::isfinite(result) ? -2 : 1;
