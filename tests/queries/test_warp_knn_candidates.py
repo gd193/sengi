@@ -48,26 +48,32 @@ def test_signed_zero_ties_across_candidate_storage_sizes(k, cache_bounds, return
     np.testing.assert_array_equal(status, 1)
 
 
-@wp.func
-def invalid_second_distance(score: float):
-    return wp.where(score == 1.0, wp.nan, wp.sqrt(score))
+def _second_distance(value):
+    @wp.func
+    def convert(score: float):
+        return wp.where(score == 1.0, wp.static(value), wp.sqrt(score))
+    return convert
 
 
 @dataclass(frozen=True)
 class InvalidConversion:
+    value: float
     native: None = None
 
     def bind(self, primitive):
-        return replace(Euclidean().bind(primitive), to_distance=invalid_second_distance)
+        return replace(Euclidean().bind(primitive), to_distance=_second_distance(self.value))
 
 
-@pytest.mark.parametrize("k", [3, 65])
-def test_conversion_failure_clears_previously_written_results(k):
+# Register-backed and heap-backed candidate storage, with full and partial rows.
+@pytest.mark.parametrize("k", [3, 17, 65, 128])
+@pytest.mark.parametrize("size", [97, 5])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf"), -1.0])
+def test_conversion_failure_clears_previously_written_results(k, size, value):
     primitive = Points3()
-    points = np.zeros((97, 3), np.float32)
+    points = np.zeros((size, 3), np.float32)
     points[:, 0] = np.arange(len(points))
     index = bvh.build(primitive, primitive.data(points))
-    query = bind_knn(index.spec, k, InvalidConversion())
+    query = bind_knn(index.spec, k, InvalidConversion(value))
     scores, ids, count, status = jax.jit(query)(index.data, jnp.zeros(3))
     assert np.isposinf(scores).all()
     np.testing.assert_array_equal(ids, -1)

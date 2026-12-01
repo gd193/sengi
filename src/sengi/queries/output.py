@@ -9,10 +9,15 @@ from sengi.warp.arrays import store_flat
 @lru_cache(maxsize=None)
 def id_writer(ops, candidates, State, k):
     get_score, get_id = candidates.score, candidates.item_id
+    flat = k > 16
+    uses_heap = not candidates.small
 
     @wp.func
     def emit_ids(state: wp.ref[State], count: int,
                  out_score: wp.array2d(dtype=wp.float32), out_id: wp.array2d(dtype=wp.int32), row: int):
+        # Heap entries use indexed local storage. Flat output addresses can
+        # obscure its aliasing, so keep conversion failures in a register.
+        invalid_distance = bool(False)
         for slot in range(wp.static(k)):
             distance = wp.inf
             index = int(-1)
@@ -20,15 +25,21 @@ def id_writer(ops, candidates, State, k):
                 distance = wp.static(ops.to_distance)(wp.static(get_score)(state.candidates, slot))
                 index = wp.static(get_id)(state.candidates, slot)
                 if not wp.isfinite(distance) or distance < 0.0:
-                    state.failed = True
-            if wp.static(k <= 16):
-                out_score[row, slot] = distance
-                out_id[row, slot] = index
-            else:
+                    if wp.static(uses_heap):
+                        invalid_distance = True
+                    else:
+                        state.failed = True
+            if wp.static(flat):
                 # FFI outputs are dense; static strides reduce address registers
                 # for larger lists without changing their public (batch, k) shape.
                 store_flat(out_score.ptr, row*wp.static(k)+slot, distance)
                 store_flat(out_id.ptr, row*wp.static(k)+slot, index)
+            else:
+                out_score[row, slot] = distance
+                out_id[row, slot] = index
+        if wp.static(uses_heap):
+            if invalid_distance:
+                state.failed = True
         if state.failed:
             count = 0
             for slot in range(wp.static(k)):
