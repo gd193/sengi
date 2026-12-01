@@ -46,10 +46,15 @@ def _edge_separated(edge: wp.vec3d, a: wp.vec3d, b: wp.vec3d, c: wp.vec3d,
 @wp.func
 def triangle3_intersects(data: TrianglesData3, slot: int, lo: wp.vec3, hi: wp.vec3) -> bool:
     # Each packed corner is an exact witness, including for a degenerate triangle.
-    pa = _read_point(data.a, slot)
-    pb = _read_point(data.b, slot)
-    pc = _read_point(data.c, slot)
-    if box_contains_point(pa, lo, hi) or box_contains_point(pb, lo, hi) or box_contains_point(pc, lo, hi):
+    # Load later corners only if the earlier ones leave the result undecided.
+    pa = data.a[slot]
+    if box_contains_point(pa, lo, hi):
+        return True
+    pb = data.b[slot]
+    if box_contains_point(pb, lo, hi):
+        return True
+    pc = data.c[slot]
+    if box_contains_point(pc, lo, hi):
         return True
     a, b, c = wp.vec3d(pa), wp.vec3d(pb), wp.vec3d(pc)
     # The box axes test the three coordinate ranges, including flat boxes.
