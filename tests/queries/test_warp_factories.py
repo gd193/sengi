@@ -474,6 +474,42 @@ def test_warp_factory_custom_ray_callback():
     np.testing.assert_array_equal(np.sort(result[0]), [1, 3, jnp.inf])
 
 
+def test_ray_first_orders_finite_hit_before_overflowing_crossing():
+    primitive = Segments2()
+    d = 2.0**-46
+    data = primitive.data([[2 * d, -1], [d, -1]], [[2.0**78, 2.0**125], [2.0**84, 1]])
+    index = bvh.build(primitive, data, builder="lbvh", config=Config(leaf_size_threshold=1))
+    query = bind_rays(index.spec, "first", exclude=True)
+    time, ids, hit, status = query(
+        index.data, np.zeros((3, 2), np.float32),
+        np.tile(np.array([d, -0.0], np.float32), (3, 1)),
+        exclude_face=np.array([-1, 1, 0], np.int32),
+    )
+    np.testing.assert_array_equal(time, [2.5, 2.5, np.inf])
+    np.testing.assert_array_equal(ids, [0, 0, -1])
+    np.testing.assert_array_equal(hit, [True, True, False])
+    np.testing.assert_array_equal(status, [1, 1, -1])
+
+
+@pytest.mark.parametrize("mode", ["first", "any", "count", "all"])
+@pytest.mark.parametrize("one_hit", [False, True])
+def test_ray_cap_rejects_children_outside_padded_slabs(mode, one_hit):
+    primitive = Segments2()
+    x = np.full(8, 1 + 17 * 2**-23, np.float32)
+    if one_hit:
+        x[-1] = 0.5
+    data = primitive.data(np.column_stack([x, np.full(8, -1)]),
+                          np.column_stack([x, 2**np.arange(8)]))
+    index = bvh.build(primitive, data, builder="lbvh", config=Config(leaf_size_threshold=1))
+    args = {"max_hits": 1} if mode == "all" else {}
+    result = bind_rays(index.spec, mode, stack_capacity=1)(index.data, [0, 0], [1, -0.0], 1, **args)
+    control = bind_rays(index.spec, mode)(index.data, [0, 0], [1, -0.0], 1, **args)
+    for actual, expected in zip(result, control, strict=True):
+        np.testing.assert_array_equal(actual, expected)
+    assert int(result[-1]) == int(one_hit)
+    assert int(result[-2]) == int(one_hit)
+
+
 def test_warp_factory_numeric_and_stack_failures():
     primitive = Points3()
     single = bvh.build(primitive, primitive.data([[0., 0, 0]]))

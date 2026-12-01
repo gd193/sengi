@@ -272,7 +272,7 @@ Proposal approved by the owner on 2026-11-29
     perimeter (`geometry/surface.py`, shared by the Warp-free host builder)
   - ray preparation and embedding of origin and direction
     (`geometry/space.py`, with `Ray` in `warp/contracts.py`)
-  - native `ray_box<D>` and `box_interval<D>` (`geometry/native/rays.h`)
+  - native `ray_box<D>`, `divide_ray_box<D>`, and `ray_interval` (`geometry/native/rays.h`)
   - slab operation records (`warp/contracts.py` and `geometry/space.py`)
     and traversal composition (`queries/rays.py`)
   - directed box scores (`geometry/native/box_distance.h`), selected

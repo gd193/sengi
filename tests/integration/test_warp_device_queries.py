@@ -12,7 +12,8 @@ wp = pytest.importorskip("warp")
 
 from benchmarks.adapters.sengi import prepare, prepare_boundary  # noqa: E402
 from benchmarks.workloads import builtin_geometry  # noqa: E402
-from sengi.bvh.device_tree import DeviceTree, validate_device_tree
+from sengi.bvh.device_tree import DeviceTree, pack_built_tree, validate_device_tree
+from sengi.bvh.tree import BVHPayload
 from sengi.metrics.nearest import Euclidean
 from sengi.primitives.points.types import PointItem3
 from sengi.primitives.points import Points3
@@ -342,18 +343,57 @@ def test_nearest_and_static_knn_inside_custom_kernel(k, coordinates, tmp_path):
         np.testing.assert_array_equal(actual.numpy(), reference)
 
 
-@pytest.mark.parametrize("mode", ["first", "any", "count", "all"])
-@pytest.mark.parametrize("kind", ["segments2", "triangles"])
+def _three_segment_tree(segments):
+    primitive = Segments2()
+    starts, ends = np.asarray(segments, dtype=np.float32).transpose(1, 0, 2)
+    lo = primitive.space.embed_points_np(np.minimum(starts, ends))
+    hi = primitive.space.embed_points_np(np.maximum(starts, ends))
+    # Root's left subtree contains segments 0 and 1. Its right child is leaf 2.
+    payload = BVHPayload(
+        np.stack([lo.min(0), lo[:2].min(0), *lo]),
+        np.stack([hi.max(0), hi[:2].max(0), *hi]),
+        np.array([1, 2, -1, -1, -1]),
+        np.array([4, 3, -1, -1, -1]),
+        np.array([0, 0, 0, 1, 2]),
+        np.array([0, 0, 1, 1, 1]),
+        np.arange(3),
+        np.array(0),
+    )
+    spec = bvh.IndexSpec(primitive)
+    data = pack_built_tree(spec, primitive.data(starts, ends), payload, lo, hi)
+    return spec, data
+
+
+@pytest.mark.parametrize(("mode", "kind"), [
+    *((mode, kind) for mode in ("first", "any", "count", "all")
+      for kind in ("segments2", "triangles")),
+    ("first", "slab_order"), ("any", "slab_order"),
+    ("count", "slab_cap"), ("all", "slab_cap"),
+])
 def test_ray_device_modes_match_host(mode, kind):
-    two_hits = mode == "all" and kind == "segments2"
-    if two_hits:
+    cap, stack = 10.0, 64
+    two_hits = mode == "all" and kind in ("segments2", "slab_cap")
+    if kind == "slab_order":
+        spec, payload = _three_segment_tree([
+            [(1, -1), (1, 1)], [(3, -1), (3, 1)], [(1, -1), (4, 1)],
+        ])
+        stack = 1
+    elif kind == "slab_cap":
+        past_cap = 1 + 17 * 2**-23
+        spec, payload = _three_segment_tree([
+            [(1, -1), (1, 1)], [(past_cap, -1), (past_cap, 1)], [(1, -1), (1, 1)],
+        ])
+        cap, stack = 1.0, 1
+    elif two_hits:
         segments = Segments2()
         index = bvh.build(segments, segments.data([[1., -1.], [2., -1.]], [[1., 1.], [2., 1.]]))
+        spec, payload = index.spec, index.data
     else:
         index, _ = prepare(builtin_geometry(kind, 64))
-    primitive = index.spec.primitive
-    tree, geometry = index.data
-    query = bind_rays(index.spec, mode, exclude=True)
+        spec, payload = index.spec, index.data
+    primitive = spec.primitive
+    tree, geometry = payload
+    query = bind_rays(spec, mode, exclude=True, stack_capacity=stack)
     ray = query.device
     Vec, Geometry = primitive.space.point_type, primitive.data_type
     if mode in ("first", "all"):
@@ -376,7 +416,7 @@ def test_ray_device_modes_match_host(mode, kind):
                 origins[i],
                 directions[i],
                 0.0,
-                10.0,
+                wp.static(cap),
                 -1,
                 tree,
                 geometry,
@@ -402,7 +442,7 @@ def test_ray_device_modes_match_host(mode, kind):
                 origins[i],
                 directions[i],
                 0.0,
-                10.0,
+                wp.static(cap),
                 -1,
                 tree,
                 geometry,
@@ -418,6 +458,7 @@ def test_ray_device_modes_match_host(mode, kind):
     origins = np.ascontiguousarray(origins[:, :primitive.space.point_shape[0]])
     directions = np.zeros_like(origins)
     directions[:, 0] = 1.0
+    directions[:, 1] = -0.0
     device = _device()
     inputs = [
         device_payload(DeviceTree, tree, device),
@@ -455,12 +496,24 @@ def test_ray_device_modes_match_host(mode, kind):
                 validate_all_hit_outputs(times, faces, counts, cpu_statuses, device=None)
     wp.launch(kernel, dim=3, inputs=inputs, outputs=outputs, device=device)
     args = {"max_hits": capacity} if mode == "all" else {}
-    expected = query(index.data, origins, directions, 10.0, exclude_face=-1, **args)
+    expected = query(payload, origins, directions, cap, exclude_face=-1, **args)
     for actual, reference in zip(outputs, expected, strict=True):
         np.testing.assert_array_equal(actual.numpy(), reference)
     if two_hits:
         assert outputs[-2].numpy()[0] == 2
         assert outputs[-1].numpy()[0] == 1
+    if stack == 1:
+        control = bind_rays(spec, mode, exclude=True)(
+            payload, origins, directions, cap, exclude_face=-1, **args
+        )
+        for actual, reference in zip(outputs, control, strict=True):
+            np.testing.assert_array_equal(actual.numpy(), reference)
+        assert outputs[-1].numpy()[0] == 1
+        if mode == "first":
+            assert outputs[0].numpy()[0] == 1.0
+            assert outputs[1].numpy()[0] == 0
+        if mode in ("count", "all"):
+            assert outputs[-2].numpy()[0] == 2
 
 
 @pytest.mark.parametrize("kind", ["segments2", "triangles"])

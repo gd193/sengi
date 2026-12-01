@@ -102,6 +102,48 @@ def test_device_space_operations(space):
     ], dtype=np.float32))
 
 
+@pytest.mark.parametrize("space", [Space2(), Space3()])
+def test_ray_box_signed_padding_and_overflow(space):
+    if not wp.is_cuda_available():
+        pytest.skip("CUDA device required")
+    Point = space.point_type
+    prepare, intersect = space.prepare_ray, space.ray_box.intersect
+
+    @wp.kernel(module="unique", enable_backward=False)
+    def check(origins: wp.array(dtype=Point), directions: wp.array(dtype=Point),
+              lower: wp.array(dtype=wp.vec3), upper: wp.array(dtype=wp.vec3),
+              caps: wp.array(dtype=wp.vec2), results: wp.array(dtype=wp.vec2)):
+        i = wp.tid()
+        ray = wp.static(prepare)(origins[i], directions[i])
+        results[i] = wp.static(intersect)(ray, lower[i], upper[i], caps[i][0], caps[i][1])
+
+    eps = np.finfo(np.float32).eps
+    # Invert narrow intervals by one and seventeen ULPs at negative t. Then
+    # exercise both signs of endpoint overflow and both signed-zero slabs.
+    origins = [[0, 0, 0]] * 3 + [[2e38, 0, 0]] + [[0, 0, 0]] * 2
+    directions = [[1, 1, 1]] * 2 + [[1e-20, 1, 1], [1, 1, 1],
+                                   [1, -0.0, -0.0], [1, -0.0, 0.0]]
+    lower = [[-1 - eps, -1, -1.5], [-1 - 17 * eps, -1, -1.5],
+             [1e20, 0, 0], [-3e38, 0, 0], [1, 0, 0], [1, 1, 0]]
+    upper = [lower[0][:2] + [-0.5], lower[1][:2] + [-0.5],
+             [2e20, 1, 1], [-2e38, 1, 1], [1, 1, 1], [1, 2, 1]]
+    caps = [[-2, 0]] * 2 + [[0, 10]] * 4
+    width = space.point_shape[0]
+    wp.set_module_options({"extra_build_options": space.native.to_build_options()}, module=check.module)
+    with wp.ScopedDevice("cuda:0"):
+        output = wp.empty(len(caps), dtype=wp.vec2)
+        wp.launch(check, len(caps), inputs=[
+            wp.array(np.array(origins, np.float32)[:, :width].copy(), dtype=Point),
+            wp.array(np.array(directions, np.float32)[:, :width].copy(), dtype=Point),
+            wp.array(lower, dtype=wp.vec3),
+            wp.array(upper, dtype=wp.vec3),
+            wp.array(caps, dtype=wp.vec2),
+        ], outputs=[output])
+        actual = output.numpy()
+    np.testing.assert_array_equal(actual[:, 1], [1, 0, 1, 1, 1, 0])
+    np.testing.assert_array_equal(actual[2:4, 0], [0, 0])
+
+
 @pytest.mark.parametrize(("space", "coordinates"), [
     (Space2(), (4096.0, 1.25)),
     (Space3(), (4096.0, 0.0, 1.25)),

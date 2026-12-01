@@ -4,15 +4,16 @@
 
 namespace bvh {
 
-// For a positive gap, max(enter, -leave) is the larger endpoint magnitude,
-// including for a signed line. Allow 18 float epsilons for rounding across
-// both endpoints and the gap, plus absolute slack for subnormal products.
-// Overflowed endpoints cannot prune. The unpadded entry orders children.
-CUDA_CALLABLE inline wp::vec2 ray_interval(float enter, float leave) {
-    constexpr float rounding = 18.f * 1.1920928955078125e-7f;
-    const float gap = enter - leave;
-    const float padding = rounding * wp::max(enter, -leave) + 2.1e-37f;
-    return wp::vec2(enter, gap > padding ? 0.f : 1.f);
+// Expand each end separately to preserve closed slab eligibility after float32
+// rounding. Use the same padded entry for ordering. If either endpoint
+// overflows, keep the box eligible and order it at the query minimum.
+CUDA_CALLABLE inline wp::vec2 ray_interval(float enter, float leave, float minimum) {
+    const float magnitude = wp::max(wp::abs(enter), wp::abs(leave));
+    if (!wp::isfinite(magnitude))
+        return wp::vec2(minimum, 1.f);
+    const float padding = 9.5367431640625e-7f * magnitude + 1.e-37f;
+    enter -= padding;
+    return wp::vec2(enter, enter <= leave + padding ? 1.f : 0.f);
 }
 
 template <int D>
@@ -36,7 +37,7 @@ wp::vec2 divide_ray_box(wp::vec3 origin, wp::vec3 direction, wp::vec3 lower,
             leave = wp::min(leave, wp::max(t0, t1));
         }
     }
-    return ray_interval(enter, leave);
+    return ray_interval(enter, leave, minimum);
 }
 
 template <unsigned D>
@@ -78,7 +79,7 @@ CUDA_CALLABLE inline wp::vec2 ray_box(const Ray &ray, const wp::vec3 &lower,
         enter = wp::max(enter, wp::min(t0, t1));
         leave = wp::min(leave, wp::max(t0, t1));
     }
-    return ray_interval(enter, leave);
+    return ray_interval(enter, leave, minimum);
 }
 
 template <class Ray>

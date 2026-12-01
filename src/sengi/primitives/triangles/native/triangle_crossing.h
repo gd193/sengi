@@ -66,8 +66,6 @@ CUDA_CALLABLE inline wp::vec2 triangle_crossing(const Ray &ray, float min_t, flo
             S t;
             if constexpr (sizeof(S) == sizeof(float)) {
                 const S det = e[0] + e[1] + e[2];
-                if (det == 0)
-                    return 0;
                 const S numerator = e[0] * z[0] + e[1] * z[1] + e[2] * z[2];
                 const S denominator = det * static_cast<S>(ray.frame_direction[2]);
                 t = numerator / denominator;

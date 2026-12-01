@@ -218,8 +218,10 @@ def test_warp_crossings_batching_cpu_and_dynamic_geometry(builder):
 
 def test_warp_crossings_invalid_inputs_and_empty_geometry():
     a = _build(trimesh.creation.box())
-    points = jnp.array([[jnp.nan, 0, 0], [jnp.inf, 0, 0], [0, 0, 0]], jnp.float32)
-    directions = jnp.array([[1, 0, 0], [1, 0, 0], [0, 0, 0]], jnp.float32)
+    points = jnp.array([[jnp.nan, 0, 0], [jnp.inf, 0, 0], [0, 0, 0],
+                        [0, 0, 0], [0, 0, 0]], jnp.float32)
+    directions = jnp.array([[1, 0, 0], [1, 0, 0], [0, 0, 0],
+                            [1, jnp.nan, 0], [1, jnp.inf, 0]], jnp.float32)
     n, status = queries.rays.bind(a.spec, "count", exclude=True)(
         a.data, points, directions
     )
@@ -289,6 +291,56 @@ def test_warp_crossings_scale_translation_and_coplanar_faces(scale, shift):
         )
         == 0
     )
+
+
+@pytest.mark.parametrize("mode", ["count", "all"])
+def test_warp_crossings_shared_vertex_signed_closed_endpoints(mode):
+    vertices = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0]]
+    faces = [[0, 1, 2], [0, 3, 2], [0, 3, 4], [0, 1, 4]]
+    accel = bvh.build(TRIANGLES, _mesh(vertices, faces)[0], builder="lbvh",
+                      config=Config(leaf_size_threshold=1))
+    query = queries.rays.bind(accel.spec, mode, exclude=True)
+    # Oblique rays cross the common vertex, where two edge functions vanish.
+    origins = np.tile([-0.25, 0.125, -1], (10, 1)).astype(np.float32)
+    direction = np.array([0.25, -0.125, 1], np.float32)
+    directions = np.repeat([direction, -direction], 5, axis=0)
+    endpoints = np.repeat([1.0, -1.0], 5).astype(np.float32)
+    excluded = np.tile(np.arange(-1, 4, dtype=np.int32), 2)
+    result = query(accel.data, origins, directions, endpoints, min_t=endpoints,
+                   exclude_face=excluded, **({"max_hits": 1} if mode == "all" else {}))
+    counts, status = (np.asarray(field).reshape(2, 5) for field in result[-2:])
+    np.testing.assert_array_equal(counts[:, 0], 1)
+    np.testing.assert_array_equal(np.sort(counts[:, 1:], axis=1), [[0, 1, 1, 1]] * 2)
+    np.testing.assert_array_equal(status, counts)
+    if mode == "all":
+        owner = np.argmax(counts[:, 1:] == 0, axis=1)
+        np.testing.assert_array_equal(result[0][:, 0], np.where(counts.ravel(), endpoints, np.inf))
+        np.testing.assert_array_equal(
+            result[1][:, 0], np.where(counts.ravel(), np.repeat(owner, 5), -1)
+        )
+
+
+def test_warp_crossings_only_owned_edge_can_fail_on_time_overflow():
+    height = 2.0**120
+    vertices = [[0, -1, height], [0, 1, height], [1, 0, height], [-1, 0, height]]
+    accel = bvh.build(TRIANGLES, _mesh(vertices, [[0, 1, 2], [0, 3, 1]])[0],
+                      builder="sah", config=Config(leaf_size_threshold=1))
+    origins = np.zeros((3, 3), np.float32)
+    directions = np.tile([0, -0.0, 2.0**-32], (3, 1)).astype(np.float32)
+    excluded = np.arange(-1, 2, dtype=np.int32)
+    count = queries.rays.bind(accel.spec, "count", exclude=True)
+    counts, status = count(accel.data, origins, directions, exclude_face=excluded)
+    assert int(counts[0]) == 1
+    np.testing.assert_array_equal(np.sort(counts[1:]), [0, 1])
+    np.testing.assert_array_equal(status, counts)
+    times, ids, totals, all_status = queries.rays.bind(accel.spec, "all", exclude=True)(
+        accel.data, origins, directions, exclude_face=excluded, max_hits=1
+    )
+    expected = np.where(counts, -1, 0)
+    np.testing.assert_array_equal(totals, expected)
+    np.testing.assert_array_equal(all_status, expected)
+    assert np.isposinf(times).all()
+    np.testing.assert_array_equal(ids, -1)
 
 
 def test_warp_crossings_degenerate_faces_and_many_hits():

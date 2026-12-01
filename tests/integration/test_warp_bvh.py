@@ -351,6 +351,23 @@ def test_warp_bvh_tiny_direction_on_child_box_boundary(builder, tiny, side):
     np.testing.assert_array_equal(any_hit, hits)
     np.testing.assert_array_equal(any_status, status)
 
+    # At exactly zero transverse direction, only the negative-side triangle
+    # owns the boundary edge. Each nonzero direction moves into its triangle.
+    owned = tiny != 0 or side < 0
+    expected_counts = [int(owned), int(owned), 0]
+    counts, count_status = jax.jit(query_api.rays.bind(accel.spec, "count"))(
+        accel.data, origins, directions, upper, min_t=lower
+    )
+    np.testing.assert_array_equal(counts, expected_counts)
+    np.testing.assert_array_equal(count_status, expected_counts)
+    times, faces, totals, all_status = query_api.rays.bind(accel.spec, "all")(
+        accel.data, origins, directions, upper, min_t=lower, max_hits=1
+    )
+    np.testing.assert_array_equal(times[:, 0], np.where(expected_counts, 1, np.inf))
+    np.testing.assert_array_equal(faces[:, 0], np.where(expected_counts, 0, -1))
+    np.testing.assert_array_equal(totals, expected_counts)
+    np.testing.assert_array_equal(all_status, expected_counts)
+
 
 @pytest.mark.parametrize("builder", BUILDERS, ids=BUILDERS)
 def test_warp_bvh_constant_origin_broadcasts_across_ray_directions(builder):
