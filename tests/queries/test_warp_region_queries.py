@@ -13,6 +13,7 @@ from dataclasses import replace
 from sengi import bvh
 from sengi.boundary.prepare import prepare_boundary
 from sengi.bvh.device_tree import DeviceTree
+from sengi.primitives.discs import Discs2
 from sengi.primitives.planar_quads import PlanarQuads3
 from sengi.primitives.points.types import PointsData3
 from sengi.primitives.points import Points2, Points3
@@ -95,6 +96,52 @@ def test_segment3_closed_faces_and_bbox_false_positive():
     result, status = q(index.data, lo, hi)
     np.testing.assert_array_equal(result, [2, 0, 2])
     np.testing.assert_array_equal(status, 1)
+
+
+@pytest.mark.parametrize("primitive,make_source,witness", [
+    (Segments2(), lambda p: p.data([[0, 0]], [[1, 1]]), [1, 1]),
+    (Segments3(), lambda p: p.data([[0, 0, 0]], [[1, 1, 1]]), [1, 1, 1]),
+    (Discs2(), lambda p: p.data([[1, 1]], [0.0]), [1, 1]),
+    (Triangles3(), lambda p: p.indexed([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]]),
+     [1, 0, 0]),
+    (PlanarQuads3(), lambda p: p.indexed([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]],
+                                        [[0, 1, 2, 3]]), [0, 1, 0]),
+])
+@pytest.mark.parametrize("query_kind", ["any", "count", "overlap"])
+def test_witness_and_invalid_boxes_on_device(primitive, make_source, witness, query_kind):
+    index = bvh.build(primitive, make_source(primitive))
+    is_overlap = query_kind == "overlap"
+    query = bind_overlap(index.spec) if is_overlap else bind_region(index.spec, mode=query_kind)
+    witness = np.asarray(witness, dtype=np.float32)
+    nan_lower = witness.copy()
+    nan_lower[0] = np.nan
+    inf_upper = witness.copy()
+    inf_upper[0] = np.inf
+    lower = np.stack((witness, witness + 2, nan_lower, witness + 1, witness))
+    upper = np.stack((witness, witness + 2, witness, witness, inf_upper))
+    expected = ([1, 0, 0, 0, 0], [1, 0 if is_overlap else 1, -1, -1, -1])
+    for result, want in zip(query(index.data, lower, upper), expected, strict=True):
+        np.testing.assert_array_equal(result, want)
+
+    Vec, Geometry = primitive.space.point_type, primitive.data_type
+
+    @wp.kernel(module="unique", enable_backward=False)
+    def evaluate(tree: DeviceTree, geometry: Geometry,
+                 lo: wp.array(dtype=Vec), hi: wp.array(dtype=Vec),
+                 values: wp.array(dtype=int), statuses: wp.array(dtype=int)):
+        i = wp.tid()
+        value, status = wp.static(query.device)(lo[i], hi[i], tree, geometry)
+        values[i] = value
+        statuses[i] = status
+
+    device = wp.get_device("cuda:0")
+    tree, geometry = index.data
+    inputs = [device_payload(DeviceTree, tree, device), device_payload(Geometry, geometry, device),
+              wp.array(lower, dtype=Vec, device=device), wp.array(upper, dtype=Vec, device=device)]
+    results = run_kernel(evaluate, len(lower), inputs, [(len(lower), int)] * 2,
+                         queries=(query,), device=device)
+    for result, want in zip(results, expected, strict=True):
+        np.testing.assert_array_equal(result, want)
 
 
 @pytest.mark.parametrize("primitive,vertices", [
