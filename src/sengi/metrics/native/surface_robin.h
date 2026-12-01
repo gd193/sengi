@@ -114,6 +114,7 @@ CUDA_CALLABLE inline float flat_face_robin_leaf(const wp::vec3 &p, const Geometr
             lower_h = wp::max(0.0f, h - error);
             if (lower_h * lower_h > best2 || 6.75f * lower_h * 0.999996f > mu * best2)
                 continue;
+            bool stationary = false;
             if (lower_h > 0.0f && mu * h < 3.0f) {
                 const wp::vec2 distances = Policy::vertex_distances(p, view, face);
                 farthest2 = distances[1];
@@ -128,11 +129,19 @@ CUDA_CALLABLE inline float flat_face_robin_leaf(const wp::vec3 &p, const Geometr
                                3.0f * (h + error) <= scale * 0.999996f) {
                         // Any lower endpoint below the stationary point gives the same minimum.
                         closest2 = distances[0];
+                        stationary = true;
                     }
                 }
             }
             // Six binary32 unit roundoffs cover the normal, difference and dot errors.
             witness_error = 0x1.8p-22f * wp::dot(absolute_view, wp::abs(normal));
+            // The stationary squared radius is linear in height. Eight unit
+            // roundoffs of height error contribute at most four to first
+            // order after the square root.
+            if (stationary && witness_error <= 0x1p-21f * h) {
+                best2 = wp::min(best2, 6.75f * h / mu);
+                continue;
+            }
         }
         if (closest2 == INFINITY)
             closest2 = Policy::closest_score(p, face);

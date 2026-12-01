@@ -456,6 +456,49 @@ def test_robin_returns_unscaled_face_radius(primitive, z, z_query, mu, cap):
         np.testing.assert_array_equal(radii[2], caps[2])
 
 
+@pytest.mark.parametrize("primitive", [Triangles3(), PlanarQuads3()])
+@pytest.mark.parametrize("scale", [2.**-8, 1., 2.**8])
+def test_robin_stationary_height_certificate_boundary(primitive, scale):
+    # Surround the active face with coplanar faces so the open perimeter
+    # lies beyond the stationary radius.
+    axis = scale * np.array([-2., 0., 1., 3.], np.float32)
+    vertices = np.array([(x, y, x) for y in axis for x in axis], np.float32)
+    faces = np.array([[4*y + x, 4*y + x + 1, 4*y + x + 5, 4*y + x + 4]
+                      for y in range(3) for x in range(3)])
+    active = 4
+    corners = vertices[faces[active]]
+    mu = 1. / scale
+    coefficients = np.zeros(len(faces), np.float32)
+    coefficients[active] = mu
+    if isinstance(primitive, Triangles3):
+        faces = faces[:, [[0, 1, 2], [0, 2, 3]]].reshape(-1, 3)
+        coefficients = np.repeat(coefficients, 2)
+    source = primitive.indexed(vertices, faces)
+    index = bvh.build(primitive, source)
+    metadata = prepare_robin(prepare_boundary(index, source), coefficients)
+
+    # On z = x, 6(z + x) = 8(z - x) at z = 7x. Straddle the threshold
+    # by enough float32 steps to keep the two sides distinct after the dot products.
+    x = scale / 64.
+    z = x * np.array([7. - 2.**-15, 7., 7. + 2.**-15], np.float32)
+    points = np.column_stack((np.full_like(z, x), np.full_like(z, scale / 16.), z))
+    height = (z.astype(np.float64) - x) / np.sqrt(2.)
+    vertex_scores = np.sum((points.astype(np.float64)[:, None] - corners)**2, axis=-1)
+    stationary_scores = 3. * height / mu
+    assert np.all(vertex_scores[:, 0] < stationary_scores)
+    assert np.all(stationary_scores < vertex_scores[:, 2])
+
+    expected = np.sqrt(6.75 * height / mu)
+    rounded = expected.astype(np.float32)
+    caps = np.column_stack((np.nextafter(rounded, np.float32(0.)), rounded,
+                            np.nextafter(rounded, np.float32(np.inf)), np.full_like(rounded, np.inf)))
+    radii, statuses = robin_radius.bind(index.spec)(metadata, points[:, None, :].repeat(caps.shape[1], axis=1), caps)
+
+    np.testing.assert_array_equal(statuses, 1)
+    assert np.all(radii <= caps)
+    np.testing.assert_allclose(radii, np.minimum(expected[:, None], caps), rtol=3*np.finfo(np.float32).eps, atol=0.)
+
+
 def test_robin_face_thresholds_against_analytic_surface_objective():
     from sengi.metrics.robin import CoefficientMeta
 
