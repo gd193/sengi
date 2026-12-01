@@ -180,7 +180,7 @@ def test_full_suite_contains_the_distinct_cases_from_every_preset():
     )
     full = runner.plan(args)
     expected = set()
-    for name in workloads.SUITES.keys() - {"full"}:
+    for name in workloads.SUITES.keys() - {"full", *workloads.OPT_IN_SUITES}:
         args.suite = name
         expected.update(runner.plan(args))
     assert full.keys() == expected

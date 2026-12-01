@@ -157,8 +157,30 @@ SUITES = {
             "batch_size": (512, 8192, 32768, 131072),
         },
     ),
+    "throughput": (
+        {
+            "geometry": ("bunny", "armadillo"),
+            "size": ("1.3m",),
+            "query": (*RAY_MODES, "closest_point", "nearest_selected", "knn"),
+            "batch_size": (131072, 1048576),
+        },
+        {
+            "geometry": ("bunny", "armadillo"),
+            "size": ("1.3m",),
+            "query": tuple(q for q in LOCAL_QUERIES if q != "sample_boundary"),
+            "workload": ("near_surface",),
+            "batch_size": (131072, 1048576),
+        },
+    ),
 }
-SUITES["full"] = tuple(block for preset in SUITES.values() for block in preset)
+# Opt-in presets stay outside the 20-minute full suite.
+OPT_IN_SUITES = ("throughput",)
+SUITES["full"] = tuple(
+    block
+    for name, preset in SUITES.items()
+    if name not in OPT_IN_SUITES
+    for block in preset
+)
 
 
 def geometry_info(name, size):
