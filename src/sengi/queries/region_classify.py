@@ -94,7 +94,7 @@ def _make_region_classify(primitive, region_policy, classify_policy, *,
 
     inputs = [("lower", wp.array(dtype=Vec)), ("upper", wp.array(dtype=Vec))]
     outputs = [("out_class", wp.array(dtype=wp.int32)), ("out_status", wp.array(dtype=wp.int32))]
-    body = ["result, status = wp.static(classify_region)(load_array(lower, i), load_array(upper, i), tree, geometry, meta)",
+    body = ["result, status = wp.static(classify_region)(read_lower(lower, i), read_upper(upper, i), tree, geometry, meta)",
             "store_array(out_class, i, result)", "store_array(out_status, i, status)"]
     return bind_query(RegionClassifyQuery, "region_classify_kernel", primitive, inputs,
                       outputs, body, {"classify_region": classify_region}, block_dim, abi=TRAVERSAL_ABI, device=classify_region, groups=(("meta", Meta),),

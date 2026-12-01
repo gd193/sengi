@@ -707,12 +707,12 @@ def test_warp_boundary_policy_and_coefficient_validation():
         prepare_robin(replace(boundary, silhouette=None), 1.)
 
 
-@wp.struct
+@warp_struct
 class _CustomRobinCore:
     limit: wp.array(dtype=wp.float32)
 
 
-@wp.struct
+@warp_struct
 class _CustomRobinFeatures:
     slots: wp.array(dtype=wp.int32)
     starts: wp.array(dtype=wp.int32)

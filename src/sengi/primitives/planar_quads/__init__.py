@@ -17,18 +17,21 @@ from sengi.primitives.planar_quads.types import PlanarQuadItem3, PlanarQuadsArra
 from sengi.primitives.planar_quads.validation import validate_faces
 from sengi.queries.domain import SingleRayOps
 from sengi.queries.region import RegionIntersectionPolicy
-from sengi.warp.arrays import load_array
+from sengi.warp.arrays import array_reader
 from sengi.warp.contracts import Ray, TraversalHints, as_warp_function
 from sengi.warp.native import package_headers
+
+
+_read_point = array_reader(wp.vec3)
 
 
 @wp.func
 def load(data: PlanarQuadsData3, slot: int) -> PlanarQuadItem3:
     item = PlanarQuadItem3()
-    item.a = load_array(data.a, slot)
-    item.b = load_array(data.b, slot)
-    item.c = load_array(data.c, slot)
-    item.d = load_array(data.d, slot)
+    item.a = _read_point(data.a, slot)
+    item.b = _read_point(data.b, slot)
+    item.c = _read_point(data.c, slot)
+    item.d = _read_point(data.d, slot)
     return item
 
 

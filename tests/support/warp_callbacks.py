@@ -5,6 +5,8 @@ from typing import Any, NamedTuple
 from sengi.geometry.space import Space3
 import warp as wp
 
+from sengi.warp.contracts import warp_struct
+
 
 def weighted_callbacks(dimension, weights):
     Vec = wp.vec2 if dimension == 2 else wp.vec3
@@ -29,7 +31,7 @@ def weighted_callbacks(dimension, weights):
     return evaluate, lower_bound
 
 
-@wp.struct
+@warp_struct
 class BallData:
     centers: wp.array(dtype=wp.vec3)
     radii: wp.array(dtype=wp.float32)

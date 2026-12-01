@@ -191,8 +191,8 @@ int refine_planar_quad_classification(PlanarQuad face, wp::vec3 point) {
 
 template <class Core>
 CUDA_CALLABLE int classify_planar_quad(const wp::vec3 &point, const Core &meta, int slot) {
-    const int *ids = meta.indices.data + 4 * slot;
-    const auto *vertices = meta.vertices.data;
+    const int *ids = &meta.indices[4 * slot];
+    const auto &vertices = meta.vertices;
     const PlanarQuad face{vertices[ids[0]], vertices[ids[1]], vertices[ids[2]], vertices[ids[3]]};
     const CoordinateDifference ab = face.edge(0), bc = face.edge(1), offset{face.a, point};
     const auto yz = [&](const wp::vec3 &corner) {

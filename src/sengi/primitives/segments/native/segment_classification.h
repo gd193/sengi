@@ -4,8 +4,8 @@
 namespace bvh {
 template <class Meta>
 CUDA_CALLABLE inline int classify_segment(const wp::vec2 &point, const Meta &meta, int slot) {
-    const wp::vec3 a = meta.vertices.data[meta.indices.data[2 * slot]];
-    const wp::vec3 b = meta.vertices.data[meta.indices.data[2 * slot + 1]];
+    const wp::vec3 a = meta.vertices[meta.indices[2 * slot]];
+    const wp::vec3 b = meta.vertices[meta.indices[2 * slot + 1]];
     const double ax = double(a[0]) - double(point[0]), ay = double(a[1]) - double(point[1]);
     const double bx = double(b[0]) - double(point[0]), by = double(b[1]) - double(point[1]);
     const double cross = cross2(ax, ay, bx, by);

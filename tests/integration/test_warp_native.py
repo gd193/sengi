@@ -4,6 +4,7 @@ import gc
 from importlib.resources import files
 from pathlib import Path
 import re
+from types import SimpleNamespace
 from unittest.mock import patch
 from typing import NamedTuple
 from weakref import ref
@@ -21,6 +22,7 @@ from sengi.boundary.robin import prepare_robin
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 from sengi.bvh.traversal.policy import make_traversal_state
 from sengi.bvh.device_tree import DeviceTree
+from sengi.warp.contracts import struct_fields, warp_struct
 from sengi.geometry.space import Space2, Space3
 from sengi.metrics.nearest import Angular, Euclidean, EuclideanRobinPrimitiveSpec, PredicateContext, Silhouette, projected_euclidean
 from sengi.primitives.points.types import PointsData3
@@ -71,6 +73,7 @@ def test_builtin_native_requirements_follow_owners():
         root / "geometry/native/rays.h",
         root / "geometry/native/box_distance.h",
         root / "geometry/native/rounding.h",
+        root / "geometry/native/scalars.h",
     }
     triangles = bind_nearest(bvh.IndexSpec(Triangles3()))
     triangle_headers = set(map(Path, triangles.build_options.extra_build_dependencies))
@@ -298,7 +301,8 @@ def test_space_header_invalidates_array_and_device_queries(tmp_path):
     check(updated_array, updated_device, 2)
 
 
-def test_configure_query_kernel_replaces_registered_requirements(tmp_path):
+@pytest.mark.parametrize("edit", ["unchanged", "in_place", "copy"])
+def test_configure_query_kernel_replaces_registered_requirements(tmp_path, edit):
     @wp.kernel(module="unique", enable_backward=False)
     def caller():
         pass
@@ -308,7 +312,7 @@ def test_configure_query_kernel_replaces_registered_requirements(tmp_path):
     own = wp.ModuleBuildOptions(extra_cpu_include_dirs=(tmp_path,),
                                 extra_cuda_include_dirs=(tmp_path,),
                                 extra_cpu_preamble="#define CALLER_CPU 1\n",
-                                extra_cuda_preamble="#define CALLER_CUDA 1\n",
+                                extra_cuda_preamble="#define CALLER_CUDA 1",
                                 extra_build_dependencies=(own_header,))
     wp.set_module_options({"extra_build_options": own, "enable_backward": False}, module=caller.module)
     triangles = bind_nearest(bvh.IndexSpec(Triangles3()))
@@ -316,6 +320,24 @@ def test_configure_query_kernel_replaces_registered_requirements(tmp_path):
     configure_query_kernel(caller, triangles)
     first = wp.get_module_options(caller.module)["extra_build_options"]
     assert set(triangles.build_options.extra_build_dependencies) <= set(first.extra_build_dependencies)
+
+    if edit != "unchanged":
+        extra_dir = tmp_path / "extra"
+        extra_dir.mkdir()
+        extra_header = extra_dir / "caller_extra.h"
+        extra_header.write_text("#pragma once\n")
+        extra_preamble = "#define CALLER_EXTRA 2\n"
+        changed = first.merged() if edit == "copy" else first
+        changed.extra_build_dependencies.append(extra_header)
+        changed.extra_cuda_include_dirs.append(extra_dir)
+        changed.extra_cpu_include_dirs.remove(tmp_path)
+        changed.extra_cuda_preamble = changed.extra_cuda_preamble.rstrip("\n") + "\n" + extra_preamble
+        changed.extra_cpu_preamble = changed.extra_cpu_preamble.replace("CALLER_CPU 1", "CALLER_CPU 2")
+        wp.set_module_options({"extra_build_options": changed}, module=caller.module)
+        own = wp.ModuleBuildOptions(extra_cuda_include_dirs=(tmp_path, extra_dir),
+                                    extra_cpu_preamble="#define CALLER_CPU 2\n",
+                                    extra_cuda_preamble=own.extra_cuda_preamble + "\n" + extra_preamble,
+                                    extra_build_dependencies=(own_header, extra_header))
 
     configure_query_kernel(caller, points)
     options = wp.get_module_options(caller.module)
@@ -325,8 +347,97 @@ def test_configure_query_kernel_replaces_registered_requirements(tmp_path):
     assert updated.extra_build_dependencies == expected.extra_build_dependencies
     assert updated.extra_cpu_include_dirs == expected.extra_cpu_include_dirs
     assert updated.extra_cuda_include_dirs == expected.extra_cuda_include_dirs
-    assert updated.extra_cpu_preamble == expected.extra_cpu_preamble
-    assert updated.extra_cuda_preamble == expected.extra_cuda_preamble
+    expected_cuda = expected.extra_cuda_preamble
+    if edit != "unchanged":
+        expected_cuda = "#define CALLER_CUDA 1\n" + points.build_options.extra_cuda_preamble + extra_preamble
+    for actual, wanted in ((updated.extra_cpu_preamble, expected.extra_cpu_preamble),
+                           (updated.extra_cuda_preamble, expected_cuda)):
+        preamble = "".join(line for line in actual.splitlines(keepends=True)
+                           if not line.startswith("// sengi.warp.device "))
+        assert preamble.rstrip("\n") == wanted.rstrip("\n")
+
+
+def test_configure_query_kernel_preserves_caller_preprocessor_block():
+    @wp.kernel(module="unique", enable_backward=False)
+    def caller(output: wp.array[wp.int32]):
+        output[0] = 7
+
+    old = SimpleNamespace(build_options=wp.ModuleBuildOptions(
+        extra_cuda_preamble="#if 0\n#define OLD_CONTRIBUTION 1\n#endif\n",
+        extra_cpu_preamble="#if 0\n#define OLD_CONTRIBUTION 1\n#endif\n",
+    ))
+    new = SimpleNamespace(build_options=wp.ModuleBuildOptions())
+    configure_query_kernel(caller, old)
+    options = wp.get_module_options(caller.module)["extra_build_options"]
+    block = "#if 0\n#error caller block was corrupted\n#endif\n"
+    options.extra_cuda_preamble = block + options.extra_cuda_preamble
+    options.extra_cpu_preamble = block + options.extra_cpu_preamble
+    wp.set_module_options({"extra_build_options": options}, module=caller.module)
+    device = wp.device_from_jax(jax.devices()[0])
+    output, = run_kernel(caller, 1, [], [((1,), wp.int32)], queries=(new,), device=device)
+    updated = wp.get_module_options(caller.module)["extra_build_options"]
+    assert updated.extra_cpu_preamble == updated.extra_cuda_preamble
+    assert updated.extra_cpu_preamble.startswith(block)
+    assert "OLD_CONTRIBUTION" not in updated.extra_cpu_preamble
+    np.testing.assert_array_equal(output, [7])
+
+
+@pytest.mark.parametrize("use_cpu", [False, True])
+def test_configure_query_kernel_replaces_preamble_in_place(use_cpu):
+    @wp.kernel(module="unique", enable_backward=False)
+    def caller(output: wp.array[wp.int32]):
+        output[0] = 7
+
+    def provider(preamble):
+        return SimpleNamespace(build_options=wp.ModuleBuildOptions(
+            extra_cpu_preamble=preamble, extra_cuda_preamble=preamble))
+
+    first = provider("#if 0\n#error first provider guard lost\n#endif\n"
+                     "#if CALLER_BEFORE != 2\n#error caller prefix moved\n#endif\n")
+    second = provider("#if 0\n#error second provider guard lost\n#endif\n"
+                      "#define SENGI_TEST_MACRO 7\n")
+    before = "#define CALLER_BEFORE 2\n#if CALLER_BEFORE == 2\n"
+    after = ("#if defined(SENGI_TEST_MACRO) && SENGI_TEST_MACRO != 7\n"
+             "#error caller suffix moved\n#endif\n#endif\n#undef CALLER_BEFORE\n")
+    own = provider(before).build_options
+    wp.set_module_options({"extra_build_options": own}, module=caller.module)
+    configure_query_kernel(caller, first, second)
+    options = wp.get_module_options(caller.module)["extra_build_options"]
+    options.extra_cpu_preamble += after
+    options.extra_cuda_preamble += after
+    wp.set_module_options({"extra_build_options": options}, module=caller.module)
+
+    device = "cpu" if use_cpu else wp.device_from_jax(jax.devices()[0])
+    cleared, = run_kernel(caller, 1, [], [((1,), wp.int32)], queries=(provider(""),), device=device)
+    empty = wp.get_module_options(caller.module)["extra_build_options"]
+    for preamble in (empty.extra_cpu_preamble, empty.extra_cuda_preamble):
+        assert preamble.startswith(before)
+        assert preamble.endswith(after)
+        assert "first provider guard lost" not in preamble
+        assert "#define SENGI_TEST_MACRO" not in preamble
+    np.testing.assert_array_equal(cleared, [7])
+    output, = run_kernel(caller, 1, [], [((1,), wp.int32)], queries=(first, second, first), device=device)
+    updated = wp.get_module_options(caller.module)["extra_build_options"]
+    for preamble in (updated.extra_cpu_preamble, updated.extra_cuda_preamble):
+        assert preamble.startswith(before)
+        assert preamble.endswith(after)
+        assert preamble.count(first.build_options.extra_cpu_preamble) == 1
+        assert preamble.count(second.build_options.extra_cpu_preamble) == 1
+    np.testing.assert_array_equal(output, [7])
+
+
+def test_warp_struct_resolves_deferred_annotation_once():
+    annotation = wp.array[wp.float32]
+
+    @warp_struct
+    class DeferredPayload:
+        choices = iter((annotation, wp.array[wp.int32]))
+        values: "next(choices)"
+
+    assert struct_fields(DeferredPayload)["values"] is annotation
+    payload = DeferredPayload()
+    payload.values = wp.empty(1, dtype=wp.float32, device="cpu")
+    assert payload.values.dtype is wp.float32
 
 
 def _open_boundary(dimension, primitive=None):
@@ -588,7 +699,7 @@ def test_native_result_and_boundary_policies_compose(tmp_path):
     class Result:
         mark: int
 
-    @wp.struct
+    @warp_struct
     class Meta:
         enabled: wp.array(dtype=bool)
 

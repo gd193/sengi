@@ -1,6 +1,7 @@
 """Declarations for headers used by native Warp callbacks."""
 from collections.abc import Iterator
 from dataclasses import dataclass, field, fields, is_dataclass, replace
+from hashlib import sha256
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -52,10 +53,18 @@ class NativeHeaders:
 
     def to_build_options(self) -> wp.ModuleBuildOptions:
         """Convert these headers to Warp include and dependency options."""
-        own = native_options(self.include_dirs,
-                             "".join(f'#include "{header.as_posix()}"\n' for header in self._entries),
-                             (*self._entries, *self.dependencies))
-        return merge_native_options(own, *(other.to_build_options() for other in self._additional))
+        declarations = self._declarations()
+        entries = dict.fromkeys(header for declaration in declarations for header in declaration._entries)
+        includes = []
+        for header in entries:
+            path = header.as_posix()
+            # The same entry can occur in independently composed build options.
+            guard = "SENGI_NATIVE_HEADER_" + sha256(path.encode()).hexdigest().upper()
+            includes.append(f'#ifndef {guard}\n#define {guard}\n#include "{path}"\n#endif\n')
+        directories = dict.fromkeys(path for declaration in declarations for path in declaration.include_dirs)
+        dependencies = dict.fromkeys(path for declaration in declarations
+                                     for path in (*declaration._entries, *declaration.dependencies))
+        return native_options(tuple(directories), "".join(includes), tuple(dependencies))
 
     def merged(self, *others: "NativeHeaders | None") -> "NativeHeaders":
         """Combine declarations while retaining each header's include resolution."""
@@ -127,27 +136,20 @@ def native_options(include_dirs=(), preamble="", dependencies=()):
 _PACKAGE = Path(__file__).resolve().parents[1]
 
 
-def package_headers(owner, *headers, dependencies=(), include_owners=()):
+def package_headers(owner: str, *headers: str, dependencies: tuple[str, ...] = (),
+                    include_owners: tuple[str, ...] = ()) -> NativeHeaders:
     directories = tuple(_PACKAGE / name / "native" for name in (owner, *include_owners))
     return NativeHeaders(directories, headers, tuple(_PACKAGE / path for path in dependencies))
 
 
-def _missing_lines(existing, addition):
-    seen = set(existing.splitlines())
-    return "\n".join(line for line in addition.splitlines() if line and line not in seen)
-
-
 def merge_native_options(build, *requirements):
-    """Add Sengi's generated include and ABI lines once, in dependency order."""
-    for required in requirements:
-        build = build.merged(wp.ModuleBuildOptions(
-            extra_cpu_include_dirs=required.extra_cpu_include_dirs,
-            extra_cuda_include_dirs=required.extra_cuda_include_dirs,
-            extra_cpu_preamble=_missing_lines(build.extra_cpu_preamble, required.extra_cpu_preamble),
-            extra_cuda_preamble=_missing_lines(build.extra_cuda_preamble, required.extra_cuda_preamble),
-            extra_build_dependencies=required.extra_build_dependencies,
-        ))
-    return build
+    """Merge whole preamble contributions in first-use order."""
+    merged = build.merged(*requirements)
+    for field in ("extra_cpu_preamble", "extra_cuda_preamble"):
+        blocks = dict.fromkeys(getattr(options, field) for options in (build, *requirements))
+        setattr(merged, field, "".join(block if block.endswith("\n") else block + "\n"
+                                      for block in blocks if block))
+    return merged
 
 
 def resolve_native_headers(provider: NativeHeaderProvider) -> NativeHeaders | None:
@@ -163,9 +165,9 @@ def resolve_native_headers(provider: NativeHeaderProvider) -> NativeHeaders | No
 def query_build_options(*providers: NativeHeaderProvider, base: wp.ModuleBuildOptions,
                         requirements: tuple[wp.ModuleBuildOptions, ...] = ()) -> wp.ModuleBuildOptions:
     """Combine the caller's native base, provider headers and additional requirements."""
-    build = base
+    declarations = []
     for provider in providers:
         declaration = resolve_native_headers(provider)
         if declaration is not None:
-            build = merge_native_options(build, declaration.to_build_options())
-    return merge_native_options(build, *requirements)
+            declarations.append(declaration.to_build_options())
+    return merge_native_options(base, *declarations, *requirements)

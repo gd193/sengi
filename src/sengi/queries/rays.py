@@ -7,15 +7,19 @@ import jax
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 import warp as wp
+from warp.types import type_size_in_bytes, types_equal
 
 from sengi.queries.domain import RAY, RAY_ITERATOR, RayIteratorOps
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query
 from sengi.jax.ffi import flatten_vector_queries
 from sengi.warp.contracts import BoxIntersect, DirectRayBox, PreparedRayBox, Ray, WarpType, make_struct, resolve_capability, resolve_traversal_hints
-from sengi.warp.arrays import load_array, store_array
+from sengi.warp.arrays import array_reader, store_array, store_flat, validate_device_array
 from sengi.bvh.traversal.scheduling import make_walk
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
+
+
+_read_id = array_reader(wp.int32)
 
 
 HostDataT = TypeVar("HostDataT")
@@ -24,6 +28,31 @@ ItemT = TypeVar("ItemT")
 PointT = TypeVar("PointT")
 ModeT = TypeVar("ModeT", bound=str)
 SlabsT = TypeVar("SlabsT")
+
+
+def validate_all_hit_outputs(
+    times: wp.array, faces: wp.array, counts: wp.array, statuses: wp.array, *, device: wp.DeviceLike
+) -> None:
+    """Check all-hit output types, disjoint storage, launch device and hit buffer extents."""
+    device = wp.get_device(device)
+    ranges = []
+    for array, name, dtype, ndim in (
+        (times, "times", wp.float32, 2),
+        (faces, "faces", wp.int32, 2),
+        (counts, "counts", wp.int32, 1),
+        (statuses, "statuses", wp.int32, 1),
+    ):
+        validate_device_array(array, name, device=device)
+        if array.ndim != ndim or not types_equal(array.dtype, dtype):
+            raise ValueError(f"{name} must be a {ndim}D Warp array of {dtype.__name__}")
+        if array.size:
+            ranges.append((array.ptr, array.ptr + array.size * type_size_in_bytes(dtype), name))
+    if times.shape != faces.shape:
+        raise ValueError("times and faces must have the same (rows, capacity) shape")
+    ranges.sort()
+    for (_, end, name), (start, _, next_name) in zip(ranges, ranges[1:]):
+        if end > start:
+            raise ValueError(f"{name} and {next_name} output storage must be disjoint")
 
 
 def _prepare_ray_queries(
@@ -130,8 +159,8 @@ def _make_ray_query(primitive, mode, ops, exclude, stack_capacity, block_dim, gr
             @wp.func
             def emit(ctx: Context, state: wp.ref[State], hit: wp.vec2, face: int):
                 if state.count < ctx.times.shape[1]:
-                    store_array(ctx.times, wp.int64(ctx.qi)*wp.int64(ctx.times.shape[1])+wp.int64(state.count), hit[0])
-                    store_array(ctx.faces, wp.int64(ctx.qi)*wp.int64(ctx.faces.shape[1])+wp.int64(state.count), face)
+                    store_flat(ctx.times.ptr, wp.int64(ctx.qi)*wp.int64(ctx.times.shape[1])+wp.int64(state.count), hit[0])
+                    store_flat(ctx.faces.ptr, wp.int64(ctx.qi)*wp.int64(ctx.faces.shape[1])+wp.int64(state.count), face)
                 state.count += 1
         else:
             @wp.func
@@ -143,7 +172,7 @@ def _make_ray_query(primitive, mode, ops, exclude, stack_capacity, block_dim, gr
             @wp.func
             def visit(ctx: Context, tree: DeviceTree, begin: int, end: int, state: wp.ref[State]):
                 for slot in range(begin, end):
-                    face = load_array(tree.prim_ids, slot)
+                    face = _read_id(tree.prim_ids, slot)
                     if wp.static(exclusion):
                         if face == ctx.excluded:
                             continue
@@ -167,7 +196,7 @@ def _make_ray_query(primitive, mode, ops, exclude, stack_capacity, block_dim, gr
             @wp.func
             def visit(ctx: Context, tree: DeviceTree, begin: int, end: int, state: wp.ref[State]):
                 for slot in range(begin, end):
-                    face = load_array(tree.prim_ids, slot)
+                    face = _read_id(tree.prim_ids, slot)
                     if wp.static(exclusion):
                         if face == ctx.excluded:
                             continue
@@ -241,8 +270,8 @@ def _make_ray_query(primitive, mode, ops, exclude, stack_capacity, block_dim, gr
             store_array(faces, qi, -1)
         if wp.static(mode == "all"):
             for j in range(times.shape[1]):
-                store_array(times, wp.int64(qi)*wp.int64(times.shape[1])+wp.int64(j), wp.inf)
-                store_array(faces, wp.int64(qi)*wp.int64(faces.shape[1])+wp.int64(j), -1)
+                store_flat(times.ptr, wp.int64(qi)*wp.int64(times.shape[1])+wp.int64(j), wp.inf)
+                store_flat(faces.ptr, wp.int64(qi)*wp.int64(faces.shape[1])+wp.int64(j), -1)
         valid = wp.static(valid_ray)(origin, direction, minimum, maximum, excluded,
                           tree.prim_ids.shape[0], wp.static(half_open), wp.static(exclusion))
         state = State()
@@ -267,8 +296,8 @@ def _make_ray_query(primitive, mode, ops, exclude, stack_capacity, block_dim, gr
                 store_array(out_count, qi, -1)
             if wp.static(mode == "all"):
                 for j in range(times.shape[1]):
-                    store_array(times, wp.int64(qi)*wp.int64(times.shape[1])+wp.int64(j), wp.inf)
-                    store_array(faces, wp.int64(qi)*wp.int64(faces.shape[1])+wp.int64(j), -1)
+                    store_flat(times.ptr, wp.int64(qi)*wp.int64(times.shape[1])+wp.int64(j), wp.inf)
+                    store_flat(faces.ptr, wp.int64(qi)*wp.int64(faces.shape[1])+wp.int64(j), -1)
         else:
             if wp.static(mode == "first"):
                 if state.index >= 0:
@@ -310,8 +339,8 @@ def _make_ray_query(primitive, mode, ops, exclude, stack_capacity, block_dim, gr
               ("minimum", wp.array(dtype=wp.float32)), ("maximum", wp.array(dtype=wp.float32))]
     if exclusion:
         inputs.append(("excluded", wp.array(dtype=wp.int32)))
-    excluded = "load_array(excluded, i)" if exclusion else "-1"
-    body = [f"wp.static(ray_query)(i, load_array(origins, i), load_array(directions, i), load_array(minimum, i), load_array(maximum, i), {excluded}, "
+    excluded = "read_excluded(excluded, i)" if exclusion else "-1"
+    body = [f"wp.static(ray_query)(i, read_origins(origins, i), read_directions(directions, i), read_minimum(minimum, i), read_maximum(maximum, i), {excluded}, "
             f"tree, geometry, {times}, {faces}, out_count, out_status)"]
     return bind_query(RayQuery, "ray_kernel", primitive, inputs, outputs, body,
                       {"ray_query": ray_query}, block_dim, abi=TRAVERSAL_ABI, device=device, mode=mode, exclusion=exclusion,

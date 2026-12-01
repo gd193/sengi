@@ -15,7 +15,8 @@ from sengi.bvh.index import IndexSpec
 from sengi.bvh import lbvh, sah
 from sengi.bvh.tree import BVHPayload, MAX_TREE_DEPTH, _int32_array, _pack_nodes, validate_tree
 from sengi.bvh.bounds import _validated_bounds
-from sengi.warp.contracts import warp_struct
+from sengi.warp.arrays import validate_device_payload
+from sengi.warp.contracts import struct_fields, warp_struct
 
 
 STACK_CAPACITY = MAX_TREE_DEPTH
@@ -33,6 +34,36 @@ class DeviceTree:
     packed_nodes: wp.array2d(dtype=wp.vec4)
 
 
+def validate_packed_node_layout(packed_nodes: wp.array, node_count: int) -> None:
+    """Check the packed node extents and vector-load alignment."""
+    if packed_nodes.shape != (node_count, 2):
+        raise ValueError(f"packed_nodes must have shape ({node_count}, 2)")
+    if node_count and (not packed_nodes.ptr or packed_nodes.ptr % 16):
+        raise ValueError("packed_nodes must have a 16-byte aligned base address")
+
+
+def validate_device_tree(tree: DeviceTree, *, device: Any) -> None:
+    """Check tree buffer storage, device, and extents before a caller launch."""
+    validate_device_payload(tree, DeviceTree, device=device)
+    node_count = _validate_node_arrays(tree, ())
+    validate_packed_node_layout(tree.packed_nodes, node_count)
+
+
+def _validate_node_arrays(tree, bound_components: tuple[int, ...]) -> int:
+    lower_shape = tree.node_lower.shape
+    if lower_shape[1:] != bound_components or len(lower_shape) != 1 + len(bound_components):
+        raise ValueError(f"node_lower must have shape (node_count{', 3' if bound_components else ''})")
+    node_count = lower_shape[0]
+    if tree.node_upper.shape != lower_shape:
+        raise ValueError(f"node_upper must have shape {lower_shape}")
+    for name in ("node_left", "node_right", "node_leaf_offset", "node_leaf_count"):
+        if getattr(tree, name).shape != (node_count,):
+            raise ValueError(f"{name} must have shape ({node_count},)")
+    if len(tree.prim_ids.shape) != 1:
+        raise ValueError("prim_ids must have shape (primitive_count,)")
+    return node_count
+
+
 @dataclass(frozen=True)
 class IndexSchema:
     """Static primitive and host geometry schema."""
@@ -42,7 +73,7 @@ class IndexSchema:
 
 
 @partial(jax.tree_util.register_dataclass,
-         data_fields=tuple(DeviceTree.vars), meta_fields=("schema",))
+         data_fields=tuple(struct_fields(DeviceTree)), meta_fields=("schema",))
 @dataclass(frozen=True, eq=False)
 class TreeData:
     """Packed BVH arrays with a static schema for the leaf-ordered geometry."""
@@ -56,6 +87,12 @@ class TreeData:
     prim_ids: jax.Array
     packed_nodes: jax.Array
     schema: IndexSchema
+
+    def validate_array_layout(self) -> None:
+        """Check static extents of the JAX representation before dispatch."""
+        node_count = _validate_node_arrays(self, (3,))
+        if self.packed_nodes.shape != (node_count, 2, 4):
+            raise ValueError(f"packed_nodes must have shape ({node_count}, 2, 4)")
 
     def validate_geometry(self, geometry: object, primitive: object) -> None:
         """Reject geometry incompatible with a query's static specialization."""

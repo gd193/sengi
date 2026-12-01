@@ -3,6 +3,7 @@ from sengi.bvh.device_tree import DeviceTree
 from typing import Any, Generic, Literal, TypeVar, overload
 import jax
 from jax.typing import ArrayLike
+import warp as wp
 from sengi.queries.domain import RayDevicePrimitive, RayIteratorDevicePrimitive, RayIteratorPrimitive, RayPrimitive, RayIteratorOps, SingleRayOps
 from sengi.warp.launch import ArrayQuery
 from sengi.warp.contracts import DevicePrimitiveSpec, PrimitiveSpec, WarpFunction, DeviceArray, DeviceArray2D
@@ -15,6 +16,11 @@ P = TypeVar("P")
 S = TypeVar("S")
 Mode = TypeVar("Mode", Literal["first"], Literal["any"], Literal["count"], Literal["all"])
 RayMode = Literal["first", "any", "count", "all"]
+
+def validate_all_hit_outputs(
+    times: DeviceArray2D[float], faces: DeviceArray2D[int], counts: DeviceArray[int],
+    statuses: DeviceArray[int], *, device: wp.DeviceLike,
+) -> None: ...
 
 class _RayDevice:
     @overload

@@ -14,18 +14,21 @@ from sengi.geometry.space import Space3
 from sengi.primitives.silhouette_edges.types import (
     SilhouetteEdgesArrays3, SilhouetteEdgesData3, SilhouetteItem3,
 )
-from sengi.warp.arrays import load_array
+from sengi.warp.arrays import array_reader
 from sengi.warp.contracts import as_warp_function
 from sengi.warp.native import package_headers
+
+
+_read_point = array_reader(wp.vec3)
 
 
 @wp.func
 def load(data: SilhouetteEdgesData3, index: int) -> SilhouetteItem3:
     value = SilhouetteItem3()
-    value.a = load_array(data.a, index)
-    value.b = load_array(data.b, index)
-    value.n0 = load_array(data.n0, index)
-    value.n1 = load_array(data.n1, index)
+    value.a = _read_point(data.a, index)
+    value.b = _read_point(data.b, index)
+    value.n0 = _read_point(data.n0, index)
+    value.n1 = _read_point(data.n1, index)
     return value
 
 

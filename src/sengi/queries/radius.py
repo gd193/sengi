@@ -3,17 +3,19 @@ from dataclasses import dataclass
 from typing import Generic, TypeVar
 
 import warp as wp
-from warp.types import type_is_struct
 
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
-from sengi.warp.contracts import make_struct
+from sengi.warp.contracts import make_struct, validate_scalar_fields
 from sengi.warp.native import NativeHeaders
-from sengi.warp.arrays import load_array
+from sengi.warp.arrays import array_reader
 from sengi.warp.launch import ArrayQuery, BoundQuery, bind_device_query, bind_query, cache_query
 from sengi.bvh.traversal.policy import make_traversal, make_traversal_state
 from sengi.queries.nearest import prepare_nearest
 from sengi.metrics.specialization import bind_metric, bind_predicate, metric_functions, metric_native_providers, resolve_metric
+
+
+_read_id = array_reader(wp.int32)
 
 
 HostDataT = TypeVar("HostDataT")
@@ -29,6 +31,7 @@ ResultT = TypeVar("ResultT")
 class RadiusAccumulator(Generic[QueryT, ItemT, PointT, StateT, ResultT]):
     """Warp callbacks for a custom fixed-size result.
 
+    Declare the state with ``warp_struct``, ``wp.struct`` or ``make_traversal_state``.
     ``initialize(query, score_limit)`` returns a state with ``limit``,
     ``failed``, ``stop`` and ``matched`` fields. ``update`` receives each qualifying item,
     closest point, score and external primitive ID; it may monotonically tighten the score limit or
@@ -41,11 +44,8 @@ class RadiusAccumulator(Generic[QueryT, ItemT, PointT, StateT, ResultT]):
     native: NativeHeaders | None = None
 
     def __post_init__(self):
-        if not type_is_struct(self.state_type):
-            raise TypeError("accumulator state_type must be a decorated Warp struct")
-        matched = self.state_type.vars.get("matched")
-        if matched is None or matched.type != wp.bool:
-            raise TypeError("accumulator state requires 'matched' boolean field")
+        validate_scalar_fields(self.state_type, "accumulator state",
+                               matched=wp.bool, limit=wp.float32, failed=wp.bool, stop=wp.bool)
         for callback in (self.initialize, self.update, self.finish):
             if not isinstance(callback, wp.Function):
                 raise TypeError("accumulator callbacks must be decorated Warp functions")
@@ -151,7 +151,7 @@ def _make_radius(primitive, ops, predicate, mode, accumulator, stack_capacity,
                         state.failed = True
                         return
                     state.matched = True
-                    index = load_array(tree.prim_ids, slot)
+                    index = _read_id(tree.prim_ids, slot)
                     wp.static(accumulator.update)(ctx.query, item, point, score,
                                                   index, state)
                     if state.stop or state.failed:
@@ -208,7 +208,7 @@ def _make_radius(primitive, ops, predicate, mode, accumulator, stack_capacity,
     inputs = [("queries", wp.array(dtype=Query)), ("caps", wp.array(dtype=wp.float32))]
     outputs = [("out_value", wp.array(dtype=wp.int32)),
                ("out_status", wp.array(dtype=wp.int32))]
-    body = ["value, status = wp.static(radius)(load_array(queries, i), load_array(caps, i), tree, geometry)",
+    body = ["value, status = wp.static(radius)(read_queries(queries, i), read_caps(caps, i), tree, geometry)",
             "store_array(out_value, i, value)", "store_array(out_status, i, status)"]
     return bind_query(RadiusQuery, "radius_kernel", primitive, inputs, outputs,
                       body, {"radius": radius}, block_dim, abi=TRAVERSAL_ABI, device=radius, ops=ops,

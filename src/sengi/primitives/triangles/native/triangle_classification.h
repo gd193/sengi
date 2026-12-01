@@ -2,12 +2,13 @@
 #include "triangle_crossing.h"
 
 namespace bvh {
-CUDA_CALLABLE inline int triangle_event(const wp::vec3 &p, const wp::array_t<wp::vec3> &vertices,
+template <class Array>
+CUDA_CALLABLE inline int triangle_event(const wp::vec3 &p, const Array &vertices,
                                         const wp::vec3i &ids) {
 
-    const wp::vec3 a = vertices.data[ids[0]] - p;
-    const wp::vec3 b = vertices.data[ids[1]] - p;
-    const wp::vec3 c = vertices.data[ids[2]] - p;
+    const wp::vec3 a = vertices[ids[0]] - p;
+    const wp::vec3 b = vertices[ids[1]] - p;
+    const wp::vec3 c = vertices[ids[2]] - p;
     const wp::vec3 e_fast(b[1] * c[2] - b[2] * c[1], c[1] * a[2] - c[2] * a[1],
                           a[1] * b[2] - a[2] * b[1]);
     // Bounds include coordinate subtraction, products and summation.
@@ -35,7 +36,7 @@ CUDA_CALLABLE inline int triangle_event(const wp::vec3 &p, const wp::array_t<wp:
     }
     double v[3][3];
     for (int i = 0; i < 3; ++i) {
-        const wp::vec3 vertex = vertices.data[ids[i]];
+        const wp::vec3 vertex = vertices[ids[i]];
         for (int j = 0; j < 3; ++j)
             v[i][j] = static_cast<double>(vertex[j]) - static_cast<double>(p[j]);
     }
@@ -86,8 +87,8 @@ CUDA_CALLABLE inline int triangle_event(const wp::vec3 &p, const wp::array_t<wp:
 
 template <class Meta>
 CUDA_CALLABLE inline int classify_triangle(const wp::vec3 &point, const Meta &meta, int slot) {
-    const wp::vec3i ids(meta.indices.data[3 * slot], meta.indices.data[3 * slot + 1],
-                        meta.indices.data[3 * slot + 2]);
+    const wp::vec3i ids(meta.indices[3 * slot], meta.indices[3 * slot + 1],
+                        meta.indices[3 * slot + 2]);
     return triangle_event(point, meta.vertices, ids);
 }
 } // namespace bvh

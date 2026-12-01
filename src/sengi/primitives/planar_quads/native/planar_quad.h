@@ -17,8 +17,8 @@ struct PlanarQuad {
 
 template <class Geometry>
 CUDA_CALLABLE PlanarQuad load_planar_quad(const Geometry &geometry, int slot) {
-    return {geometry.a.data[slot], geometry.b.data[slot], geometry.c.data[slot],
-            geometry.d.data[slot]};
+    return {geometry.a[slot], geometry.b[slot], geometry.c[slot],
+            geometry.d[slot]};
 }
 
 } // namespace bvh

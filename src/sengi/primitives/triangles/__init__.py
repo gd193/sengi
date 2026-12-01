@@ -17,7 +17,7 @@ from sengi.queries.domain import SingleRayOps
 from sengi.queries.region import RegionIntersectionPolicy
 from sengi.metrics.nearest import EuclideanOps, point_finalizer
 from sengi.primitives.triangles.types import TriangleItem3, TrianglesArrays3, TrianglesData3
-from sengi.warp.arrays import load_array
+from sengi.warp.arrays import array_reader
 from sengi.warp.contracts import TraversalHints, Ray, as_warp_function
 from sengi.warp.native import package_headers
 
@@ -29,6 +29,10 @@ def _separated(axis: wp.vec3d, a: wp.vec3d, b: wp.vec3d, c: wp.vec3d,
     p2 = wp.dot(axis, c - center)
     radius = wp.dot(wp.abs(axis), half)
     return wp.min(p0, wp.min(p1, p2)) > radius or wp.max(p0, wp.max(p1, p2)) < -radius
+
+
+_read_point = array_reader(wp.vec3)
+_read_indices = array_reader(wp.vec3i)
 
 
 @wp.func
@@ -43,10 +47,10 @@ def _edge_separated(edge: wp.vec3d, a: wp.vec3d, b: wp.vec3d, c: wp.vec3d,
 def triangle3_intersects(data: TrianglesData3, slot: int, lo: wp.vec3, hi: wp.vec3) -> bool:
     # Packed indices retain the input vertices; float32 edges may not reconstruct
     # them when a triangle spans very different coordinate magnitudes.
-    indices = load_array(data.indices, slot)
-    a = wp.vec3d(load_array(data.vertices, indices[0]))
-    b = wp.vec3d(load_array(data.vertices, indices[1]))
-    c = wp.vec3d(load_array(data.vertices, indices[2]))
+    indices = _read_indices(data.indices, slot)
+    a = wp.vec3d(_read_point(data.vertices, indices[0]))
+    b = wp.vec3d(_read_point(data.vertices, indices[1]))
+    c = wp.vec3d(_read_point(data.vertices, indices[2]))
     # The box axes test the three coordinate ranges, including flat boxes.
     for axis in range(3):
         if wp.min(a[axis], wp.min(b[axis], c[axis])) > hi[axis] or wp.max(a[axis], wp.max(b[axis], c[axis])) < lo[axis]:
@@ -65,11 +69,11 @@ def triangle3_intersects(data: TrianglesData3, slot: int, lo: wp.vec3, hi: wp.ve
 @wp.func
 def load(data: TrianglesData3, index: int) -> TriangleItem3:
     value = TriangleItem3()
-    value.a = load_array(data.a, index)
-    value.e1 = load_array(data.e1, index)
-    value.e2 = load_array(data.e2, index)
-    value.b = load_array(data.b, index)
-    value.c = load_array(data.c, index)
+    value.a = _read_point(data.a, index)
+    value.e1 = _read_point(data.e1, index)
+    value.e2 = _read_point(data.e2, index)
+    value.b = _read_point(data.b, index)
+    value.c = _read_point(data.c, index)
     return value
 
 

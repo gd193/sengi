@@ -3,7 +3,7 @@ from functools import lru_cache
 
 import warp as wp
 
-from sengi.warp.arrays import store_array
+from sengi.warp.arrays import store_flat
 
 
 @lru_cache(maxsize=None)
@@ -27,13 +27,13 @@ def id_writer(ops, candidates, State, k):
             else:
                 # FFI outputs are dense; static strides reduce address registers
                 # for larger lists without changing their public (batch, k) shape.
-                store_array(out_score, row*wp.static(k)+slot, distance)
-                store_array(out_id, row*wp.static(k)+slot, index)
+                store_flat(out_score.ptr, row*wp.static(k)+slot, distance)
+                store_flat(out_id.ptr, row*wp.static(k)+slot, index)
         if state.failed:
             count = 0
             for slot in range(wp.static(k)):
-                store_array(out_score, row*wp.static(k)+slot, wp.inf)
-                store_array(out_id, row*wp.static(k)+slot, -1)
+                store_flat(out_score.ptr, row*wp.static(k)+slot, wp.inf)
+                store_flat(out_id.ptr, row*wp.static(k)+slot, -1)
         status = wp.where(state.failed, -1, wp.where(count > 0, 1, 0))
         return count, status
 
@@ -69,8 +69,8 @@ def selected_result_writer(primitive, ops, candidates, State, Payload, k, policy
                     result = wp.static(build)(query, payload.item, original_id, point, value)
                 else:
                     result = wp.static(build)(original_id, point)
-        store_array(out_score, row * wp.static(k) + index, value)
-        store_array(out_result, row * wp.static(k) + index, result)
+        store_flat(out_score.ptr, row * wp.static(k) + index, value)
+        store_flat(out_result.ptr, row * wp.static(k) + index, result)
 
     @wp.func
     def emit(query: Query, geometry: Geometry, state: wp.ref[State], count: int,
@@ -87,8 +87,8 @@ def selected_result_writer(primitive, ops, candidates, State, Payload, k, policy
             count = 0
             padding = int(0)
             while padding < wp.static(k):
-                store_array(out_score, row * wp.static(k) + padding, wp.inf)
-                store_array(out_result, row * wp.static(k) + padding, Result())
+                store_flat(out_score.ptr, row * wp.static(k) + padding, wp.inf)
+                store_flat(out_result.ptr, row * wp.static(k) + padding, Result())
                 padding += 1
         return count, wp.where(state.failed, -1, wp.where(count > 0, 1, 0))
 

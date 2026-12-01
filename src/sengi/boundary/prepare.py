@@ -92,6 +92,8 @@ def prepare_boundary(
     silhouettes: bool = True,
 ) -> BoundaryData[Any, Any, Any]:
     """Build features from source-order core and leaf-order geometry, then pack the core."""
+    if not silhouettes and features is not None:
+        raise TypeError("features requires silhouettes=True")
     primitive = index.spec.primitive
     preparation = resolve_capability(primitive, BOUNDARY_PREPARATION, preparation)
     feature_ops = resolve_capability(primitive, SILHOUETTE_FEATURES, features) if silhouettes else None

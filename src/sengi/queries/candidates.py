@@ -4,7 +4,9 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 import warp as wp
+from warp.types import type_size_in_bytes
 
+from sengi.warp.contracts import device_type_alignment
 from sengi.warp.native import native_options, package_headers
 
 
@@ -37,7 +39,10 @@ _CANDIDATE_HEADERS = package_headers(
 @lru_cache(maxsize=None)
 def candidate_functions(k: int, payload_type=()):
     tracked = payload_type != ()
-    size, alignment = (ctypes.sizeof(payload_type.ctype), ctypes.alignment(payload_type.ctype)) if tracked else (0, 1)
+    size, alignment = 0, 1
+    if tracked:
+        size = type_size_in_bytes(payload_type)
+        alignment = device_type_alignment(payload_type)
     # Budget score, ID and payload words together for the unrolled list.
     small = k <= REGISTER_LIMIT if not tracked else k * (8 + size) <= 256
     fields = ([("scores", ctypes.c_float*k), ("ids", ctypes.c_int32*k)] if small
@@ -46,7 +51,17 @@ def candidate_functions(k: int, payload_type=()):
         fields.insert(0, ("payload_indices", ctypes.c_int32*k))
     fields.append(("size", ctypes.c_int32))
     if tracked:
-        fields.append(("payloads", payload_type.ctype*k))
+        # A zero-length field supplies natural alignment on older Python versions.
+        carriers = (ctypes.c_uint8, ctypes.c_uint16, ctypes.c_uint32,
+                    ctypes.c_uint64, ctypes.c_longdouble)
+        carrier = next((t for t in carriers if ctypes.alignment(t) == alignment), ctypes.c_uint8)
+        class OpaquePayload(ctypes.Structure):
+            _align_ = alignment
+            _fields_ = [("alignment", carrier * 0), ("bytes", ctypes.c_uint8 * size)]
+
+        if ctypes.alignment(OpaquePayload) != alignment:
+            raise TypeError(f"unsupported kNN payload alignment: {alignment}")
+        fields.append(("payloads", OpaquePayload*k))
     name = f"KnnCandidates_{k}_{size}_{alignment}"
     storage = type(name, (ctypes.Structure,), {"_fields_": fields})
     wp.build_experimental.add_native_type(storage, native_name=f"bvh::{name}")

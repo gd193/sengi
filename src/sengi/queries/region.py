@@ -131,7 +131,7 @@ def _make_region(primitive, policy, mode, count_limit, stack_capacity, block_dim
 
     inputs = [("lower", wp.array(dtype=Vec)), ("upper", wp.array(dtype=Vec))]
     outputs = [("out_result", wp.array(dtype=wp.int32)), ("out_status", wp.array(dtype=wp.int32))]
-    body = ["result, status = wp.static(region)(load_array(lower, i), load_array(upper, i), tree, geometry)",
+    body = ["result, status = wp.static(region)(read_lower(lower, i), read_upper(upper, i), tree, geometry)",
             "store_array(out_result, i, result)", "store_array(out_status, i, status)"]
     return bind_query(RegionQuery, "region_kernel", primitive, inputs, outputs, body,
                       {"region": region}, block_dim, abi=TRAVERSAL_ABI, device=region, mode=mode,

@@ -13,7 +13,7 @@ from sengi.geometry.packing import array_bounds, array_data, array_pack
 from sengi.geometry.space import Space2, Space3
 from sengi.primitives.points.types import PointsData2, PointsData3, PointsArrays2, PointsArrays3, PointItem2, PointItem3
 from sengi.queries.region import RegionIntersectionPolicy
-from sengi.warp.arrays import load_array
+from sengi.warp.arrays import array_reader
 from sengi.warp.contracts import SpaceSpec, TraversalHints, WarpFunction, WarpType, as_warp_function
 
 
@@ -44,11 +44,12 @@ class _Binding(Generic[H, D, I, P]):
 
 def _bind(space: SpaceSpec[P], Payload: Callable[..., H], Data: WarpType[D], Item: WarpType[I]) -> _Binding[H, D, I, P]:
     Vec, embed = space.point_type, space.embed_point
+    read_point = array_reader(Vec)
 
     @wp.func
     def load(data: Data, index: int):
         value = Item()
-        value.a = load_array(data.a, index)
+        value.a = read_point(data.a, index)
         return value
 
     @wp.func
@@ -58,7 +59,7 @@ def _bind(space: SpaceSpec[P], Payload: Callable[..., H], Data: WarpType[D], Ite
 
     @wp.func
     def intersects(data: Data, slot: int, lo: wp.vec3, hi: wp.vec3) -> bool:
-        point = embed(load_array(data.a, slot))
+        point = embed(read_point(data.a, slot))
         return _inside(point, lo, hi)
 
     @wp.func

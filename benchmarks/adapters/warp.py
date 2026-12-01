@@ -1,13 +1,21 @@
 """Independent Warp mesh index and native query bindings."""
 
-import hashlib
-from pathlib import Path
+from importlib.metadata import version
+from inspect import signature
 from time import perf_counter
 
 import numpy as np
 import warp as wp
 
 from ._timing import bind_kernel, describe, dtypes, measure
+
+
+def _kernel(function):
+    parameters = tuple(
+        (name, parameter.annotation)
+        for name, parameter in signature(function, eval_str=True).parameters.items()
+    )
+    return wp.kernel(function), parameters
 
 
 @wp.func
@@ -56,7 +64,7 @@ def _native_ray_result(
     return t, face, hit, status
 
 
-@wp.kernel
+@_kernel
 def _native_first_hit(
     origins: wp.array(dtype=wp.vec3),
     directions: wp.array(dtype=wp.vec3),
@@ -78,14 +86,13 @@ def _native_first_hit(
     out_status[i] = status
 
 
-@wp.func_native(r"""
-    return (wp::mesh_query_ray_count_intersections(mesh_id, point, wp::vec3(1.0f, 0.0f, 0.0f)) & 1)
-        ? -1.0f : 1.0f;
-""")
-def _native_parity(mesh_id: wp.uint64, point: wp.vec3) -> float: ...
+@wp.func
+def _native_parity(mesh_id: wp.uint64, point: wp.vec3) -> float:
+    count = wp.mesh_query_ray_count_intersections(mesh_id, point, wp.vec3(1.0, 0.0, 0.0))
+    return -1.0 if (count & 1) != 0 else 1.0
 
 
-@wp.kernel
+@_kernel
 def _native_classify_point(
     points: wp.array(dtype=wp.vec3),
     mesh_id: wp.uint64,
@@ -100,17 +107,17 @@ def _native_classify_point(
         out_status[i] = 1
 
 
-@wp.func_native(r"""
-    int count = wp::mesh_query_ray_count_intersections(mesh_id, origin, direction);
-    if (line) count += wp::mesh_query_ray_count_intersections(mesh_id, origin, -direction);
-    return count;
-""")
+@wp.func
 def _native_count(
     mesh_id: wp.uint64, origin: wp.vec3, direction: wp.vec3, line: bool
-) -> int: ...
+) -> int:
+    count = wp.mesh_query_ray_count_intersections(mesh_id, origin, direction)
+    if line:
+        count += wp.mesh_query_ray_count_intersections(mesh_id, origin, -direction)
+    return count
 
 
-@wp.kernel
+@_kernel
 def _native_count_hits(
     origins: wp.array(dtype=wp.vec3),
     directions: wp.array(dtype=wp.vec3),
@@ -149,7 +156,7 @@ def _capped_projection(p: wp.vec3, mesh_id: wp.uint64, cap: float):
     return point, distance, face, status
 
 
-@wp.kernel
+@_kernel
 def _native_closest_point(
     points: wp.array(dtype=wp.vec3),
     mesh_id: wp.uint64,
@@ -166,7 +173,7 @@ def _native_closest_point(
     out_status[i] = status
 
 
-@wp.kernel
+@_kernel
 def _native_closest_capped(
     points: wp.array(dtype=wp.vec3),
     radii: wp.array(dtype=float),
@@ -191,7 +198,7 @@ class Selected:
     id: int
 
 
-@wp.kernel
+@_kernel
 def _native_selected(
     points: wp.array(dtype=wp.vec3),
     radii: wp.array(dtype=float),
@@ -205,7 +212,7 @@ def _native_selected(
     out_status[i] = status
 
 
-@wp.kernel
+@_kernel
 def _native_any_hit(
     origins: wp.array(dtype=wp.vec3),
     directions: wp.array(dtype=wp.vec3),
@@ -226,7 +233,7 @@ def _native_any_hit(
         out_status[i] = 1
 
 
-@wp.kernel
+@_kernel
 def _native_aabb_overlap(
     lower: wp.array(dtype=wp.vec3),
     upper: wp.array(dtype=wp.vec3),
@@ -242,7 +249,7 @@ def _native_aabb_overlap(
     out_status[i] = hit
 
 
-@wp.kernel
+@_kernel
 def _native_radius_any(
     points: wp.array(dtype=wp.vec3),
     radii: wp.array(dtype=float),
@@ -258,7 +265,7 @@ def _native_radius_any(
     out_status[i] = hit
 
 
-@wp.kernel
+@_kernel
 def _native_radius_count(
     points: wp.array(dtype=wp.vec3),
     radii: wp.array(dtype=float),
@@ -276,7 +283,7 @@ def _native_radius_count(
     out_status[i] = int(count > 0)
 
 
-@wp.kernel
+@_kernel
 def _native_radius_accumulate(
     points: wp.array(dtype=wp.vec3),
     radii: wp.array(dtype=float),
@@ -385,15 +392,14 @@ def execute(geometry, jobs, options):
     )
     wp.synchronize_device(device)
     build_ms = (perf_counter() - start) * 1000
-    header = Path(wp.__file__).parent / "native" / "mesh.h"
-    mesh_header_sha256 = hashlib.sha256(header.read_bytes()).hexdigest()
+    warp_version = version("warp-lang")
     for job in jobs:
-        kernel, input_names, output_names, block = _BINDINGS[job.case.query]
+        binding, input_names, output_names, block = _BINDINGS[job.case.query]
         if (
             job.case.query == "closest_point"
             and not np.isposinf(job.inputs["radii"]).all()
         ):
-            kernel, input_names = _native_closest_capped, ("points", "radii")
+            binding, input_names = _native_closest_capped, ("points", "radii")
         if job.case.query == "count_hits" and (
             np.any(job.inputs["excluded"] != -1)
             or not np.isposinf(job.inputs["max_t"]).all()
@@ -403,8 +409,9 @@ def execute(geometry, jobs, options):
                 "Warp intersection counting requires unbounded rays or lines with no exclusions"
             )
         inputs = [*(job.inputs[key] for key in input_names), mesh.id]
+        kernel, parameters = binding
         launch = bind_kernel(
-            kernel, inputs, job.case.batch_size, device, options.block_dim or block
+            kernel, parameters, inputs, job.case.batch_size, device, options.block_dim or block
         )
         arrays, samples = measure(launch, options)
         if job.case.query == "nearest_selected":
@@ -425,7 +432,7 @@ def execute(geometry, jobs, options):
             geometry_transfer_ms=transfer_ms,
             builder=options.builder,
             leaf_size=options.leaf_size,
-            mesh_header_sha256=mesh_header_sha256,
+            warp_version=warp_version,
             precision={
                 "input": dtypes(job.inputs),
                 "output": dtypes(outputs),

@@ -11,9 +11,9 @@ struct TriangleRobinGeometry {
 
     template <class Geometry>
     CUDA_CALLABLE static inline Face load(const Geometry &geometry, int slot) {
-        const wp::vec3 a = geometry.a.data[slot];
-        const wp::vec3i ids = geometry.indices.data[slot];
-        return {a, geometry.vertices.data[ids[1]], geometry.vertices.data[ids[2]]};
+        const wp::vec3 a = geometry.a[slot];
+        const wp::vec3i ids = geometry.indices[slot];
+        return {a, geometry.vertices[ids[1]], geometry.vertices[ids[2]]};
     }
 
     CUDA_CALLABLE static inline wp::vec3 anchor(const Face &face) { return face.a; }
@@ -24,7 +24,7 @@ struct TriangleRobinGeometry {
 
     template <class Core>
     CUDA_CALLABLE static inline wp::vec3 normal(const Core &core, int slot) {
-        return core.primitive_normal.data[slot];
+        return core.primitive_normal[slot];
     }
 
     template <typename T>

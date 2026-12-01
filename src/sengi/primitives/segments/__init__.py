@@ -16,7 +16,7 @@ from sengi.primitives.segments.types import (
     SegmentItem2, SegmentItem3, SegmentsArrays2, SegmentsArrays3, SegmentsData2, SegmentsData3,
 )
 from sengi.queries.region import RegionIntersectionPolicy
-from sengi.warp.arrays import load_array
+from sengi.warp.arrays import array_reader
 from sengi.warp.contracts import Ray, SpaceSpec, WarpFunction, WarpType, as_warp_function
 from sengi.warp.native import package_headers
 from sengi.queries.domain import SingleRayOps
@@ -64,12 +64,13 @@ _SEGMENT_DISTANCE_HEADERS = package_headers("geometry", "segment_distance.h")
 
 def _bind(space: SpaceSpec[P], Payload: Callable[..., H], Data: WarpType[D], Item: WarpType[I]) -> _Binding[H, D, I, P]:
     Vec, embed = space.point_type, space.embed_point
+    read_point = array_reader(Vec)
 
     @wp.func
     def load(data: Data, index: int):
         value = Item()
-        value.a = load_array(data.a, index)
-        value.b = load_array(data.b, index)
+        value.a = read_point(data.a, index)
+        value.b = read_point(data.b, index)
         return value
 
     @wp.func
@@ -79,8 +80,8 @@ def _bind(space: SpaceSpec[P], Payload: Callable[..., H], Data: WarpType[D], Ite
 
     @wp.func
     def intersects(data: Data, slot: int, lo: wp.vec3, hi: wp.vec3) -> bool:
-        a = embed(load_array(data.a, slot))
-        b = embed(load_array(data.b, slot))
+        a = embed(read_point(data.a, slot))
+        b = embed(read_point(data.b, slot))
         return _segment(a, b, lo, hi)
 
     @wp.func

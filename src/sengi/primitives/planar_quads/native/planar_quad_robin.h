@@ -18,7 +18,7 @@ struct PlanarQuadRobinGeometry {
 
     template <class Core>
     CUDA_CALLABLE static wp::vec3 normal(const Core &core, int slot) {
-        return core.primitive_normal.data[slot];
+        return core.primitive_normal[slot];
     }
 
     template <typename T>

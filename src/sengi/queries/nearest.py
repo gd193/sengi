@@ -6,7 +6,7 @@ import jax.numpy as jnp
 import warp as wp
 
 from sengi.warp.launch import ArrayQuery, BoundQuery, bind_device_query, bind_query, cache_query
-from sengi.warp.arrays import load_array
+from sengi.warp.arrays import array_reader
 from sengi.bvh.traversal.scheduling import make_walk
 from sengi.warp.contracts import make_struct
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
@@ -15,6 +15,9 @@ from sengi.metrics.specialization import (
     bind_metric, bind_predicate, metric_functions, metric_native_providers, resolve_metric,
 )
 from sengi.queries.results import ResolvedResultBuilder, resolve_result
+
+
+_read_id = array_reader(wp.int32)
 
 
 def prepare_nearest(ops, queries, max_distance):
@@ -122,7 +125,7 @@ def _make_nearest(primitive, ops, *, predicate=None,
             elif score >= 0.0 and (score < state.limit or (state.index < 0 and score == state.limit)):
                 state.limit = score
                 state.candidate = candidate
-                state.index = load_array(tree.prim_ids, slot)
+                state.index = _read_id(tree.prim_ids, slot)
                 if wp.static(retain_item):
                     state.item = item
 
@@ -200,7 +203,7 @@ def _make_nearest(primitive, ops, *, predicate=None,
     inputs = [("queries", wp.array(dtype=Query)), ("caps", wp.array(dtype=wp.float32))]
     outputs = [("out_point", wp.array(dtype=Point)), ("out_distance", wp.array(dtype=wp.float32)),
                ("out_id", wp.array(dtype=wp.int32)), ("out_status", wp.array(dtype=wp.int32))]
-    body = ["p, d, index, status = wp.static(nearest)(load_array(queries, i), load_array(caps, i), tree, geometry)",
+    body = ["p, d, index, status = wp.static(nearest)(read_queries(queries, i), read_caps(caps, i), tree, geometry)",
             "store_array(out_point, i, p)", "store_array(out_distance, i, d)", "store_array(out_id, i, index)", "store_array(out_status, i, status)"]
     return bind_query(NearestQuery, "nearest_kernel", primitive, inputs, outputs, body, {"nearest": nearest},
                        block_dim, abi=TRAVERSAL_ABI,

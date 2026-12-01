@@ -31,6 +31,12 @@ class DeviceTree:
     packed_nodes: DeviceArray2D[wp.vec4]
 
 
+def validate_packed_node_layout(packed_nodes: DeviceArray2D[wp.vec4], node_count: int) -> None: ...
+
+
+def validate_device_tree(tree: DeviceTree, *, device: wp.DeviceLike) -> None: ...
+
+
 @dataclass(frozen=True)
 class IndexSchema:
     spec: IndexSpec[Any]
@@ -48,6 +54,8 @@ class TreeData:
     prim_ids: jax.Array
     packed_nodes: jax.Array
     schema: IndexSchema
+
+    def validate_array_layout(self) -> None: ...
 
     def validate_geometry(self, geometry: object, primitive: object) -> None: ...
 

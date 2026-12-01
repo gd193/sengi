@@ -13,7 +13,7 @@ from sengi.boundary.indexed import (
 from sengi.metrics.robin import PlanarCurve, RobinGeometryOps
 from sengi.geometry.space import Space2
 from sengi.primitives.segments.types import SegmentsArrays2, SegmentsData2, SegmentItem2
-from sengi.warp.arrays import load_array
+from sengi.warp.arrays import array_reader
 from sengi.warp.contracts import as_warp_function
 from sengi.boundary.data import SilhouetteData
 from sengi.bvh.device_tree import TreeData
@@ -22,6 +22,9 @@ from sengi.boundary.sampling import MeasureOps
 from sengi.metrics.nearest import Silhouette
 from sengi.boundary.classification import ClassificationOps
 from sengi.warp.native import package_headers
+
+
+_read_normal = array_reader(wp.vec3)
 
 
 def prepare(data: SegmentsArrays2) -> BoundaryCoreData:
@@ -72,7 +75,7 @@ def vertex(item: SegmentItem2, corner: int) -> wp.vec2:
 
 @wp.func
 def normal(core: BoundaryCore, slot: int) -> wp.vec2:
-    value = load_array(core.primitive_normal, slot)
+    value = _read_normal(core.primitive_normal, slot)
     return wp.vec2(value[0], value[1])
 
 

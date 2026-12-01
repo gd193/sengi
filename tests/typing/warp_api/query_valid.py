@@ -1,6 +1,6 @@
 """All query families retain concrete third-party callback and payload types."""
 from dataclasses import dataclass
-from typing import assert_type
+from typing import Any, assert_type
 
 from sengi.bvh.device_tree import TreeData
 from sengi.bvh.index import DeviceIndexSpec
@@ -23,14 +23,15 @@ from tests.typing.warp_api.query_extension import (
 from sengi.boundary.data import BoundaryCore, BoundaryData, PredicateFeatures, SilhouetteFeatureOps, SilhouetteMeta
 from sengi.boundary.indexed import INDEXED_CONE, SilhouetteFeature, VertexFeatures
 from sengi.queries import knn, nearest, radius, silhouette
-from sengi.warp.contracts import WarpFunction
+from sengi.queries.results import IdPoint, IdPointResult, ResultPolicy
+from sengi.warp.contracts import PointPair, WarpFunction
 from sengi.metrics.robin import PlanarCurve, RobinGeometryDevicePrimitive, RobinGeometryOps, RobinOps
 from sengi.queries.robin_radius import RobinQuery, bind as bind_robin_radius
 from tests.typing.warp_api.query_extension import make_robin_ops
 import jax
 from sengi.queries.silhouette import bind as bind_silhouette
 from sengi.queries.star_radius import bind as bind_star_radius
-from sengi.metrics.nearest import Euclidean, EuclideanRobinPrimitive, Metric, NearestCallbacks, Predicate, PredicateContext, Silhouette
+from sengi.metrics.nearest import Angular, Euclidean, EuclideanRobinPrimitive, Metric, NearestCallbacks, Predicate, PredicateContext, Silhouette
 from tests.typing.warp_api.query_extension import external_features, external_preparation, FeatureArrays
 from tests.typing.warp_api.real_extension import external_bound, external_evaluate
 from sengi.primitives.points import Points3
@@ -181,6 +182,47 @@ def concrete_score_metric_and_predicate(
                 knn.KnnQuery[SegmentsArrays2, SegmentsData2, SegmentItem2, wp.vec2, wp.vec2])
     assert_type(radius.bind(segment_spec, predicate=predicate),
                 radius.RadiusQuery[SegmentsArrays2, SegmentsData2, SegmentItem2, wp.vec2, wp.vec2])
+
+
+def concrete_angular_predicate(
+    predicate: Predicate[Segments2, PointPair, SegmentItem2],
+    device_spec: DeviceIndexSpec[Segments2, SegmentsData2, SegmentItem2, wp.vec2],
+    selected: ResultPolicy[PointPair, SegmentItem2, wp.vec2, wp.vec3],
+    accumulator: radius.RadiusAccumulator[PointPair, SegmentItem2, wp.vec2, int, wp.vec3],
+) -> None:
+    metric = Angular()
+    assert_type(nearest.bind(segment_spec, metric, predicate=predicate),
+                nearest.NearestQuery[SegmentsArrays2, SegmentsData2, SegmentItem2, wp.vec2, PointPair])
+    assert_type(knn.bind(segment_spec, 2, metric, predicate=predicate),
+                knn.KnnQuery[SegmentsArrays2, SegmentsData2, SegmentItem2, wp.vec2, PointPair])
+    assert_type(radius.bind(segment_spec, metric, predicate=predicate),
+                radius.RadiusQuery[SegmentsArrays2, SegmentsData2, SegmentItem2, wp.vec2, PointPair])
+    assert_type(nearest.bind(device_spec, metric, predicate=predicate),
+                nearest.NearestQuery[Any, SegmentsData2, SegmentItem2, wp.vec2, PointPair])
+    assert_type(knn.bind(device_spec, 2, metric, predicate=predicate),
+                knn.KnnQuery[Any, SegmentsData2, SegmentItem2, wp.vec2, PointPair])
+    assert_type(radius.bind(device_spec, metric, predicate=predicate),
+                radius.RadiusQuery[Any, SegmentsData2, SegmentItem2, wp.vec2, PointPair])
+    assert_type(nearest.bind(segment_spec, metric, predicate=predicate, result_policy=selected),
+                nearest.SelectedNearestQuery[SegmentsArrays2, SegmentsData2, SegmentItem2, wp.vec2, PointPair, wp.vec3])
+    assert_type(nearest.bind(device_spec, metric, predicate=predicate, result_policy=selected),
+                nearest.SelectedNearestQuery[Any, SegmentsData2, SegmentItem2, wp.vec2, PointPair, wp.vec3])
+    assert_type(nearest.bind(segment_spec, metric, predicate=predicate, result_policy=IdPoint()),
+                nearest.SelectedNearestQuery[SegmentsArrays2, SegmentsData2, SegmentItem2, wp.vec2, PointPair, IdPointResult[wp.vec2]])
+    assert_type(nearest.bind(device_spec, metric, predicate=predicate, result_policy=IdPoint()),
+                nearest.SelectedNearestQuery[Any, SegmentsData2, SegmentItem2, wp.vec2, PointPair, IdPointResult[wp.vec2]])
+    assert_type(knn.bind(segment_spec, 2, metric, predicate=predicate, result_policy=selected),
+                knn.SelectedKnnQuery[SegmentsArrays2, SegmentsData2, SegmentItem2, wp.vec2, PointPair, wp.vec3])
+    assert_type(knn.bind(device_spec, 2, metric, predicate=predicate, result_policy=selected),
+                knn.SelectedKnnQuery[Any, SegmentsData2, SegmentItem2, wp.vec2, PointPair, wp.vec3])
+    assert_type(knn.bind(segment_spec, 2, metric, predicate=predicate, result_policy=IdPoint()),
+                knn.SelectedKnnQuery[SegmentsArrays2, SegmentsData2, SegmentItem2, wp.vec2, PointPair, IdPointResult[wp.vec2]])
+    assert_type(knn.bind(device_spec, 2, metric, predicate=predicate, result_policy=IdPoint()),
+                knn.SelectedKnnQuery[Any, SegmentsData2, SegmentItem2, wp.vec2, PointPair, IdPointResult[wp.vec2]])
+    assert_type(radius.bind(segment_spec, metric, predicate=predicate, mode="accumulate", accumulator=accumulator),
+                radius.RadiusReduction[SegmentsArrays2, SegmentsData2, SegmentItem2, wp.vec2, PointPair, wp.vec3])
+    assert_type(radius.bind(device_spec, metric, predicate=predicate, mode="accumulate", accumulator=accumulator),
+                radius.RadiusReduction[Any, SegmentsData2, SegmentItem2, wp.vec2, PointPair, wp.vec3])
 
 
 class VertexPredicate:

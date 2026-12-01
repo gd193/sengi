@@ -1,7 +1,9 @@
 """Typed traversal and exact radius policy composition on CPU."""
 from sengi import bvh
 from collections import namedtuple
+import ctypes
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -20,8 +22,11 @@ from sengi.bvh.device_tree import DeviceTree
 from sengi.metrics.nearest import Euclidean, NearestCallbacks
 from sengi.queries.radius import RadiusAccumulator
 from sengi.queries.radius import bind as bind_radius
+from sengi.queries.candidates import candidate_functions
 from sengi.queries.results import ResultPolicy
 from sengi.bvh.traversal.policy import make_traversal, make_traversal_state
+from sengi.warp.contracts import make_struct, struct_fields, warp_struct
+from sengi.warp.native import native_options
 from tests.support._warp_device import device_payload, run_kernel
 
 
@@ -67,14 +72,30 @@ def test_radius_host_custom_metric_closed_caps_invalid_empty_and_jit(cache_bound
 
 def test_traversal_validation():
     State = make_traversal_state("PolicyValidationState", {"visits": wp.int32})
-    assert {"limit", "failed", "stop", "visits"} <= set(State.vars)
+    assert tuple(struct_fields(State)) == ("limit", "failed", "stop", "visits")
     with pytest.raises(ValueError, match="reserved"):
         make_traversal_state("Invalid", {"limit": wp.int32})
 
 
-AccumState = make_traversal_state("TestAccumState", {"count": wp.int32,
-                                                    "total": wp.float32,
-                                                    "matched": wp.bool})
+class NativePointer(ctypes.Structure):
+    _fields_ = [("pointer", ctypes.POINTER(ctypes.c_float))]
+
+
+wp.build_experimental.add_native_type(NativePointer, native_name="SengiTestNativePointer")
+_POINTER_PROVIDER = SimpleNamespace(build_options=native_options(
+    preamble="struct SengiTestNativePointer { float *pointer; };"
+))
+
+
+@wp.struct
+class AccumState:
+    limit: float
+    failed: bool
+    stop: bool
+    count: wp.int32
+    total: wp.float32
+    matched: bool
+    opaque: NativePointer
 
 
 @wp.struct
@@ -109,7 +130,17 @@ class WalkContext:
     max_x: float
 
 
-WalkState = make_traversal_state("TestWalkState", {"visits": wp.int32})
+@wp.struct
+class WalkState:
+    limit: wp.float32
+    failed: bool
+    stop: bool
+    visits: wp.int32
+    opaque: NativePointer
+
+    @property
+    def limit(self):
+        return wp.float32(0.0)
 
 
 @wp.func
@@ -132,6 +163,17 @@ def test_radius_and_result_policies_validate_warp_inputs():
         vars = AccumState.vars
         ctype = AccumState.ctype
 
+    @warp_struct
+    class InvalidState:
+        limit: wp.float64
+        failed: bool
+        stop: bool
+        matched: wp.uint8
+
+    @warp_struct
+    class MissingField:
+        matched = wp.bool(False)
+
     spec = bvh.IndexSpec(Points3())
     with pytest.raises(TypeError, match="evaluate and lower_bound must be decorated Warp functions"):
         bind_radius(spec, evaluate=lambda q, item: (q, 0.0), lower_bound=bound)
@@ -139,12 +181,18 @@ def test_radius_and_result_policies_validate_warp_inputs():
         bind_radius(spec, predicate=lambda q, item: True)
     with pytest.raises(TypeError, match="accumulator must be a RadiusAccumulator"):
         bind_radius(spec, mode="accumulate", accumulator=accept)
-    with pytest.raises(TypeError, match="accumulator state_type must be a decorated Warp struct"):
+    with pytest.raises(TypeError, match="accumulator state must be a Warp struct"):
         RadiusAccumulator(StructLookalike, accum_init, accum_update, accum_finish)
-    with pytest.raises(TypeError, match="'matched' boolean field"):
-        RadiusAccumulator(WalkState, accum_init, accum_update, accum_finish)
-    with pytest.raises(TypeError, match="traversal state must be a decorated Warp struct"):
+    with pytest.raises(TypeError, match="traversal state must be a Warp struct"):
         make_traversal(WalkContext, StructLookalike, walk_bound, walk_visit)
+    with pytest.raises(TypeError, match="'limit' with dtype float32"):
+        make_traversal(WalkContext, InvalidState, walk_bound, walk_visit)
+    with pytest.raises(TypeError, match="'matched' with dtype bool"):
+        RadiusAccumulator(InvalidState, accum_init, accum_update, accum_finish)
+    with pytest.raises(TypeError, match="'matched' with dtype bool"):
+        RadiusAccumulator(MissingField, accum_init, accum_update, accum_finish)
+    with pytest.raises(TypeError, match="'matched' with dtype bool"):
+        RadiusAccumulator(make_traversal_state("MissingMatched", {}), accum_init, accum_update, accum_finish)
     with pytest.raises(TypeError, match="result_type must be a decorated Warp struct"):
         ResultPolicy(StructLookalike, accum_finish)
 
@@ -182,7 +230,7 @@ def test_direct_device_accumulation_and_public_walk():
         kernel, 3, [device_payload(DeviceTree, tree, device),
                     device_payload(Geometry, data, device)],
         [((3,), wp.int32), ((3,), wp.float32), ((3,), wp.int32), ((3,), wp.int32)],
-        queries=(radius, traversal), device=device,
+        queries=(radius, traversal, _POINTER_PROVIDER), device=device,
     )
     np.testing.assert_array_equal(counts, [2, 0, 0])
     np.testing.assert_array_equal(totals, [10., 0., 0.])
@@ -190,7 +238,34 @@ def test_direct_device_accumulation_and_public_walk():
     np.testing.assert_array_equal(visits, [1, 1, 1])
 
 
-@wp.struct
+@pytest.mark.parametrize("kind", ["pointer", "vector", "float64", "array", "nested", "empty"])
+def test_knn_candidate_payload_native_layout(kind):
+    fields = {
+        "pointer": NativePointer,
+        "vector": wp.vec3,
+        "float64": wp.float64,
+        "array": wp.array(dtype=float),
+        "nested": make_struct("NestedCandidateTestPayload", {"value": wp.float64}),
+    }
+    Payload = make_struct("CandidateTestPayload", {} if kind == "empty" else {"value": fields[kind]})
+    candidates = candidate_functions(4, Payload)
+    Storage = candidates.storage
+    add, read, count = candidates.add, candidates.payload, candidates.count
+
+    @wp.kernel(module="unique", enable_backward=False)
+    def kernel(output: wp.array[wp.int32]):
+        storage = Storage()
+        wp.static(add)(storage, 0.0, 3, Payload())
+        payload = Payload()
+        wp.static(read)(storage, 0, payload)
+        output[0] = wp.static(count)(storage)
+
+    output, = run_kernel(kernel, 1, [], [((1,), wp.int32)],
+                         queries=(candidates, _POINTER_PROVIDER), device=wp.device_from_jax(jax.devices()[0]))
+    np.testing.assert_array_equal(output, [1])
+
+
+@warp_struct
 class ExternalData:
     vertices: wp.array(dtype=wp.vec3)
     indices: wp.array(dtype=wp.int32)

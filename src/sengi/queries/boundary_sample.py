@@ -155,7 +155,7 @@ def _make_boundary_sample(primitive, measure, region, block_dim):
     outputs = [("out_point", wp.array(dtype=Vec)), ("out_normal", wp.array(dtype=Vec)),
                ("out_pdf", wp.array(dtype=wp.float32)), ("out_id", wp.array(dtype=wp.int32)),
                ("out_status", wp.array(dtype=wp.int32))]
-    body = ["p, n, pdf, index, status = wp.static(sample)(load_array(points, i), load_array(radii, i), load_array(randoms, i), tree, geometry, meta)",
+    body = ["p, n, pdf, index, status = wp.static(sample)(read_points(points, i), read_radii(radii, i), read_randoms(randoms, i), tree, geometry, meta)",
             "store_array(out_point, i, p)", "store_array(out_normal, i, n)", "store_array(out_pdf, i, pdf)", "store_array(out_id, i, index)", "store_array(out_status, i, status)"]
     return bind_query(BoundarySampleQuery, "boundary_sample_kernel", primitive, inputs, outputs, body,
         {"sample": sample}, block_dim, abi=TRAVERSAL_ABI,

@@ -11,12 +11,12 @@ from itertools import count
 from typing import Any, Callable
 
 import warp as wp
-from warp.types import type_is_struct
+from warp.types import is_array, types_equal
 
 from sengi.jax.ffi import batched_kernel
-from sengi.warp.contracts import DevicePrimitiveSpec
+from sengi.warp.contracts import DevicePrimitiveSpec, struct_fields
 from sengi.warp.native import NativeHeaderProvider, query_build_options
-from sengi.warp.arrays import load_array, store_array
+from sengi.warp.arrays import array_reader, store_array, validate_device_array
 
 
 _names = count()
@@ -59,12 +59,14 @@ class BoundQuery:
 class ArrayQuery(BoundQuery):
     """A bound query with a flat Warp kernel for the JAX array ABI.
 
+    `kernel_arguments` records the ordered names and types of the flat ABI.
     `check_batch` validates the flattened query count, including under vmap.
     """
 
     kernel: wp.Kernel
     num_query_args: int
     num_outputs: int
+    kernel_arguments: tuple[tuple[str, Any], ...] = field(kw_only=True, repr=False)
     tree_type: Any = field(kw_only=True, repr=False)
     check_batch: Callable[[int], None] | None = field(default=None, kw_only=True)
     group_types: tuple = field(default=(), kw_only=True)
@@ -72,9 +74,14 @@ class ArrayQuery(BoundQuery):
     def launch(self, tree, geometry, shape, *args, output_shapes=None, metadata=()):
         """Flatten query and tree payloads for the bound JAX kernel."""
         tree.validate_geometry(geometry, self.primitive)
+        tree.validate_array_layout()
         if len(metadata) != len(self.group_types):
             raise ValueError("query metadata does not match its static schema")
-        call = batched_kernel(self.kernel, self.num_query_args, self.num_outputs, self.block_dim,
+        for arg, (name, _) in zip(args, self.kernel_arguments[:self.num_query_args], strict=True):
+            if is_array(arg):
+                validate_device_array(arg, name)
+        output_names = tuple(name for name, _ in self.kernel_arguments[-self.num_outputs:])
+        call = batched_kernel(self.kernel, self.num_query_args, output_names, self.block_dim,
                               output_shapes, self.check_batch)
         extra = tuple(a for value, schema in zip(metadata, self.group_types, strict=True)
                       for a in struct_arrays(value, schema))
@@ -89,7 +96,7 @@ def array_kernel(name, arguments, body, bindings, *, build):
     source = f"def {name}({declarations}):\n" + "\n".join("    " + line for line in body) + "\n"
     filename = f"<warp_bvh_{name}_{next(_names)}>"
     linecache.cache[filename] = (len(source), None, source.splitlines(True), filename)
-    namespace = {"__name__": __name__, "wp": wp, "load_array": load_array, "store_array": store_array, **bindings}
+    namespace = {"__name__": __name__, "wp": wp, "store_array": store_array, **bindings}
     namespace.update({f"T{i}": value for i, (_, value) in enumerate(arguments)})
     exec(compile(source, filename, "exec"), namespace)
     return wp.kernel(module="unique", enable_backward=False,
@@ -97,20 +104,25 @@ def array_kernel(name, arguments, body, bindings, *, build):
 
 
 def struct_arguments(prefix, struct_type):
-    if not type_is_struct(struct_type):
-        raise TypeError(f"{prefix} payload type must be a decorated Warp struct")
-    if any(not isinstance(var.type, wp.array) for var in struct_type.vars.values()):
+    fields = struct_fields(struct_type)
+    if any(not is_array(dtype) or not types_equal(wp.array(dtype=dtype.dtype, ndim=dtype.ndim), dtype)
+           for dtype in fields.values()):
         raise TypeError("payload struct fields must be Warp arrays")
-    return [(f"{prefix}_{name}", var.type) for name, var in struct_type.vars.items()]
+    return [(f"{prefix}_{name}", dtype) for name, dtype in fields.items()]
 
 
 def struct_body(prefix, struct_type, symbol):
     return [f"{prefix} = {symbol}()", *(
-        f"{prefix}.{name} = {prefix}_{name}" for name in struct_type.vars)]
+        f"{prefix}.{name} = {prefix}_{name}" for name in struct_fields(struct_type))]
 
 
 def struct_arrays(value, struct_type):
-    return tuple(getattr(value, name) for name in struct_type.vars)
+    fields = struct_fields(struct_type)
+    arrays = tuple(getattr(value, name) for name in fields)
+    for name, array in zip(fields, arrays, strict=True):
+        if is_array(array):
+            validate_device_array(array, name)
+    return arrays
 
 
 def bind_query(query_type, name, primitive: DevicePrimitiveSpec[Any, Any, Any],
@@ -120,15 +132,19 @@ def bind_query(query_type, name, primitive: DevicePrimitiveSpec[Any, Any, Any],
                **options):
     """Bind an array kernel using the supplied traversal ABI."""
     schemas = (("tree", abi.tree_type), ("geometry", primitive.data_type), *groups)
-    arguments = [*inputs, *(arg for prefix, schema in schemas for arg in struct_arguments(prefix, schema)), *outputs]
+    arguments = (*inputs, *(arg for prefix, schema in schemas for arg in struct_arguments(prefix, schema)), *outputs)
     body = [*(line for prefix, schema in schemas for line in struct_body(prefix, schema, prefix+"_type")), *body]
-    bindings = {**{prefix+"_type": schema for prefix, schema in schemas}, **bindings}
+    bindings = {
+        **{prefix+"_type": schema for prefix, schema in schemas},
+        **{f"read_{name}": array_reader(dtype.dtype) for name, dtype in inputs},
+        **bindings,
+    }
     build = query_build_options(primitive, primitive.space, *native_providers, base=abi.build_options,
                                 requirements=native_requirements)
     kernel = array_kernel(name, arguments, ["i = wp.tid()", *body], bindings,
                           build=build)
     return query_type(primitive, block_dim, kernel, len(inputs), len(outputs),
-                      device=device, build_options=build, tree_type=abi.tree_type,
+                      kernel_arguments=arguments, device=device, build_options=build, tree_type=abi.tree_type,
                       group_types=tuple(schema for _, schema in groups), check_batch=check_batch, **options)
 
 

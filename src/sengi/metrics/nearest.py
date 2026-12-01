@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar, runtime_check
 
 import warp as wp
 
+from sengi.geometry.scalars import NAN_HEADERS, quiet_nan
 from sengi.metrics.robin import ROBIN_GEOMETRY, RobinGeometryDevicePrimitive, RobinGeometryOps, bind_euclidean_robin
 from sengi.warp.contracts import (
     Capability, DevicePrimitiveSpec, PrimitiveSpec, TraversalHints, WarpFunction, WarpType,
@@ -292,7 +293,7 @@ def slot_evaluator(Query, Geometry, load, evaluate_item):
 
 def projected_euclidean(space, Geometry, load, closest, *, native=None):
     """Adapt a point projection to the ordinary Euclidean score sequence."""
-    headers = merge_native_headers(resolve_native_headers(space), native)
+    headers = merge_native_headers(resolve_native_headers(space), native, NAN_HEADERS)
     return _projected_euclidean(space, Geometry, load, closest, headers)
 
 
@@ -305,7 +306,7 @@ def _projected_euclidean(space, Geometry, load, closest, headers):
         point = wp.static(closest)(query, item)
         delta = query - point
         score = wp.dot(delta, delta)
-        return point, wp.where(score < wp.inf, score, wp.nan)
+        return point, wp.where(score < wp.inf, score, quiet_nan())
 
     return EuclideanOps(Point, space.box_score, slot_evaluator(Point, Geometry, load, evaluate_item),
                         evaluate_item, point_finalizer(Point, Geometry, Point),
@@ -333,7 +334,7 @@ class NearestCallbacks(Generic[ItemT, PointT]):
         @wp.func
         def evaluate_item(query: Vec, item: Any, limit: float):
             point, score = wp.static(evaluate)(query, item)
-            return point, wp.where(wp.isfinite(score) and score >= 0.0, score, wp.nan)
+            return point, wp.where(wp.isfinite(score) and score >= 0.0, score, quiet_nan())
 
         return MetricOps(Vec, space.point_shape, Vec, _finite, self.lower_bound,
                          slot_evaluator(Vec, primitive.data_type, primitive.load, evaluate_item),
@@ -341,7 +342,8 @@ class NearestCallbacks(Generic[ItemT, PointT]):
                          _identity_score, _identity_score,
                          traversal_hints=resolve_traversal_hints(primitive),
                          item_cull=(ItemCull(_unchanged_limit),),
-                         native=merge_native_headers(resolve_native_headers(self), resolve_native_headers(primitive)))
+                         native=merge_native_headers(resolve_native_headers(self), resolve_native_headers(primitive),
+                                                     NAN_HEADERS))
 
 
 @dataclass(frozen=True)

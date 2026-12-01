@@ -70,7 +70,7 @@ def _make_overlap(primitive, stack_capacity, block_dim):
 
     inputs = [("lower", wp.array(dtype=Vec)), ("upper", wp.array(dtype=Vec))]
     outputs = [("out_overlap", wp.array(dtype=wp.int32)), ("out_status", wp.array(dtype=wp.int32))]
-    body = ["hit, status = wp.static(overlaps)(load_array(lower, i), load_array(upper, i), tree, geometry)",
+    body = ["hit, status = wp.static(overlaps)(read_lower(lower, i), read_upper(upper, i), tree, geometry)",
             "store_array(out_overlap, i, hit)", "store_array(out_status, i, status)"]
     return bind_query(OverlapQuery, "overlap_kernel", primitive, inputs, outputs, body,
                       {"overlaps": overlaps}, block_dim, abi=TRAVERSAL_ABI, device=overlaps,

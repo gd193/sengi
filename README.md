@@ -62,10 +62,12 @@ src/sengi/
 
 Native headers live in their owning package's `native/` directory. Shared
 math such as segment projection and conservative box distance lives in
-`geometry/native/`. Triangle projection and Robin radius evaluation live in
-`primitives/triangles/native/`, and the binary traversal stack lives in
-`bvh/traversal/native/traversal.h`. SAH and LBVH produce the same binary layout,
-so a bound query can run on either tree.
+`geometry/native/`. The generic Robin surface and curve templates live in
+`metrics/native/surface_robin.h` and `metrics/native/curve_robin.h`.
+Each primitive's `native/` directory owns its Robin policies, where supported.
+Triangle projection lives in `primitives/triangles/native/`, and the binary
+traversal stack lives in `bvh/traversal/native/traversal.h`. SAH and LBVH
+produce the same binary layout, so a bound query can run on either tree.
 
 ## Conda installation
 

@@ -13,7 +13,8 @@ from sengi.warp.native import NativeHeaders, package_headers
 
 
 _SPACE_HEADERS = package_headers(
-    "geometry", "rays.h", "box_distance.h", dependencies=("geometry/native/rounding.h",),
+    "geometry", "rays.h", "box_distance.h",
+    dependencies=("geometry/native/rounding.h", "geometry/native/scalars.h"),
 )
 
 _PAIR2 = cast(WarpType[PointPair], wp.types.matrix((2, 2), wp.float32))

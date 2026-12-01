@@ -8,7 +8,7 @@ CUDA_CALLABLE inline wp::vec2 segment_intersection(const Ray &ray, float minimum
                                                    const Data &data, int slot, bool half_open,
                                                    bool store_times) {
     const auto origin = ray.origin, direction = ray.direction;
-    const wp::vec2 a = data.a.data[slot], b = data.b.data[slot];
+    const wp::vec2 a = data.a[slot], b = data.b[slot];
     // Filter endpoint signs; uncertain signs retain the double predicate.
     // Four rounded operations per term are bounded by 16u times the sum
     // of product magnitudes; padding also covers gradual underflow/FTZ.

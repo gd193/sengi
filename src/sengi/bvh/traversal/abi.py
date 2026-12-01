@@ -34,8 +34,8 @@ def stack_functions(capacity, wide):
     return Stack, push, pop
 
 
-@wp.func_native("return bvh::load_node_bound(nodes, index, half);")
-def load_node_bound(nodes: wp.array2d(dtype=wp.vec4), index: int, half: int) -> wp.vec4: ...
+@wp.func_native("return bvh::load_node_bound(ptr, index, half);")
+def load_node_bound(ptr: wp.uint64, index: int, half: int) -> wp.vec4: ...
 
 
 @wp.func_native("return bvh::pack_node(lower, upper);")

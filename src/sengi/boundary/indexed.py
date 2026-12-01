@@ -12,9 +12,13 @@ from sengi.boundary.data import BoundaryCore, BoundaryCoreData, FeatureSchema, S
 from sengi.metrics.robin import CoefficientMeta, ConeGeometry, FlatSurfaceAssembly
 from sengi.metrics.nearest import AdjacentNormalOps, EndpointOps, EuclideanOps, projected_euclidean
 from sengi.warp.contracts import SpaceSpec, WarpFunction, WarpType, as_warp_function, warp_struct
-from sengi.warp.arrays import load_array
+from sengi.warp.arrays import array_reader
 from sengi.warp.native import package_headers, resolve_native_headers
 from sengi.bvh.device_tree import DeviceTree, TreeData
+
+
+_read_index = array_reader(wp.int32)
+_read_vector = array_reader(wp.vec3)
 
 
 class IndexedBoundaryArrays(Protocol):
@@ -148,24 +152,24 @@ def _bind_feature(space: SpaceSpec[P], edge_feature: bool) -> _FeatureBinding[P]
     @wp.func
     def load(data: SilhouetteMeta, slot: int):
         value = SilhouetteFeature()
-        value.index = load_array(data.feature_refs, slot)
+        value.index = _read_index(data.feature_refs, slot)
         value.data = data
         return value
 
     @wp.func
     def endpoints(item: SilhouetteFeature):
-        a = wp.static(project_point)(load_array(item.data.feature_a, item.index))
+        a = wp.static(project_point)(_read_vector(item.data.feature_a, item.index))
         if wp.static(edge_feature):
-            return a, wp.static(project_point)(load_array(item.data.feature_b, item.index))
+            return a, wp.static(project_point)(_read_vector(item.data.feature_b, item.index))
         else:
             return a, a
 
     @wp.func
     def bounds(item: SilhouetteFeature):
-        a = load_array(item.data.feature_a, item.index)
+        a = _read_vector(item.data.feature_a, item.index)
         b = a
         if wp.static(edge_feature):
-            b = load_array(item.data.feature_b, item.index)
+            b = _read_vector(item.data.feature_b, item.index)
         return wp.min(a, b), wp.max(a, b)
 
     if edge_feature:
@@ -184,8 +188,8 @@ def _bind_feature(space: SpaceSpec[P], edge_feature: bool) -> _FeatureBinding[P]
 
     @wp.func
     def sides(item: SilhouetteFeature):
-        return (load_array(item.data.feature_a, item.index), load_array(item.data.feature_n0, item.index),
-                load_array(item.data.feature_n1, item.index))
+        return (_read_vector(item.data.feature_a, item.index), _read_vector(item.data.feature_n0, item.index),
+                _read_vector(item.data.feature_n1, item.index))
 
     return _FeatureBinding(SilhouetteFeature, as_warp_function(load), as_warp_function(bounds),
                            projected_euclidean(space, SilhouetteMeta, load, closest,
@@ -245,17 +249,17 @@ class EdgeFeatures(_FeaturePrimitive[wp.vec3]):
 
 @wp.func
 def feature_offset(meta: SilhouetteMeta, node: int) -> int:
-    return load_array(meta.node_feature_offset, node)
+    return _read_index(meta.node_feature_offset, node)
 
 
 @wp.func
 def feature_count(meta: SilhouetteMeta, node: int) -> int:
-    return load_array(meta.node_feature_count, node)
+    return _read_index(meta.node_feature_count, node)
 
 
 @wp.func
 def feature_reference(meta: SilhouetteMeta, slot: int) -> int:
-    return load_array(meta.feature_refs, slot)
+    return _read_index(meta.feature_refs, slot)
 
 
 @wp.func
@@ -295,8 +299,8 @@ def indexed_core_packer(connectivity: Connectivity[H]) -> Callable[[BoundaryCore
 
 @wp.func
 def feature_points(meta: SilhouetteMeta, index: int):
-    return (load_array(meta.feature_a, index), load_array(meta.feature_b, index),
-            load_array(meta.feature_n0, index), load_array(meta.feature_n1, index))
+    return (_read_vector(meta.feature_a, index), _read_vector(meta.feature_b, index),
+            _read_vector(meta.feature_n0, index), _read_vector(meta.feature_n1, index))
 
 
 @wp.func
@@ -350,7 +354,7 @@ def cyclic_edge_keys(face):
 
 @wp.func
 def indexed_normal(core: BoundaryCore, slot: int) -> wp.vec3:
-    value = load_array(core.primitive_normal, slot)
+    value = _read_vector(core.primitive_normal, slot)
     return value
 
 

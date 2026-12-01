@@ -42,6 +42,19 @@ def test_empty_metadata_and_closure():
     assert _closed(empty, np.empty((0, 3), np.int32))
 
 
+def test_prepare_boundary_rejects_features_with_silhouettes_disabled():
+    from sengi import bvh
+    from sengi.boundary.prepare import prepare_boundary
+    from sengi.primitives import Triangles3
+
+    primitive = Triangles3()
+    vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], np.float32)
+    source = primitive.indexed(vertices, [[0, 1, 2]])
+    index = bvh.build(primitive, source)
+    with pytest.raises(TypeError, match="^features requires silhouettes=True$"):
+        prepare_boundary(index, source, silhouettes=False, features=primitive.silhouette_features)
+
+
 def test_closure_open_closed_degenerate_and_tiny():
     vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], np.float32)
     faces = np.array([[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]], np.int32)

@@ -18,10 +18,10 @@ def flatten_vector_queries(x: ArrayLike, dimension: int) -> tuple[jax.Array, tup
 
 
 @lru_cache(maxsize=None)
-def batched_kernel(kernel, num_query_args, num_outputs, block_dim, output_shapes=None, check_batch=None):
+def batched_kernel(kernel, num_query_args, output_names, block_dim, output_shapes=None, check_batch=None):
     import warp as wp
 
-    ffi_call = wp.jax_kernel(kernel, num_outputs=num_outputs,
+    ffi_call = wp.jax_kernel(kernel, num_outputs=len(output_names),
                               vmap_method="expand_dims", block_dim=block_dim)
 
     @jax.custom_batching.custom_vmap
@@ -30,8 +30,8 @@ def batched_kernel(kernel, num_query_args, num_outputs, block_dim, output_shapes
             check_batch(args[0].shape[0])
         dims = None
         if output_shapes is not None:
-            dims = {arg.label: (args[0].shape[0],) + shape for arg, shape in
-                    zip(kernel.adj.args[-num_outputs:], output_shapes, strict=True)}
+            dims = {name: (args[0].shape[0],) + shape for name, shape in
+                    zip(output_names, output_shapes, strict=True)}
         return tuple(ffi_call(*args, output_dims=dims))
 
     @selective_call.def_vmap

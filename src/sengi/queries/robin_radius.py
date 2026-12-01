@@ -6,6 +6,7 @@ import jax.numpy as jnp
 import warp as wp
 from warp.types import type_is_struct
 
+from sengi.geometry.scalars import NAN_HEADERS, quiet_nan
 from sengi.metrics.robin import (
     CoarseNode, CoefficientMeta, ConvertedScores, DataFeature, DataNode, FusedNode, RangeLeaf,
     ResumableFusedNode, RobinOps, bind_robin_metric,
@@ -16,9 +17,12 @@ from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 from sengi.bvh.traversal.scheduling import make_walk
 from sengi.metrics.nearest import Euclidean
 from sengi.queries.nearest import prepare_nearest
-from sengi.warp.arrays import load_array
+from sengi.warp.arrays import array_reader
 from sengi.warp.contracts import make_struct
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query
+
+
+_read_bounds = array_reader(wp.vec2)
 
 
 H = TypeVar("H")
@@ -96,7 +100,7 @@ def _make_robin_radius(primitive, ops, stack_capacity, block_dim):
     else:
         @wp.func
         def bounds(ctx: Context, tree: DeviceTree, node: int, lower: wp.vec3, upper: wp.vec3, state: wp.ref[State]):
-            score = wp.static(coarse)(ctx.query, lower, upper, load_array(ctx.coefficients.node_bounds, node))
+            score = wp.static(coarse)(ctx.query, lower, upper, _read_bounds(ctx.coefficients.node_bounds, node))
             return score, score < wp.inf, False
 
     if isinstance(feature_strategy, DataFeature):
@@ -122,7 +126,7 @@ def _make_robin_radius(primitive, ops, stack_capacity, block_dim):
         def visit_leaf(ctx: Context, begin: int, end: int, state: wp.ref[State]):
             for slot in range(begin, end):
                 candidate = wp.static(leaf_strategy.bound)(ctx.query, wp.static(primitive.load)(ctx.geometry, slot),
-                    load_array(ctx.coefficients.primitive_bounds, slot)[1])
+                    _read_bounds(ctx.coefficients.primitive_bounds, slot)[1])
                 state.failed = wp.where(candidate >= 0.0, state.failed, True)
                 state.limit = wp.min(state.limit, candidate)
 
@@ -142,7 +146,7 @@ def _make_robin_radius(primitive, ops, stack_capacity, block_dim):
     if coarse is not None:
         @wp.func
         def resume(ctx: Context, tree: DeviceTree, node: int, lower: wp.vec3, upper: wp.vec3):
-            return wp.static(coarse)(ctx.query, lower, upper, load_array(ctx.coefficients.node_bounds, node))
+            return wp.static(coarse)(ctx.query, lower, upper, _read_bounds(ctx.coefficients.node_bounds, node))
     else:
         @wp.func
         def resume(ctx: Context, tree: DeviceTree, node: int, lower: wp.vec3, upper: wp.vec3):
@@ -154,7 +158,7 @@ def _make_robin_radius(primitive, ops, stack_capacity, block_dim):
     def radius(query: Query, cap: float, tree: DeviceTree, geometry: Geometry,
                core: Core, feature: Feature, meta: CoefficientMeta):
         if not wp.static(ops.valid)(query) or not (cap >= 0.0):
-            return wp.nan, -1
+            return quiet_nan(), -1
         if cap == 0.0 or tree.node_left.shape[0] == 0:
             return cap, 1
         ctx = Context()
@@ -168,24 +172,25 @@ def _make_robin_radius(primitive, ops, stack_capacity, block_dim):
         if wp.static(convert):
             state.limit = wp.static(scores.to_score)(cap)
         if state.limit != state.limit:
-            return wp.nan, -1
+            return quiet_nan(), -1
         wp.static(walk)(tree, ctx, state)
         if state.failed:
-            return wp.nan, -1
+            return quiet_nan(), -1
         value = state.limit
         if wp.static(convert):
             value = wp.static(scores.to_distance)(value)
         if not (value >= 0.0):
-            return wp.nan, -1
+            return quiet_nan(), -1
         return wp.min(cap, value), 1
 
     inputs = [("queries", wp.array(dtype=Query)), ("caps", wp.array(dtype=wp.float32))]
     outputs = [("out_radius", wp.array(dtype=wp.float32)), ("out_status", wp.array(dtype=wp.int32))]
-    body = ["value, status = wp.static(radius)(load_array(queries, i), load_array(caps, i), tree, geometry, core, feature, meta)",
+    body = ["value, status = wp.static(radius)(read_queries(queries, i), read_caps(caps, i), tree, geometry, core, feature, meta)",
             "store_array(out_radius, i, value)", "store_array(out_status, i, status)"]
     return bind_query(RobinQuery, "robin_radius_kernel", primitive, inputs, outputs, body, {"radius": radius},
         block_dim, abi=TRAVERSAL_ABI,
         device=radius, ops=ops, native_providers=tuple(native_record_providers(ops)),
+        native_requirements=(NAN_HEADERS.to_build_options(),),
         groups=(("core", Core), ("feature", Feature), ("meta", CoefficientMeta)),
         components=(("node", "visit" if isinstance(node_strategy, FusedNode) else
                      "data" if isinstance(node_strategy, DataNode) else "coarse"),

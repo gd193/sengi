@@ -122,7 +122,8 @@ Pass the same source used to build the BVH to
 them in BVH leaf order. By default it builds silhouette features from the
 source-order core. Use `silhouettes=False` for classification or sampling
 alone. Supply explicit preparation and feature records via `preparation=`
-and `features=`. Silhouette and star query binding also accept `features=`.
+and `features=`. During preparation, `features=` requires
+`silhouettes=True`. Silhouette and star query binding also accept `features=`.
 
 Sampling uses `MeasureOps.sample` for the conditional sample and density
 and `MeasureOps.weights` for the packed core's leaf weights. When overriding
@@ -432,8 +433,15 @@ The four results are the node score, the updated limit, whether the
 traversal can skip feature tests, and whether the node is eligible.
 Declare the refinement's native headers in `headers`.
 
-Custom selected-result policies and radius accumulators use decorated Warp
-structs for their result and state types, respectively.
+Declare custom radius accumulator and traversal states with
+`sengi.warp.contracts.warp_struct` to validate their fields at bind time,
+or build traversal states with `make_traversal_state`. A traversal state
+declares `limit: wp.float32`, `failed: wp.bool`, and `stop: wp.bool`.
+A radius accumulator state also declares `matched: wp.bool`. Plain
+`warp.struct` states are supported. When using that decorator, callers
+must ensure the state declares the required fields with these types.
+Selected-result structs and structs returned by an accumulator's
+`finish` callback can also use `warp.struct`.
 
 A metric binds a primitive to `MetricOps[Query, Geometry, Item, Candidate,
 Point]` from `sengi.metrics.nearest`. Its `evaluate(query, geometry, slot,
@@ -503,8 +511,14 @@ query = queries.nearest.bind(index.spec, NearestCallbacks(evaluate, lower_bound)
 point, squared_distance, original_id, status = query(index.data, [[1.5, 0., 0.]])
 ```
 
-Use `warp_struct` on device payload types and `warp_func` with concrete
-device annotations to retain callback signatures in Python type checking.
+Declare device payloads flattened by JAX queries with
+`sengi.warp.contracts.warp_struct`. This includes custom primitive
+`data_type` structs and boundary metadata structs passed to array queries.
+Sengi uses the recorded field names and types in declaration order when
+building the array kernel. Binding raises `TypeError` if a payload flattened
+by an array kernel was declared with `warp.struct` directly.
+Use `warp_func` with concrete device annotations to retain callback
+signatures in Python type checking.
 See the [typed extension example](../tests/typing/warp_api/real_extension.py)
 and [typing checks](../tests/typing/check_warp_api.py). For boundary
 extensions, declare `BoundaryPreparationOps` and separately declare any
@@ -524,15 +538,56 @@ A bound query exposes `query.device`. A nearest call in a kernel takes
 the JAX call. Use the query's `device` callable in `wp.static(...)` and call
 `configure_query_kernel(kernel, query)` from `sengi.warp.device` before
 launch to configure native dependencies. Pass every bound query and traversal
-policy the kernel uses, including those called indirectly. A `TraversalPolicy`
+policy the kernel uses, including those called indirectly. When editing the
+module preamble, preserve the markers around Sengi's requirements so
+reconfiguration can replace that block in place. A `TraversalPolicy`
 from `make_traversal` supplies a device walk and state type. Bound queries and
 traversals expose their native requirements through the read-only
 `build_options` attribute. The JAX array entry points use the query's stored
 options to build their kernels. Nearest and kNN queries with a `result_policy`
 and radius queries in `accumulate` mode bind device functions for use in your
 own kernel. Silhouette and star-radius JAX calls share the underlying
-nearest query's kernel and build requirements. Upload arrays into the device structs before
-launching the kernel. For kNN in a caller-owned Warp kernel, call
+nearest query's kernel and build requirements. The star-radius device wrapper
+also declares its quiet NaN helper for caller-owned kernels. Arrays passed to device
+queries, including fields of device payload structs and output buffers, must
+be concrete Warp arrays on the launch device. Nonempty buffers must have
+naturally aligned base addresses and dense C-order strides along axes with
+more than one element. Convert external array interface objects to Warp arrays
+before validation and launch with the same arrays.
+
+Use `validate_device_array(array, device=...)` for an individual buffer and
+`validate_device_payload(value, struct_type, device=...)` for a host struct
+value. Pass the launch device and the value's actual struct type. Declare the
+payload and its nested structs with `sengi.warp.contracts.warp_struct` and set
+every array field to a buffer of its declared type. The individual array
+validator checks the array's own storage. For an array of structs containing
+buffer fields, use `pack_device_payload_array(values, struct_type, device=...)`
+to check the member buffers before Warp packs the descriptors. Packing through
+`wp.array` requires fields that Warp can represent as a NumPy structured dtype.
+These helpers are in `sengi.warp.arrays`. Keep the arrays and embedded member
+buffers alive through execution. Their storage must cover the declared extents
+and the query's accesses. For kNN and every other device query, the storage
+written by a call must be disjoint across outputs and across concurrent calls.
+Output writes must avoid any input storage still in use.
+
+Use `validate_device_tree(tree, device=...)` from `sengi.bvh.device_tree` for
+caller-owned trees. The six node arrays must have the same node count.
+`packed_nodes` must have shape `(node_count, 2)` and a 16-byte aligned base
+address when nonempty. The JAX entry points check the six node array shapes
+and require `packed_nodes` of shape `(node_count, 2, 4)` and a one-dimensional
+`prim_ids` array before FFI dispatch. In either representation, tree contents
+must follow the packed BVH layout and agree with the associated geometry and
+primitive IDs, with one ID per leaf-ordered primitive.
+
+For the ray all-hit device call, use
+`sengi.queries.rays.validate_all_hit_outputs(times, faces, counts, statuses, device=...)`
+before launching. The float32 `times` and int32 `faces` buffers must share the
+same `(rows, capacity)` shape. The `counts` and `statuses` buffers are
+one-dimensional int32 arrays. Preflight rejects overlapping output buffers.
+The caller must pass a zero-based `row` in
+bounds for all four outputs and ensure concurrent calls write disjoint rows.
+
+For kNN in a caller-owned Warp kernel, call
 `sengi.queries.knn.validate_batch_size(rows, k)` on the host before launch.
 JAX checks this automatically at trace time, including rows combined by `vmap`.
 The row count must fit a signed 32-bit integer and `rows * k` may be at most

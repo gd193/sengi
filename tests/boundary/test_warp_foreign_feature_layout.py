@@ -15,6 +15,7 @@ from sengi.geometry.space import Space2
 from sengi.bvh.device_tree import DeviceTree
 from sengi.metrics.nearest import AdjacentNormalOps, Silhouette, projected_euclidean
 from sengi.metrics.robin import CoarseNode, CoefficientMeta, DataFeature, ItemLeaf, RobinOps
+from sengi.warp.contracts import warp_struct
 
 
 @wp.struct
@@ -26,7 +27,7 @@ class SiteArrays(NamedTuple):
     positions: jax.Array
 
 
-@wp.struct
+@warp_struct
 class Sites:
     positions: wp.array(dtype=wp.vec2)
 
@@ -74,7 +75,7 @@ class FeatureArrays(NamedTuple):
     references: jax.Array
 
 
-@wp.struct
+@warp_struct
 class Features:
     coordinates: wp.array(dtype=wp.vec2)
     starts: wp.array(dtype=int)

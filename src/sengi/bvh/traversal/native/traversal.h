@@ -2,17 +2,6 @@
 #include "builtin.h"
 
 namespace bvh {
-CUDA_CALLABLE inline float quiet_nan() {
-#if defined(__CUDA_ARCH__)
-    return __int_as_float(0x7fc00000);
-#else
-    const uint32_t bits = 0x7fc00000u;
-    float value;
-    memcpy(&value, &bits, sizeof(value));
-    return value;
-#endif
-}
-
 // Copy storage without reading unwritten slots; the first store activates data.
 template <typename T, int N> union Stack {
     T data[N];
@@ -28,18 +17,22 @@ template <typename T, int N> CUDA_CALLABLE inline T pop(const Stack<T, N> &stack
 }
 
 template <typename Array> CUDA_CALLABLE inline auto load_array(const Array &values, int index) {
-    return values.data[index];
+    return values[index];
 }
 template <typename Array, typename Index, typename Value>
 CUDA_CALLABLE inline void store_array(Array &values, Index index, Value value) {
-    values.data[index] = value;
+    values[index] = value;
+}
+template <typename Index, typename Value>
+CUDA_CALLABLE inline void store_flat(uint64_t ptr, Index index, Value value) {
+    reinterpret_cast<Value *>(ptr)[index] = value;
 }
 
 // Packed layout adapted from NVIDIA Warp bvh.h; Apache-2.0.
 // Copyright (c) 2022 NVIDIA CORPORATION & AFFILIATES.
-CUDA_CALLABLE inline wp::vec4 load_node_bound(const wp::array_t<wp::vec4> &nodes, int index, int half) {
+CUDA_CALLABLE inline wp::vec4 load_node_bound(uint64_t ptr, int index, int half) {
     // Two contiguous float4 rows per node. Widen before scaling the node index.
-    const wp::vec4 *row = nodes.data + size_t(index) * 2 + half;
+    const wp::vec4 *row = reinterpret_cast<const wp::vec4 *>(ptr) + size_t(index) * 2 + half;
 #if defined(__CUDA_ARCH__)
     const float4 value = __ldg(reinterpret_cast<const float4 *>(row));
     return wp::vec4(value.x, value.y, value.z, value.w);
@@ -50,8 +43,9 @@ CUDA_CALLABLE inline wp::vec4 load_node_bound(const wp::array_t<wp::vec4> &nodes
 
 CUDA_CALLABLE inline uint64_t pack_node(const wp::vec4 &lower, const wp::vec4 &upper) {
     uint32_t a, b;
-    memcpy(&a, &lower.c[3], 4);
-    memcpy(&b, &upper.c[3], 4);
+    const float lower_bits = lower[3], upper_bits = upper[3];
+    memcpy(&a, &lower_bits, sizeof(a));
+    memcpy(&b, &upper_bits, sizeof(b));
     return uint64_t(a) | (uint64_t(b) << 32u);
 }
 CUDA_CALLABLE inline bool node_is_leaf(uint64_t node) { return (node & 0x80000000ull) != 0; }
@@ -80,9 +74,6 @@ CUDA_CALLABLE inline float entry_score(uint64_t entry) {
     return value;
 }
 } // namespace bvh
-// Warp's default NAN divides doubles in generated query code.
-#undef NAN
-#define NAN (::bvh::quiet_nan())
 
 /* Third-party terms for the packed node layout adapted from NVIDIA Warp.
 Copyright (c) 2022 NVIDIA CORPORATION & AFFILIATES. All rights reserved.

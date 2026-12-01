@@ -1,6 +1,6 @@
 #pragma once
 #include "../../geometry/native/box_distance.h"
-#include "../../bvh/traversal/native/traversal.h"
+#include "../../geometry/native/scalars.h"
 #include "../../geometry/native/cone_height.h"
 
 namespace bvh {
@@ -93,7 +93,7 @@ CUDA_CALLABLE inline float flat_face_robin_leaf(const wp::vec3 &p, const Geometr
     float best2 = best;
     bool failed = false;
     for (int k = offset; k < offset + count; ++k) {
-        const float mu = primitive_bounds.data[k][1];
+        const float mu = primitive_bounds[k][1];
         if (mu == 0.0f)
             continue;
         const auto face = Policy::load(geometry, k);
@@ -198,7 +198,7 @@ CUDA_CALLABLE inline void surface_robin_node(const wp::vec3 &p, const Feature &f
     };
     if (box2 > best2)
         return result(false, false);
-    const wp::vec2 mu = node_robin_bounds.data[node];
+    const wp::vec2 mu = node_robin_bounds[node];
     if (mu[0] == INFINITY)
         return result(true, true);
     const wp::vec2 sc = Cone::angles(feature, node);

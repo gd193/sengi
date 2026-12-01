@@ -23,7 +23,7 @@ from sengi.queries.radius import bind as bind_radius
 from sengi.queries.rays import bind as bind_rays
 from sengi.queries.robin_radius import bind as bind_robin
 from sengi.queries.silhouette import bind as bind_silhouette
-from sengi.warp.contracts import TraversalHints, resolve_traversal_hints
+from sengi.warp.contracts import TraversalHints, resolve_traversal_hints, warp_struct
 from sengi.warp.launch import struct_arguments
 from tests.typing.warp_api.query_extension import Cursor, next_hit
 from tests.typing.warp_api.real_extension import ExternalArrays, ExternalPoints, builtin_evaluate, external_bound
@@ -259,12 +259,17 @@ def test_struct_arguments_requires_decorated_array_payload():
         vars = ExternalPoints.data_type.vars
         ctype = ExternalPoints.data_type.ctype
 
-    @wp.struct
+    @warp_struct
     class ScalarPayload:
         count: int
 
-    with pytest.raises(TypeError, match="geometry payload type must be a decorated Warp struct"):
-        struct_arguments("geometry", StructLookalike)
+    @wp.struct
+    class UnregisteredPayload:
+        points: wp.array(dtype=wp.vec3)
+
+    for payload in (StructLookalike, UnregisteredPayload):
+        with pytest.raises(TypeError, match=r"sengi\.warp\.contracts\.warp_struct"):
+            struct_arguments("geometry", payload)
     with pytest.raises(TypeError, match="payload struct fields must be Warp arrays"):
         struct_arguments("geometry", ScalarPayload)
 

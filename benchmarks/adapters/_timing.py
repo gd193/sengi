@@ -5,6 +5,10 @@ from dataclasses import dataclass
 import jax
 import numpy as np
 import warp as wp
+from warp.types import is_array
+
+from sengi.bvh.device_tree import validate_packed_node_layout
+from sengi.warp.arrays import validate_device_array
 
 
 @dataclass
@@ -27,25 +31,26 @@ class Launch:
         )
 
 
-def bind_kernel(kernel, inputs, size, device, block_dim, shapes=None):
-    parameters = kernel.adj.args
+def bind_kernel(kernel, parameters, inputs, size, device, block_dim, shapes=None):
     output_types = parameters[len(inputs) :]
     output_shapes = shapes or ((size,),) * len(output_types)
     outputs = [
-        wp.empty(shape, dtype=arg.type.dtype, device=device)
-        for shape, arg in zip(output_shapes, output_types, strict=True)
+        wp.empty(shape, dtype=arg_type.dtype, device=device)
+        for shape, (_, arg_type) in zip(output_shapes, output_types, strict=True)
     ]
     resident = []
-    for value, arg in zip(inputs, parameters[: len(inputs)], strict=True):
+    arrays = {}
+    for value, (name, arg_type) in zip(inputs, parameters[: len(inputs)], strict=True):
         if isinstance(value, jax.Array):
-            value = wp.from_jax(value, dtype=arg.type.dtype)
+            value = wp.from_jax(value, dtype=arg_type.dtype)
         elif isinstance(value, np.ndarray):
-            value = wp.array(value, dtype=arg.type.dtype, device=device)
-        if isinstance(value, wp.array) and value.device != device:
-            raise ValueError(
-                f"kernel input {arg.label} is on {value.device}, expected {device}"
-            )
+            value = wp.array(value, dtype=arg_type.dtype, device=device)
+        if is_array(arg_type):
+            validate_device_array(value, name, device=device)
+            arrays[name] = value
         resident.append(value)
+    if "tree_packed_nodes" in arrays:
+        validate_packed_node_layout(arrays["tree_packed_nodes"], arrays["tree_node_lower"].shape[0])
     return Launch(kernel, resident, outputs, size, device, block_dim)
 
 

@@ -9,12 +9,13 @@ import warp as wp
 
 from sengi.geometry.space import Space3
 from sengi.metrics.nearest import projected_euclidean
+from sengi.warp.contracts import warp_struct
 from sengi.warp.native import NativeHeaders
 
 
-@wp.struct
+@warp_struct
 class QuadData:
-    corners: wp.array(dtype=wp.vec3)
+    corners: wp.array[wp.vec3]
     facets: wp.array(dtype=wp.vec4i)
 
 

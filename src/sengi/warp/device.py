@@ -1,4 +1,5 @@
 """Register native query and traversal dependencies on a caller-owned Warp kernel."""
+from os import fspath
 from threading import RLock
 from typing import Protocol
 from weakref import WeakKeyDictionary
@@ -10,6 +11,8 @@ from sengi.warp.native import merge_native_options
 
 _registrations = WeakKeyDictionary()
 _lock = RLock()
+_PREAMBLE_BEGIN = "// sengi.warp.device begin native query requirements\n"
+_PREAMBLE_END = "// sengi.warp.device end native query requirements"
 
 
 class BuildOptionsProvider(Protocol):
@@ -17,6 +20,49 @@ class BuildOptionsProvider(Protocol):
 
     @property
     def build_options(self) -> wp.ModuleBuildOptions: ...
+
+
+def _caller_paths(current, caller, required):
+    contributed = set(map(fspath, required)) - set(map(fspath, caller))
+    return [path for path in current if fspath(path) not in contributed]
+
+
+def _marked_preamble(required: str, previous: str) -> str:
+    if not required and not previous:
+        return ""
+    separator = "\n" if required and not required.endswith("\n") else ""
+    return _PREAMBLE_BEGIN + required + separator + _PREAMBLE_END + "\n"
+
+
+def _replace_preamble(current: str, caller: str, required: str, replacement: str) -> str:
+    if required:
+        before, begin, rest = current.partition(_PREAMBLE_BEGIN)
+        _, end, after = rest.partition(_PREAMBLE_END)
+        if begin and end:
+            if replacement:
+                # The marked replacement already supplies its trailing newline.
+                return before + replacement + after.removeprefix("\n")
+            after = after.removeprefix("\n")
+            if not after and before == caller + "\n":
+                return caller
+            return before + after
+    separator = "\n" if current and replacement and not current.endswith("\n") else ""
+    return current + separator + replacement
+
+
+def _caller_options(current, caller, required) -> wp.ModuleBuildOptions:
+    return wp.ModuleBuildOptions(
+        extra_cpu_include_dirs=_caller_paths(current.extra_cpu_include_dirs,
+                                             caller.extra_cpu_include_dirs, required.extra_cpu_include_dirs),
+        extra_cuda_include_dirs=_caller_paths(current.extra_cuda_include_dirs,
+                                              caller.extra_cuda_include_dirs, required.extra_cuda_include_dirs),
+        extra_cpu_preamble=_replace_preamble(current.extra_cpu_preamble,
+                                             caller.extra_cpu_preamble, required.extra_cpu_preamble, ""),
+        extra_cuda_preamble=_replace_preamble(current.extra_cuda_preamble,
+                                              caller.extra_cuda_preamble, required.extra_cuda_preamble, ""),
+        extra_build_dependencies=_caller_paths(current.extra_build_dependencies,
+                                               caller.extra_build_dependencies, required.extra_build_dependencies),
+    )
 
 
 def configure_query_kernel(kernel: wp.Kernel, *items: BuildOptionsProvider) -> wp.Kernel:
@@ -34,16 +80,21 @@ def configure_query_kernel(kernel: wp.Kernel, *items: BuildOptionsProvider) -> w
     with _lock:
         module = kernel.module
         options = wp.get_module_options(module)
-        own = options.get("extra_build_options")
-        previous = _registrations.get(module)
-        if previous is not None:
-            original, registered = previous
-            if own is registered:
-                own = original
-        requirements = wp.ModuleBuildOptions()
-        for item in items:
-            requirements = merge_native_options(requirements, item.build_options)
-        build = requirements if own is None else own.merged(requirements)
+        current = options.get("extra_build_options") or wp.ModuleBuildOptions()
+        caller, registered = _registrations.get(module, (current, wp.ModuleBuildOptions()))
+        own = _caller_options(current, caller, registered)
+        requirements = merge_native_options(wp.ModuleBuildOptions(), *(item.build_options for item in items))
+        requirements.extra_cpu_preamble = _marked_preamble(
+            requirements.extra_cpu_preamble, registered.extra_cpu_preamble)
+        requirements.extra_cuda_preamble = _marked_preamble(
+            requirements.extra_cuda_preamble, registered.extra_cuda_preamble)
+        build = own.merged(requirements)
+        build.extra_cpu_preamble = _replace_preamble(
+            current.extra_cpu_preamble, caller.extra_cpu_preamble, registered.extra_cpu_preamble,
+            requirements.extra_cpu_preamble)
+        build.extra_cuda_preamble = _replace_preamble(
+            current.extra_cuda_preamble, caller.extra_cuda_preamble, registered.extra_cuda_preamble,
+            requirements.extra_cuda_preamble)
         wp.set_module_options({"extra_build_options": build}, module=module)
-        _registrations[module] = own, build
+        _registrations[module] = own.merged(), requirements.merged()
     return kernel

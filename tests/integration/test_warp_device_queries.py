@@ -1,5 +1,8 @@
 """Public query functions compose inside caller-owned Warp kernels."""
 
+import ctypes
+from types import SimpleNamespace
+
 from sengi import bvh
 import jax
 import numpy as np
@@ -9,17 +12,22 @@ wp = pytest.importorskip("warp")
 
 from benchmarks.adapters.sengi import prepare, prepare_boundary  # noqa: E402
 from benchmarks.workloads import builtin_geometry  # noqa: E402
-from sengi.bvh.device_tree import DeviceTree
+from sengi.bvh.device_tree import DeviceTree, validate_device_tree
 from sengi.metrics.nearest import Euclidean
 from sengi.primitives.points.types import PointItem3
 from sengi.primitives.points import Points3
+from sengi.primitives.segments import Segments2
+from sengi.warp.arrays import pack_device_payload_array, validate_device_array, validate_device_payload
+from sengi.warp.contracts import warp_struct
 from sengi.warp.device import configure_query_kernel
+from sengi.warp.launch import struct_arrays
 from sengi.queries.boundary_sample import bind as bind_boundary_sample
 from sengi.queries.classification import bind as bind_classification
 from sengi.queries.knn import bind as bind_knn
 from sengi.queries.nearest import bind as bind_nearest
 from sengi.queries.overlap import bind as bind_overlap
 from sengi.queries.rays import bind as bind_rays
+from sengi.queries.rays import validate_all_hit_outputs
 from sengi.queries.robin_radius import bind as bind_robin_radius
 from sengi.queries.silhouette import bind as bind_silhouette
 from sengi.queries.star_radius import bind as bind_star_radius
@@ -30,6 +38,158 @@ from tests.support._warp_device import device_payload  # noqa: E402
 
 def _device():
     return wp.device_from_jax(jax.devices()[0])
+
+
+@pytest.mark.parametrize("array_of_structs", [False, True])
+def test_device_nearest_requires_contiguous_payload(array_of_structs):
+    primitive = Points3()
+    index = bvh.build(primitive, primitive.data([[0., 0., 0.], [10., 0., 0.]]))
+    tree, geometry = index.data
+    query = bind_nearest(index.spec, Euclidean())
+    nearest = query.device
+    Geometry = primitive.data_type
+    KernelGeometry = wp.array[Geometry] if array_of_structs else Geometry
+    device = _device()
+
+    @wp.kernel(module="unique", enable_backward=False)
+    def kernel(tree: DeviceTree, payload: KernelGeometry, ids: wp.array[wp.int32],
+               distances: wp.array[wp.float32]):
+        if wp.static(array_of_structs):
+            geometry = payload[0]
+        else:
+            geometry = payload
+        point, distance, index, status = wp.static(nearest)(wp.vec3(10., 0., 0.), wp.inf, tree, geometry)
+        ids[0] = index
+        distances[0] = distance
+
+    packed_tree = device_payload(DeviceTree, tree, device)
+    if not array_of_structs:
+        nodes = packed_tree.packed_nodes
+        backing = wp.empty(nodes.size * 4 + 1, dtype=wp.float32, device=device)
+        packed_tree.packed_nodes = wp.array(ptr=backing.ptr + 4, shape=nodes.shape,
+                                            dtype=wp.vec4, device=device)
+        assert packed_tree.packed_nodes.is_contiguous
+        with pytest.raises(ValueError, match="16-byte aligned"):
+            validate_device_tree(packed_tree, device=device)
+        packed_tree.packed_nodes = wp.empty((nodes.shape[0], 4), dtype=wp.vec4, device=device)[:, ::2]
+        with pytest.raises(ValueError, match=r"packed_nodes must be a contiguous Warp array"):
+            validate_device_tree(packed_tree, device=device)
+        packed_tree.packed_nodes = wp.empty((1, 1), dtype=wp.vec4, device=device)
+        with pytest.raises(ValueError, match="packed_nodes must have shape"):
+            validate_device_tree(packed_tree, device=device)
+        packed_tree.packed_nodes = nodes
+        left = packed_tree.node_left
+        packed_tree.node_left = wp.empty(left.shape[0] + 1, dtype=wp.int32, device=device)
+        with pytest.raises(ValueError, match="node_left must have shape"):
+            validate_device_tree(packed_tree, device=device)
+        packed_tree.node_left = left
+        validate_device_tree(packed_tree, device=device)
+    payload = Geometry()
+    interleaved = np.empty((4, 3), dtype=np.float32)
+    interleaved[::2] = np.asarray(geometry.a)
+    interleaved[1::2] = -100.
+    payload.a = wp.array(interleaved, dtype=wp.vec3, device=device)[::2]
+    with pytest.raises(ValueError, match=r"payload\.a must be a contiguous Warp array"):
+        validate_device_payload(payload, Geometry, device=device)
+    with pytest.raises(ValueError, match="a must be a contiguous Warp array"):
+        struct_arrays(payload, Geometry)
+    with pytest.raises(ValueError, match="output must be a contiguous Warp array"):
+        validate_device_array(wp.empty(4, dtype=wp.int32, device=device)[::2], "output")
+    if array_of_structs:
+        with pytest.raises(ValueError, match=r"payload\.a must be a contiguous Warp array"):
+            pack_device_payload_array([payload], Geometry, device=device)
+
+    payload.a = payload.a.contiguous()
+    validate_device_payload(payload, Geometry, device=device)
+    geometry_arg = pack_device_payload_array([payload], Geometry, device=device) if array_of_structs else payload
+    configure_query_kernel(kernel, query)
+    ids = wp.empty(1, dtype=wp.int32, device=device)
+    distances = wp.empty(1, dtype=wp.float32, device=device)
+    wp.launch(kernel, 1, inputs=[packed_tree, geometry_arg], outputs=[ids, distances], device=device)
+    np.testing.assert_array_equal(ids.numpy(), [1])
+    np.testing.assert_array_equal(distances.numpy(), [0.])
+
+
+def test_validate_nested_payload_with_opaque_native_field():
+    class Opaque(ctypes.Structure):
+        _fields_ = [("pointer", ctypes.POINTER(ctypes.c_float))]
+
+    wp.build_experimental.add_native_type(Opaque, native_name="SengiValidationOpaque")
+
+    @warp_struct
+    class Nested:
+        values: wp.array[wp.float32]
+
+    @warp_struct
+    class Payload:
+        nested: Nested
+        opaque: Opaque
+
+    device = _device()
+    value = Payload()
+    with pytest.raises(ValueError, match=r"payload\.nested\.values"):
+        validate_device_payload(value, Payload, device=device)
+    with pytest.raises(ValueError, match=r"payload\.nested\.values"):
+        pack_device_payload_array([value], Payload, device=device)
+    if device.is_cuda:
+        value.nested.values = wp.empty(1, dtype=wp.float32, device="cpu")
+        with pytest.raises(ValueError, match=r"payload\.nested\.values is on cpu"):
+            pack_device_payload_array([value], Payload, device=device)
+    # Warp's struct setter rejects the rank mismatch before Sengi can inspect it.
+    matrix = wp.empty((1, 1), dtype=wp.float32, device=device)
+    wrong_rank = SimpleNamespace(nested=SimpleNamespace(values=matrix))
+    with pytest.raises(ValueError, match=r"payload\.nested\.values must match its declared Warp array type"):
+        validate_device_payload(wrong_rank, Payload, device=device)
+    value.nested.values = wp.empty(1, dtype=wp.float32, device=device)
+    validate_device_payload(value, Payload, device=device)
+
+
+def test_device_knn_requires_concrete_contiguous_output():
+    device = _device()
+    if not device.is_cuda:
+        pytest.skip("CUDA array interface requires a CUDA device")
+    primitive = Points3()
+    index = bvh.build(primitive, primitive.data([[0., 0., 0.], [10., 0., 0.]]))
+    tree, geometry = index.data
+    query = bind_knn(index.spec, 2, Euclidean())
+    knn = query.device
+    Geometry = primitive.data_type
+
+    @wp.kernel(module="unique", enable_backward=False)
+    def kernel(tree: DeviceTree, geometry: Geometry, distances: wp.array2d[wp.float32],
+               ids: wp.array2d[wp.int32]):
+        count, status = wp.static(knn)(wp.vec3(0.), wp.inf, tree, geometry, distances, ids, 0)
+
+    class ExternalOutput:
+        def __init__(self, value):
+            self.value = value
+            self.__cuda_array_interface__ = value.__cuda_array_interface__
+
+        def __len__(self):
+            return len(self.value)
+
+    strided = wp.empty((1, 4), dtype=wp.int32, device=device)[:, ::2]
+    external = ExternalOutput(strided)
+    with pytest.raises(ValueError, match="ids must be a contiguous Warp array"):
+        validate_device_array(external, "ids")
+    view = wp.array(external, dtype=wp.int32, device=device, copy=False)
+    with pytest.raises(ValueError, match="ids must be a contiguous Warp array"):
+        validate_device_array(view, "ids")
+
+    backing = wp.empty(9, dtype=wp.uint8, device=device)
+    unaligned = wp.array(ptr=backing.ptr + 1, shape=(1, 2), dtype=wp.int32, device=device)
+    with pytest.raises(ValueError, match="naturally aligned base address"):
+        validate_device_array(unaligned, "ids", device=device)
+    ids = wp.empty((1, 4), dtype=wp.int32, device=device)[:, :2]
+    assert not ids.is_contiguous
+    validate_device_array(ids, "ids", device=device)
+    distances = wp.empty((1, 2), dtype=wp.float32, device=device)
+    configure_query_kernel(kernel, query)
+    wp.launch(kernel, 1, inputs=[device_payload(DeviceTree, tree, device),
+                                 device_payload(Geometry, geometry, device)],
+              outputs=[distances, ids], device=device)
+    np.testing.assert_array_equal(ids.numpy(), [[0, 1]])
+    np.testing.assert_array_equal(distances.numpy(), [[0., 10.]])
 
 
 @wp.func
@@ -185,7 +345,12 @@ def test_nearest_and_static_knn_inside_custom_kernel(k, coordinates, tmp_path):
 @pytest.mark.parametrize("mode", ["first", "any", "count", "all"])
 @pytest.mark.parametrize("kind", ["segments2", "triangles"])
 def test_ray_device_modes_match_host(mode, kind):
-    index, _ = prepare(builtin_geometry(kind, 64))
+    two_hits = mode == "all" and kind == "segments2"
+    if two_hits:
+        segments = Segments2()
+        index = bvh.build(segments, segments.data([[1., -1.], [2., -1.]], [[1., 1.], [2., 1.]]))
+    else:
+        index, _ = prepare(builtin_geometry(kind, 64))
     primitive = index.spec.primitive
     tree, geometry = index.data
     query = bind_rays(index.spec, mode, exclude=True)
@@ -264,18 +429,38 @@ def test_ray_device_modes_match_host(mode, kind):
         wp.empty(3, dtype=int, device=device),
         wp.empty(3, dtype=int, device=device),
     ]
+    capacity = 2 if two_hits else 1
     if mode in ("first", "all"):
-        shape = (3, 1) if mode == "all" else 3
+        shape = (3, capacity) if mode == "all" else 3
         outputs = [
             wp.empty(shape, dtype=float, device=device),
             wp.empty(shape, dtype=int, device=device),
             *outputs,
         ]
+    if mode == "all":
+        times, faces, counts, statuses = outputs
+        wider_times = wp.empty((3, capacity + 1), dtype=float, device=device)
+        with pytest.raises(ValueError, match=r"same \(rows, capacity\) shape"):
+            validate_all_hit_outputs(wider_times, faces, counts, statuses, device=device)
+        validate_all_hit_outputs(times, faces, counts, statuses, device=device)
+        if two_hits:
+            same_storage = wp.empty(4, dtype=int, device=device)
+            with pytest.raises(ValueError, match=r"counts and statuses output storage must be disjoint"):
+                validate_all_hit_outputs(times, faces, counts, counts, device=device)
+            with pytest.raises(ValueError, match=r"counts and statuses output storage must be disjoint"):
+                validate_all_hit_outputs(times, faces, same_storage[:3], same_storage[1:], device=device)
+        if device.is_cuda:
+            cpu_statuses = wp.empty(statuses.shape, dtype=int, device="cpu")
+            with wp.ScopedDevice(device), pytest.raises(ValueError, match="statuses is on cpu"):
+                validate_all_hit_outputs(times, faces, counts, cpu_statuses, device=None)
     wp.launch(kernel, dim=3, inputs=inputs, outputs=outputs, device=device)
-    args = {"max_hits": 1} if mode == "all" else {}
+    args = {"max_hits": capacity} if mode == "all" else {}
     expected = query(index.data, origins, directions, 10.0, exclude_face=-1, **args)
     for actual, reference in zip(outputs, expected, strict=True):
         np.testing.assert_array_equal(actual.numpy(), reference)
+    if two_hits:
+        assert outputs[-2].numpy()[0] == 2
+        assert outputs[-1].numpy()[0] == 1
 
 
 @pytest.mark.parametrize("kind", ["segments2", "triangles"])

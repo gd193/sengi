@@ -14,7 +14,7 @@ wp = pytest.importorskip("warp")
 
 from sengi.metrics.nearest import projected_euclidean, slot_evaluator, point_finalizer, ItemCull, NodeRefinement
 from sengi.geometry.space import Space2, Space3
-from sengi.warp.contracts import Ray  # noqa: E402
+from sengi.warp.contracts import Ray, warp_struct  # noqa: E402
 from sengi.bvh import Config  # noqa: E402
 
 from sengi.metrics.nearest import Angular, Euclidean, Silhouette
@@ -25,6 +25,24 @@ from sengi.primitives.triangles import Triangles3
 from sengi.queries.nearest import bind as bind_nearest
 from sengi.queries.rays import bind as bind_rays
 from tests.support.warp_callbacks import Balls, BallArrays, ball_evaluate, ball_lower_bound, weighted_callbacks
+
+
+@pytest.mark.parametrize(("field", "shape", "jit"), [
+    ("packed_nodes", (1, 3, 4), False),
+    ("packed_nodes", (1, 1, 4), True),
+    ("node_leaf_count", (2,), True),
+    ("node_upper", (2, 3), True),
+    ("prim_ids", (1, 1), True),
+])
+def test_nearest_rejects_malformed_tree_extents(field, shape, jit):
+    primitive = Points3()
+    built = bvh.build(primitive, primitive.data([[0., 0., 0.]]))
+    tree, geometry = built.data
+    malformed = replace(tree, **{field: jnp.zeros(shape, dtype=getattr(tree, field).dtype)})
+    query = bind_nearest(built.spec, packed_nodes=True)
+    call = jax.jit(query) if jit else query
+    with pytest.raises(ValueError, match=field + " must have shape"):
+        call((malformed, geometry), jnp.zeros(3))
 
 
 @dataclass(frozen=True)
@@ -110,7 +128,7 @@ def test_warp_factory_caps_ties_empty_and_invalid(dimension, cache_bounds):
         bind_nearest(bvh.IndexSpec(Triangles3()), Angular())
 
 
-@wp.struct
+@warp_struct
 class IndexedData:
     vertices: wp.array(dtype=wp.vec3)
     indices: wp.array(dtype=wp.int32)
@@ -541,7 +559,7 @@ def test_warp_tree_splits_collinear_geometry(primitive):
         np.testing.assert_array_equal(np.sort(tree.prim_ids), np.arange(len(a)))
 
 
-@wp.struct
+@warp_struct
 class MaskedData:
     vertices: wp.array(dtype=wp.vec3)
     indices: wp.array(dtype=wp.int32)

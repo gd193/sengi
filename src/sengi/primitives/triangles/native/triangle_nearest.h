@@ -22,7 +22,7 @@ CUDA_CALLABLE inline wp::vec4 triangle_nearest_candidate(const wp::vec3 &query, 
 template <typename Data>
 CUDA_CALLABLE inline wp::vec4 triangle_nearest_at(const wp::vec3 &query, const Data &data,
                                                    int slot, float limit) {
-    const wp::vec3 a = data.a.data[slot], b = data.b.data[slot], c = data.c.data[slot];
+    const wp::vec3 a = data.a[slot], b = data.b[slot], c = data.c[slot];
     return triangle_nearest_candidate(query, a, b, c, limit);
 }
 

@@ -27,6 +27,7 @@
     "src/sengi/boundary/data.pyi",
     "src/sengi/geometry/packing.py",
     "src/sengi/geometry/plane.py",
+    "src/sengi/geometry/scalars.py",
     "src/sengi/geometry/space.pyi",
     "src/sengi/geometry/surface.py",
     "src/sengi/bvh/device_tree.pyi",

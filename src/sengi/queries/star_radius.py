@@ -5,12 +5,14 @@ from typing import Generic, TypeVar
 import jax.numpy as jnp
 import warp as wp
 
+from sengi.geometry.scalars import NAN_HEADERS, quiet_nan
 from sengi.boundary.data import SILHOUETTE_FEATURES
 from sengi.warp.contracts import resolve_capability
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.bvh.index import IndexSpec
 from sengi.queries.silhouette import bind as bind_silhouette
 from sengi.warp.launch import BoundQuery, cache_query
+from sengi.warp.native import merge_native_options
 
 
 H = TypeVar("H")
@@ -53,9 +55,10 @@ def _make_star_radius(primitive, features, stack_capacity, block_dim):
     def device(point: Point, cap: float, tree: DeviceTree, meta: Meta):
         closest_point, distance, index, status = wp.static(closest)(point, cap, tree, meta)
         if status < 0 or not (cap >= 0.0):
-            return wp.nan, -1
+            return quiet_nan(), -1
         return wp.min(cap, distance), 1
 
     return StarRadiusQuery(primitive, block_dim, silhouette,
-                           device=device, build_options=silhouette.build_options,
+                           device=device,
+                           build_options=merge_native_options(silhouette.build_options, NAN_HEADERS.to_build_options()),
                            components=silhouette.components)

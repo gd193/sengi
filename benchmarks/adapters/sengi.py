@@ -292,7 +292,7 @@ def _composed_kernel(call, geometry, query, point_type, result_type):
     outputs = [("values", wp.array(dtype=result_type)), ("statuses", wp.array(dtype=int))]
     if query == "nearest_selected":
         body = [
-            "value, status = wp.static(fn)(load_array(points, i), load_array(caps, i), tree, geometry)",
+            "value, status = wp.static(fn)(read_points(points, i), read_caps(caps, i), tree, geometry)",
             "store_array(values, i, value)",
             "store_array(statuses, i, status)",
         ]
@@ -423,7 +423,7 @@ def execute(geometry, jobs, options):
                 case, index, job.inputs, block_dim=options.block_dim, boundary=boundary, sampling=sampling, robin=robin
             )
             launch = bind_kernel(
-                call.kernel, inputs, case.batch_size, device, call.block_dim, shapes
+                call.kernel, call.kernel_arguments, inputs, case.batch_size, device, call.block_dim, shapes
             )
             arrays, samples = measure(launch, options)
             if case.query == "nearest_selected":

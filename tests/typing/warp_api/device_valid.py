@@ -28,6 +28,7 @@ from sengi.metrics.robin import CoefficientMeta
 from sengi.queries.nearest import NearestQuery, bind as bind_nearest
 from sengi.queries.knn import KnnQuery, bind as bind_knn
 from sengi.queries.rays import bind as bind_rays
+from sengi.queries.rays import validate_all_hit_outputs
 from sengi.queries.classification import bind as bind_classification
 from sengi.queries.boundary_sample import BoundarySampleQuery, bind as bind_boundary_sample
 from sengi.queries.silhouette import bind as bind_silhouette
@@ -59,6 +60,7 @@ def boundaries(tree: DeviceTree, geometry: TrianglesData3, point: wp.vec3,
                core: BoundaryCore, feature: SilhouetteMeta, sampling: SamplingMeta, coefficients: CoefficientMeta,
                times: DeviceArray[float], ids: DeviceArray[int], counts: DeviceArray[int], statuses: DeviceArray[int],
                all_times: DeviceArray2D[float], all_ids: DeviceArray2D[int]) -> None:
+    validate_all_hit_outputs(all_times, all_ids, counts, statuses, device="cuda:0")
     first = bind_rays(bvh.IndexSpec(Triangles3()), 'first')
     validate_warp_callbacks(first.device, None)
     first.device(point, point, 0., 10., -1, tree, geometry, times, ids, counts, statuses, 0)
@@ -82,6 +84,7 @@ def configure(kernel: wp.Kernel) -> None:
 
 
 def host_payload(tree: TreeData, queries: jax.Array) -> None:
+    tree.validate_array_layout()
     assert_type(tree.schema, IndexSchema)
     assert_type(tree.schema.spec, bvh.IndexSpec[Any])
     assert_type(validate_tree(tree, 2), tuple[dict[str, NDArray[np.int32]], list[int]])

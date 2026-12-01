@@ -137,6 +137,21 @@ def _robin2(raw, boundary, point, cap):
     return result
 
 
+def test_resident_binding_rejects_misaligned_packed_nodes():
+    case = Case("closest_point", "points3", "16", workload="builtin", batch_size=19)
+    geometry = builtin_geometry(case.geometry, case.size)
+    index, _ = prepare(geometry)
+    call, flat, shapes = kernel_inputs(case, index, make_inputs(case, geometry))
+    device = wp.device_from_jax(jax.devices()[0])
+    position = next(i for i, (name, _) in enumerate(call.kernel_arguments)
+                    if name == "tree_packed_nodes")
+    shape = flat[position].shape[:2]
+    backing = wp.empty(shape[0] * shape[1] * 4 + 1, dtype=wp.float32, device=device)
+    flat[position] = wp.array(ptr=backing.ptr + 4, shape=shape, dtype=wp.vec4, device=device)
+    with pytest.raises(ValueError, match="packed_nodes must have a 16-byte aligned base address"):
+        bind_kernel(call.kernel, call.kernel_arguments, flat, case.batch_size, device, call.block_dim, shapes)
+
+
 @pytest.mark.parametrize("case,builder", [
     *[pytest.param(case, "sah", id=_case_id(case)) for case in CASES],
     *[pytest.param(Case("closest_point", name, "16", workload="builtin", batch_size=19), "lbvh", id=f"{name}/nearest/lbvh")
@@ -157,7 +172,7 @@ def test_builtin_query_matrix(case, builder):
     got = tuple(map(np.asarray, jax.jit(partial(bound_query(case, index.spec), **kwargs))(*args)))
     call, flat, shapes = kernel_inputs(case, index, inputs, boundary=boundary, sampling=sampling, robin=robin)
     device = wp.device_from_jax(jax.devices()[0])
-    timed = bind_kernel(call.kernel, flat, case.batch_size, device, call.block_dim, shapes)
+    timed = bind_kernel(call.kernel, call.kernel_arguments, flat, case.batch_size, device, call.block_dim, shapes)
     timed()
     direct = tuple(v.numpy() for v in timed.outputs)
     for a, b in zip(direct, got, strict=True):
@@ -303,7 +318,10 @@ def test_equivalent_static_policies_reuse_kernel(case):
     elif mode == "star_radius":
         explicit = bind_star_radius(bvh.IndexSpec(primitive), features=primitive.silhouette_features)
         assert default is explicit
-        assert default.build_options == default.silhouette.query.build_options
+        silhouette_options = default.silhouette.build_options
+        assert set(silhouette_options.extra_build_dependencies) <= set(default.build_options.extra_build_dependencies)
+        assert "scalars.h" in default.build_options.extra_cuda_preamble
+        assert "scalars.h" in default.build_options.extra_cpu_preamble
         return
     elif mode == "classify_point":
         explicit = bind_classification(bvh.IndexSpec(primitive), primitive.classification)

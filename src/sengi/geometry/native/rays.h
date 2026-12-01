@@ -1,5 +1,6 @@
 #pragma once
 #include "builtin.h"
+#include "scalars.h"
 
 namespace bvh {
 
@@ -44,16 +45,20 @@ box_interval(const Vec &o, const Vec &d, const Vec &inv_dir, bool fast_aabb,
     return true;
 }
 
-template <class Vec>
-CUDA_CALLABLE inline bool valid_ray(const Vec &origin, const Vec &direction, float minimum,
+template <unsigned D>
+CUDA_CALLABLE inline bool valid_ray(const wp::vec_t<D, float> &origin,
+                                    const wp::vec_t<D, float> &direction, float minimum,
                                     float maximum, int excluded, int count, bool line,
                                     bool exclusion) {
 
-    for (float v : origin.c)
+    for (unsigned axis = 0; axis < D; ++axis) {
+        const float v = origin[axis];
         if (!(v == v && wp::abs(v) < 3.4028234e38f))
             return false;
+    }
     bool nonzero = false;
-    for (float v : direction.c) {
+    for (unsigned axis = 0; axis < D; ++axis) {
+        const float v = direction[axis];
         if (!(v == v && wp::abs(v) < 3.4028234e38f))
             return false;
         nonzero |= v != 0.f;
@@ -82,7 +87,7 @@ CUDA_CALLABLE inline wp::vec3 first_ray_inverse(const Ray &ray) {
     for (int axis = 0; axis < 3; ++axis) {
         const float d = ray.direction[axis];
         if (d != 0.f && wp::abs(d) < 1.e-20f)
-            return wp::vec3(NAN); // Use the division-based slab test for tiny nonzero directions.
+            return wp::vec3(quiet_nan()); // Use the division-based slab test for tiny nonzero directions.
         inverse[axis] = d == 0.f ? INFINITY : 1.f / d;
     }
     return inverse;

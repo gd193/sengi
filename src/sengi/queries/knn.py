@@ -15,11 +15,14 @@ from sengi.metrics.specialization import (
 from sengi.queries.results import ResolvedResultBuilder, resolve_result
 from sengi.queries.candidates import candidate_functions
 from sengi.queries.output import id_writer, selected_result_writer
-from sengi.warp.arrays import load_array
+from sengi.warp.arrays import array_reader
 from sengi.bvh.traversal.scheduling import make_walk
 from sengi.warp.contracts import make_struct
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
+
+
+_read_id = array_reader(wp.int32)
 
 
 HostDataT = TypeVar("HostDataT")
@@ -158,7 +161,7 @@ def _make_knn(primitive, k, ops, *, predicate=None,
                 state.failed = True
                 return
             if score >= 0.0 and score <= state.limit:
-                index = load_array(tree.prim_ids, slot)
+                index = _read_id(tree.prim_ids, slot)
                 if wp.static(selected):
                     payload = Payload()
                     payload.candidate = candidate
@@ -219,7 +222,7 @@ def _make_knn(primitive, k, ops, *, predicate=None,
     inputs = [("queries", wp.array(dtype=Query)), ("caps", wp.array(dtype=wp.float32))]
     outputs = [("out_score", wp.array2d(dtype=wp.float32)), ("out_id", wp.array2d(dtype=Output)),
                ("out_count", wp.array(dtype=wp.int32)), ("out_status", wp.array(dtype=wp.int32))]
-    body = ["count, status = wp.static(knn)(load_array(queries, i), load_array(caps, i), tree, geometry, out_score, out_id, i)",
+    body = ["count, status = wp.static(knn)(read_queries(queries, i), read_caps(caps, i), tree, geometry, out_score, out_id, i)",
             "store_array(out_count, i, count)", "store_array(out_status, i, status)"]
     return bind_query(KnnQuery, "knn_kernel", primitive, inputs, outputs, body, {"knn": knn},
                       block_dim, abi=TRAVERSAL_ABI, device=knn, check_batch=partial(validate_batch_size, k=k),

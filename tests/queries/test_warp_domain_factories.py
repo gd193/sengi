@@ -14,7 +14,7 @@ from sengi.geometry.space import Space2, Space3
 from sengi.boundary.prepare import prepare_boundary
 from sengi.boundary.sampling import MeasureOps, prepare_boundary_sample
 from sengi.boundary.data import BoundaryData
-from sengi.warp.contracts import Ray  # noqa: E402
+from sengi.warp.contracts import Ray, warp_struct  # noqa: E402
 
 from sengi.boundary.classification import ClassificationOps  # noqa: E402
 from sengi.queries.boundary_sample import bind as bind_boundary_sample
@@ -27,7 +27,7 @@ from sengi.primitives.triangles import Triangles3
 from sengi.queries.rays import bind as bind_rays
 
 
-@wp.struct
+@warp_struct
 class SphereData:
     centers: wp.array(dtype=wp.vec3)
     radii: wp.array(dtype=wp.float32)
@@ -113,7 +113,7 @@ def _sphere_next_struct(ray: Ray, minimum: float, maximum: float,
     return next_state, t, flag
 
 
-@wp.struct
+@warp_struct
 class SphereDomain:
     closed: wp.array(dtype=wp.int32)
 

@@ -5,11 +5,17 @@ Function markers to static checking. They return the actual Warp descriptors;
 they never wrap a device callable.
 """
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, Generic, Literal, ParamSpec, Protocol, TypeAlias, TypeVar, cast, get_args, overload, runtime_checkable
+from functools import lru_cache
+from inspect import get_annotations
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Callable, Generic, Literal, Mapping, ParamSpec, Protocol, TypeAlias, TypeVar, cast, get_args, overload, runtime_checkable
+from weakref import WeakKeyDictionary
 
 import jax
 import numpy as np
 import warp as wp
+from warp.types import type_is_struct, type_size_in_bytes
+from warp.types import types_equal  # pyright: ignore[reportUnknownVariableType]
 
 from sengi.warp.native import NativeHeaderProvider, NativeHeaders
 
@@ -23,6 +29,8 @@ T_co = TypeVar("T_co", covariant=True)
 StructT = TypeVar("StructT")
 ElementT = TypeVar("ElementT")
 ReferenceT = TypeVar("ReferenceT")
+
+_struct_fields: WeakKeyDictionary[object, Mapping[str, Any]] = WeakKeyDictionary()
 
 # Warp references describe argument passing, not a different Python value.
 # Preserve the value's fields/signature for static checking while passing the
@@ -98,12 +106,50 @@ def warp_func(function: Callable[P, R] | None = None, *, name: str | None = None
 def warp_struct(value_class: type[StructT]) -> type[StructT]:
     """Retain declared field types while returning Warp's actual descriptor.
 
+    Sengi records the ordered field schema for host binding. Use this
+    decorator for payload structs Sengi flattens into array arguments.
     The static class describes the constructed struct value. At runtime Warp
     replaces it with a Struct descriptor, not a Python type; do not use the
     result for Python inheritance or isinstance checks. This cast is confined
     to that constructor/annotation boundary and creates no runtime wrapper.
     """
-    return cast(type[StructT], wp.struct(value_class))
+    annotations = get_annotations(value_class, eval_str=True)
+    value_class.__annotations__ = annotations
+    fields = MappingProxyType(annotations.copy())
+    struct_type = wp.struct(value_class)
+    _struct_fields[struct_type] = fields
+    return cast(type[StructT], struct_type)
+
+
+def struct_fields(struct_type: object) -> Mapping[str, Any]:
+    """Return the read-only, ordered schema recorded at struct declaration."""
+    fields = _struct_fields.get(struct_type) if type_is_struct(struct_type) else None
+    if fields is None:
+        raise TypeError("expected a Warp struct declared with sengi.warp.contracts.warp_struct or make_struct")
+    return fields
+
+
+def validate_scalar_fields(struct_type: Any, role: str, **required: type) -> None:
+    """Validate scalar declarations recorded by Sengi, or accept a plain Warp struct."""
+    if not type_is_struct(struct_type):
+        raise TypeError(f"{role} must be a Warp struct")
+    fields = _struct_fields.get(struct_type)
+    if fields is None:
+        return
+    for name, scalar in required.items():
+        if name not in fields or not types_equal(fields[name], scalar):
+            raise TypeError(f"{role} requires {name!r} with dtype {scalar.__name__}")
+
+
+@lru_cache(maxsize=None)
+def device_type_alignment(dtype: Any) -> int:
+    """Return the natural alignment of a Warp element or struct."""
+    layout = wp.struct(type("ElementAlignment", (), {
+        "__annotations__": {"prefix": wp.uint8, "value": dtype},
+    }))
+    # A complete object's size is a multiple of its alignment, so the byte
+    # before the value adds exactly one alignment unit to the struct size.
+    return type_size_in_bytes(cast(Any, layout)) - type_size_in_bytes(dtype)
 
 
 def as_warp_function(function: Callable[P, R]) -> WarpFunction[P, R]:
@@ -348,6 +394,6 @@ def resolve_capability(primitive: object, descriptor: Capability[ProviderT, Capa
 
 def make_struct(name: str, fields: dict[str, Any]) -> WarpType[Any]:
     """Construct a device state type from a factory's resolved field schema."""
-    return cast(WarpType[Any], wp.struct(type(name, (), {
+    return warp_struct(type(name, (), {
         "__module__": __name__, "__annotations__": fields,
-    })))
+    }))

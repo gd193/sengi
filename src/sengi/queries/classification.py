@@ -5,14 +5,18 @@ from typing import Generic, TypeVar
 
 import warp as wp
 
+from sengi.geometry.scalars import NAN_HEADERS, quiet_nan
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query
 from sengi.jax.ffi import flatten_vector_queries
 from sengi.warp.contracts import make_struct, resolve_capability
 from sengi.boundary.classification import CLASSIFICATION
-from sengi.warp.arrays import load_array
+from sengi.warp.arrays import array_reader
 from sengi.bvh.traversal.scheduling import make_walk
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
+
+
+_read_id = array_reader(wp.int32)
 
 
 HostDataT = TypeVar("HostDataT")
@@ -59,7 +63,7 @@ def _make_classify(primitive, policy, metadata_host_type, stack_capacity, block_
     @wp.func
     def visit(ctx: Context, tree: DeviceTree, begin: int, end: int, state: wp.ref[State]):
         for slot in range(begin, end):
-            event = wp.static(policy.event)(ctx.point, ctx.geometry, slot, load_array(tree.prim_ids, slot), ctx.meta)
+            event = wp.static(policy.event)(ctx.point, ctx.geometry, slot, _read_id(tree.prim_ids, slot), ctx.meta)
             if event < 0 or event > 2:
                 state.failed = True
                 return
@@ -76,7 +80,7 @@ def _make_classify(primitive, policy, metadata_host_type, stack_capacity, block_
     def classify(point: Vec, tree: DeviceTree, geometry: Geometry, meta: Meta):
         if (not wp.isfinite(point) or wp.max(wp.abs(point)) >= 3.4028234e38
                 or not wp.static(policy.valid)(meta)):
-            return wp.nan, -1
+            return quiet_nan(), -1
         if tree.node_left.shape[0] == 0:
             return 1.0, 0
         ctx = Context(point, geometry, meta)
@@ -84,14 +88,15 @@ def _make_classify(primitive, policy, metadata_host_type, stack_capacity, block_
         state.limit = 0.0
         wp.static(walk)(tree, ctx, state)
         if state.failed:
-            return wp.nan, -1
+            return quiet_nan(), -1
         return wp.where(state.contact, 0.0, wp.where(state.parity != 0, -1.0, 1.0)), 1
 
     inputs = [("queries", wp.array(dtype=Vec))]
     outputs = [("out_sign", wp.array(dtype=wp.float32)), ("out_status", wp.array(dtype=wp.int32))]
-    body = ["sign, status = wp.static(classify)(load_array(queries, i), tree, geometry, meta)",
+    body = ["sign, status = wp.static(classify)(read_queries(queries, i), tree, geometry, meta)",
             "store_array(out_sign, i, sign)", "store_array(out_status, i, status)"]
     return bind_query(ClassifyQuery, "classify_kernel", primitive, inputs, outputs, body,
                       {"classify": classify}, block_dim, abi=TRAVERSAL_ABI, device=classify, groups=(("meta", Meta),), policy=policy,
                       metadata_host_type=metadata_host_type,
-                      native_providers=(policy,), components=(("event", "policy"),))
+                      native_providers=(policy,), native_requirements=(NAN_HEADERS.to_build_options(),),
+                      components=(("event", "policy"),))

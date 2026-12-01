@@ -6,6 +6,7 @@ from typing import Any, Generic, Protocol, TypeVar, runtime_checkable
 
 import warp as wp
 
+from sengi.geometry.scalars import NAN_HEADERS, quiet_nan
 from sengi.bvh.device_tree import DeviceTree
 from sengi.warp.contracts import (
     Capability, DevicePrimitiveSpec, PrimitiveSpec, WarpFunction, WarpType,
@@ -312,7 +313,7 @@ _EUCLIDEAN_SURFACE = FlatSurfaceAssembly("bvh::flat_face_robin_leaf", "bvh::surf
 _SURFACE_HEADERS = package_headers(
     "metrics", "surface_robin.h", dependencies=(
         "geometry/native/box_distance.h", "geometry/native/rounding.h",
-        "bvh/traversal/native/traversal.h",
+        "geometry/native/scalars.h",
         "geometry/native/cone_height.h",
     ),
 )
@@ -452,7 +453,7 @@ def _planar_curve_robin(geometry, primitive, nearest, coarse, cone):
                 if wp.isinf(coefficient):
                     _, score = wp.static(evaluate_item)(query, item, wp.inf)
                     if not (score >= 0.0):
-                        return wp.nan
+                        return quiet_nan()
                     best = wp.min(best, score)
                 else:
                     best = wp.static(witness)(query, wp.static(vertex)(item, 0),
@@ -465,6 +466,6 @@ def _planar_curve_robin(geometry, primitive, nearest, coarse, cone):
                           native=merge_native_headers(_CONE_HEADERS, resolve_native_headers(cone), coarse.native,
                                                       resolve_native_headers(primitive.space))),
         RangeLeaf(as_warp_function(bound_range), merge_native_headers(
-            resolve_native_headers(geometry), resolve_native_headers(nearest), _CURVE_HEADERS)),
+            resolve_native_headers(geometry), resolve_native_headers(nearest), _CURVE_HEADERS, NAN_HEADERS)),
     )
 
