@@ -666,9 +666,10 @@ comparison and the full-suite wall-time gate.
   interleaved with 3 runs of the phase 1 baseline commit fd061d1 on the same
   GPU of a lab RTX 3090, with prepared assets and reference binaries. Every
   mesh tier must be present, each run must finish within 20 minutes, and the
-  speed rule in AGENTS.md applies, including uncached build time. Expect
-  exactly the 26 known reference-defect mismatches recorded in
-  `sengi-assets/baseline-phase1-fd061d1/mismatch-classification.csv`.
+  speed rule in AGENTS.md applies, including uncached build time. The
+  baseline shows the 26 known reference-defect mismatches recorded in
+  `sengi-assets/baseline-phase1-fd061d1/mismatch-classification.csv`. The
+  release candidate reports the 23 that remain as `xfail` and exits 0.
 - The release notes list:
   - **API breaks:**
     - per-dimension primitive classes
@@ -689,4 +690,6 @@ comparison and the full-suite wall-time gate.
       `device`, `region`, `spec`, and `boundary.silhouette_edges`
   - **Behaviour changes:** float32 triangle scoring for kNN, radius, and
     Robin.
-  - **New primitives:** `Quads3`, `PlanarQuads3`, `Discs2`.
+  - **New primitives:** `PlanarQuads3`, `Discs2`. Bilinear `Quads3` is
+    deferred after failing its cost gate.
+- The release notes are in `CHANGELOG.md`.
