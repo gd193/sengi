@@ -26,17 +26,6 @@ CUDA_CALLABLE inline bool planar_quad_contains_projection(
     return true;
 }
 
-template <typename T>
-CUDA_CALLABLE int compare_plane_parameter(DeterminantEstimate<T> plane,
-                                          DeterminantEstimate<T> velocity, T limit) {
-    const T residual = fma(-limit, velocity.value, plane.value);
-    const T relative_error = sizeof(T) == sizeof(float) ? T(0x1p-21) : T(0x1p-50);
-    const T floor = sizeof(T) == sizeof(float) ? T(0x1p-120) : T(0);
-    const T uncertainty = (plane.error + wp::abs(limit) * velocity.error) *
-                          (T(1) + relative_error) + relative_error * wp::abs(residual) + floor;
-    return wp::abs(residual) > uncertainty ? (residual > 0 ? 1 : -1) : 0;
-}
-
 #if defined(__CUDA_ARCH__)
 __device__ __noinline__
 #else
@@ -55,28 +44,13 @@ wp::vec2 refine_planar_quad_crossing(PlanarQuad face, wp::vec3 origin, wp::vec3 
         return wp::vec2(0.f);
     const auto plane = wide_det3<false>(ab, bc, offset);
     const auto compare = [&](double limit) {
-        const int filtered = compare_plane_parameter(plane, velocity, limit);
-        const int sign = filtered != 0 ? filtered : exact_plane_parameter(ab, bc, offset, dir, limit);
-        return positive ? sign : -sign;
+        return plane_parameter_side(ab, bc, offset, dir, plane, velocity, limit);
     };
     if ((wp::isfinite(lo) && compare(lo) < 0) || (wp::isfinite(hi) && compare(hi) > 0))
         return wp::vec2(0.f);
     if (!store_times)
         return wp::vec2(0.f, 1.f);
-    const double time = plane.value / velocity.value;
-    const double error = 0x1p-38 * wp::abs(time);
-    const float lower = float(time - error), upper = float(time + error);
-    float rounded = float(time);
-    if (lower != upper) {
-        // The enclosure spans two adjacent binary32 results. Their midpoint
-        // is exactly representable in binary64, including at overflow.
-        constexpr double overflow = 0x1.ffffffp127;
-        const double midpoint = lower == -INFINITY ? -overflow :
-                                upper == INFINITY ? overflow :
-                                0.5 * (double(lower) + double(upper));
-        const int side = compare(midpoint);
-        rounded = side < 0 ? lower : side > 0 ? upper : float(midpoint);
-    }
+    const float rounded = rounded_plane_parameter(plane, velocity, compare);
     return wp::isfinite(rounded) ? wp::vec2(rounded, 1.f) : wp::vec2(0.f, -1.f);
 }
 

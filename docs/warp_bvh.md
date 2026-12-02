@@ -87,10 +87,9 @@ can cross JIT and vmap boundaries.
 Ordinary candidate queries use status `1` for a match, `0` for a miss and
 `-1` for invalid inputs or traversal failure. Ray intervals and distance caps
 are closed. A first-hit ray may return any face tied for the earliest
-computed hit time. Triangle hit times are poorly conditioned near parallel
-incidence. Even at oblique incidence, rounding the difference between the
-ray origin and a face vertex can erase offsets that distinguish two hit
-times. Triangle first-hit ordering therefore has no fixed few-ulp guarantee.
+computed hit time. Triangle crossing times use filtered determinants of
+the input coordinates and exact dyadic arithmetic near cancellation or
+an ambiguous interval endpoint. Reported times round to float32.
 Ray origins and directions must have matching batch shapes. Ray interval
 bounds and excluded face IDs broadcast over that shape.
 Ray binders use the space’s slab strategy. The 3D first-hit strategy uses
