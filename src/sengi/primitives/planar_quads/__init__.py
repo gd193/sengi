@@ -9,6 +9,7 @@ import warp as wp
 from jax.typing import ArrayLike
 from numpy.typing import NDArray
 
+from sengi.geometry.boxes import box_contains_point
 from sengi.geometry.packing import array_bounds, indexed_items, validate_finite
 from sengi.geometry.space import Space3
 from sengi.metrics.nearest import EuclideanOps, point_finalizer
@@ -66,8 +67,17 @@ def intersect(ray: Ray, lo: float, hi: float, data: PlanarQuadsData3, slot: int,
               half_open: bool, store_times: bool) -> wp.vec2: ...
 
 
-@wp.func_native("return bvh::planar_quad_intersects(bvh::load_planar_quad(data, slot), lo, hi);")
-def intersects_box(data: PlanarQuadsData3, slot: int, lo: wp.vec3, hi: wp.vec3) -> bool: ...
+@wp.func_native("return bvh::planar_quad_intersects({item.a, item.b, item.c, item.d}, lo, hi);")
+def _intersects_sat(item: PlanarQuadItem3, lo: wp.vec3, hi: wp.vec3) -> bool: ...
+
+
+@wp.func
+def intersects_box(data: PlanarQuadsData3, slot: int, lo: wp.vec3, hi: wp.vec3) -> bool:
+    item = load(data, slot)
+    if (box_contains_point(item.a, lo, hi) or box_contains_point(item.b, lo, hi)
+            or box_contains_point(item.c, lo, hi) or box_contains_point(item.d, lo, hi)):
+        return True
+    return _intersects_sat(item, lo, hi)
 
 
 _DISTANCE_HEADERS = package_headers(

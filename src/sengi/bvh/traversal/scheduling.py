@@ -12,22 +12,28 @@ from sengi.bvh.traversal.deferred import deferred_functions, restore_function
 
 def make_walk(Context, State, bounds, visit, *, stack_capacity=STACK_CAPACITY,
               near_first=True, packed=False, packed_nodes=False, test_root=True,
-              resume=None, group_leaves=False):
-    """Packed callbacks visit ranges; indexed callbacks receive node and tag."""
+              resume=None, group_leaves=False, indexed_bounds=False):
+    """Packed deferral resumes accepted nodes by metadata with untagged leaf callbacks.
+
+    With a fixed score limit, indexed bounds can still use the node ID and tree
+    during descent. The saved metadata suffices once the child is accepted.
+    """
     if not 1 <= stack_capacity <= STACK_CAPACITY:
         raise ValueError("invalid stack capacity")
     if packed and resume is not None:
         raise ValueError("packed callbacks cannot resume indexed bounds")
+    if indexed_bounds and not packed:
+        raise ValueError("indexed_bounds applies to packed deferral")
     return _make_walk(Context, State, bounds, visit, stack_capacity,
                       bool(near_first), bool(packed), bool(packed or packed_nodes),
-                      bool(test_root), resume, bool(group_leaves))
+                      bool(test_root), resume, bool(group_leaves), bool(indexed_bounds or not packed))
 
 
 @lru_cache(maxsize=None)
 def _make_walk(Context, State, bounds, visit, stack_capacity, near_first, packed,
-               packed_nodes, test_root, resume, group_leaves):
+               packed_nodes, test_root, resume, group_leaves, indexed_bounds):
     nodes = node_functions(packed_nodes)
-    callbacks = callback_functions(Context, State, bounds, visit, packed)
+    callbacks = callback_functions(Context, State, bounds, visit, packed, indexed_bounds)
     mode = "packed" if packed else "cached" if resume is None else "recomputed"
     deferred = deferred_functions(stack_capacity, mode)
     Stack = deferred.stack_type
@@ -37,7 +43,7 @@ def _make_walk(Context, State, bounds, visit, stack_capacity, near_first, packed
     metadata = nodes.metadata
     root_test = callbacks.test
     visit_leaf = callbacks.visit_leaf
-    children = children_function(Context, State, packed, nodes.child_indices, read_node, callbacks.test)
+    children = children_function(Context, State, indexed_bounds, nodes.child_indices, read_node, callbacks.test)
     save = deferred.save
     pop = deferred.pop
     restore = (None if mode == "cached" else
@@ -53,7 +59,7 @@ def _make_walk(Context, State, bounds, visit, stack_capacity, near_first, packed
             tag = bool(False)
             if wp.static(test_root):
                 score, eligible, tag = wp.static(root_test)(ctx, tree, node, lower, upper, state)
-                if wp.static(not packed):
+                if wp.static(indexed_bounds):
                     if score != score:
                         state.failed = True
                     if state.failed or state.stop or score > state.limit:
@@ -66,7 +72,7 @@ def _make_walk(Context, State, bounds, visit, stack_capacity, near_first, packed
                     if wp.static(is_leaf)(tree, node, current):
                         break
                     left, right, lmeta, rmeta, a, b, accept_a, accept_b, tag_a, tag_b = wp.static(children)(tree, ctx, state, node, current)
-                    if wp.static(not packed):
+                    if wp.static(indexed_bounds):
                         if state.stop:
                             return
                     if not (accept_a or accept_b):
@@ -122,7 +128,7 @@ def _make_walk(Context, State, bounds, visit, stack_capacity, near_first, packed
             tag = bool(False)
             if wp.static(test_root):
                 score, eligible, tag = wp.static(root_test)(ctx, tree, node, lower, upper, state)
-                if wp.static(not packed):
+                if wp.static(indexed_bounds):
                     if score != score:
                         state.failed = True
                     if state.failed or state.stop or score > state.limit:
@@ -138,7 +144,7 @@ def _make_walk(Context, State, bounds, visit, stack_capacity, near_first, packed
                         return
                 else:
                     left, right, lmeta, rmeta, a, b, accept_a, accept_b, tag_a, tag_b = wp.static(children)(tree, ctx, state, node, current)
-                    if wp.static(not packed):
+                    if wp.static(indexed_bounds):
                         if state.stop:
                             return
                     if accept_a and accept_b:

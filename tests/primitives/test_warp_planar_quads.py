@@ -114,24 +114,38 @@ def test_closed_cube_queries(primitive, builder):
 
     Geometry = primitive.data_type
 
+    box_points = np.stack((points[2], points[3], np.array([np.nan, 1, 1], np.float32)))
+    expected_region = ([1, 1, 0], [1, 1, -1])
+    expected_box = ([0, 0, 0], [1, 1, -1])
+    np.testing.assert_array_equal(region_query(data, box_points, box_points), expected_region)
+    np.testing.assert_array_equal(region_class(boundary, box_points, box_points), expected_box)
+
     @wp.kernel(module="unique", enable_backward=False)
-    def evaluate(tree: DeviceTree, geometry: Geometry, core: BoundaryCore, outputs: wp.array(dtype=int)):
-        point = wp.vec3(1., .3, .4)
+    def evaluate(tree: DeviceTree, geometry: Geometry, core: BoundaryCore,
+                 box_points: wp.array(dtype=wp.vec3), outputs: wp.array2d(dtype=int)):
+        i = wp.tid()
+        point = box_points[i]
         value, status = wp.static(classify.device)(point, tree, geometry, core)
         overlap, region_status = wp.static(region_query.device)(point, point, tree, geometry)
         label, box_status = wp.static(region_class.device)(point, point, tree, geometry, core)
-        outputs[0] = int(value)
-        outputs[1] = status
-        outputs[2] = overlap
-        outputs[3] = region_status
-        outputs[4] = label
-        outputs[5] = box_status
+        if status == 1:
+            outputs[i, 0] = int(value)
+        outputs[i, 1] = status
+        outputs[i, 2] = overlap
+        outputs[i, 3] = region_status
+        outputs[i, 4] = label
+        outputs[i, 5] = box_status
 
-    device = wp.get_device("cuda:0")
+    device = wp.device_from_jax(jax.devices()[0])
     payloads = [(DeviceTree, data.tree), (Geometry, data.geometry), (BoundaryCore, boundary.core)]
-    got, = run_kernel(evaluate, 1, [device_payload(schema, value, device) for schema, value in payloads],
-                      [(6, int)], queries=(classify, region_query, region_class), device=device)
-    np.testing.assert_array_equal(got, [0, 1, 1, 1, 0, 1])
+    args = [device_payload(schema, value, device) for schema, value in payloads]
+    args.append(wp.array(box_points, dtype=wp.vec3, device=device))
+    got, = run_kernel(evaluate, len(box_points), args, [((len(box_points), 6), int)],
+                      queries=(classify, region_query, region_class), device=device)
+    np.testing.assert_array_equal(got[:2, 0], [0, 0])
+    np.testing.assert_array_equal(got[:, 1], [1, 1, -1])
+    np.testing.assert_array_equal(got[:, 2:4].T, expected_region)
+    np.testing.assert_array_equal(got[:, 4:6].T, expected_box)
 
 
 def test_sliver_projection_and_closed_cap_ties():

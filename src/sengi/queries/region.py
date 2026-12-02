@@ -10,7 +10,7 @@ from sengi.warp.contracts import Capability, DevicePrimitiveSpec, PrimitiveSpec,
 from sengi.jax.ffi import flatten_vector_queries
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query
 from sengi.geometry.boxes import boxes_overlap
-from sengi.bvh.traversal.policy import make_traversal
+from sengi.bvh.traversal.scheduling import make_walk
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 
@@ -91,19 +91,16 @@ def _make_region(primitive, policy, mode, count_limit, stack_capacity, block_dim
     Vec, Geometry = primitive.space.point_type, primitive.data_type
     embed_point = primitive.space.embed_point
     Context = make_struct("RegionContext", {"lower": wp.vec3, "upper": wp.vec3, "geometry": Geometry})
-    State = make_struct("RegionState", {"limit": float, "failed": bool, "stop": bool, "count": int})
+    State = make_struct("RegionState", {"failed": bool, "stop": bool, "count": int})
 
     @wp.func
-    def bounds(ctx: Context, tree: DeviceTree, node: int, lo: wp.vec3, hi: wp.vec3, state: wp.ref[State]):
+    def bounds(ctx: Context, lo: wp.vec3, hi: wp.vec3, state: wp.ref[State]):
         return 0.0, boxes_overlap(ctx.lower, ctx.upper, lo, hi), False
 
     @wp.func
-    def visit(ctx: Context, tree: DeviceTree, node: int, begin: int, end: int, tag: bool, state: wp.ref[State]):
+    def visit(ctx: Context, tree: DeviceTree, begin: int, end: int, state: wp.ref[State]):
         for slot in range(begin, end):
             if wp.static(policy.intersects)(ctx.geometry, slot, ctx.lower, ctx.upper):
-                if state.count == 2147483647:
-                    state.failed = True
-                    return
                 state.count += 1
                 if wp.static(mode == "any"):
                     state.stop = True
@@ -114,8 +111,11 @@ def _make_region(primitive, policy, mode, count_limit, stack_capacity, block_dim
                         return
         return
 
-    walk = make_traversal(Context, State, bounds, visit, stack_capacity=stack_capacity,
-                          near_first=False, packed_nodes=True)
+    # Node eligibility depends only on the fixed query box and node bounds.
+    # An accepted child can resume from its saved metadata alone.
+    # Grouping reduced exact any and count times on both 1.3M meshes at 131K and 1M.
+    walk = make_walk(Context, State, bounds, visit, stack_capacity=stack_capacity,
+                     near_first=False, packed=True, group_leaves=True)
 
     @wp.func
     def region(lower: Vec, upper: Vec, tree: DeviceTree, geometry: Geometry):
@@ -124,7 +124,7 @@ def _make_region(primitive, policy, mode, count_limit, stack_capacity, block_dim
         lo = wp.static(embed_point)(lower)
         hi = wp.static(embed_point)(upper)
         state = State()
-        wp.static(walk.device)(tree, Context(lo, hi, geometry), state)
+        wp.static(walk)(tree, Context(lo, hi, geometry), state)
         if state.failed:
             return 0, -1
         return state.count, 1
@@ -135,4 +135,6 @@ def _make_region(primitive, policy, mode, count_limit, stack_capacity, block_dim
             "store_array(out_result, i, result)", "store_array(out_status, i, status)"]
     return bind_query(RegionQuery, "region_kernel", primitive, inputs, outputs, body,
                       {"region": region}, block_dim, abi=TRAVERSAL_ABI, device=region, mode=mode,
-                      native_providers=(policy,), components=(("intersection", "exact_policy"), ("result", mode)))
+                      native_providers=(policy,),
+                      components=(("intersection", "exact_policy"), ("result", mode),
+                                  ("deferred", "packed_metadata"), ("scheduling", "grouped")))

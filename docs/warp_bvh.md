@@ -125,6 +125,19 @@ the score and cap.
 Exact region queries bind the primitive’s `region` capability. Pass a
 `RegionIntersectionPolicy` explicitly to override it. Closed-box classification
 combines that operation with the boundary provider’s point classification.
+The triangle region capability uses certified FP32 filtering
+before its FP64 predicate. See the [error bounds and fallback rules](region_filter_numerics.md).
+
+A box walk tests immutable node bounds against a fixed query box, so an
+accepted child can resume from its packed metadata. Exact region queries
+group leaves. On the 1.3M Bunny and Armadillo meshes at 131K and 1M
+near-surface boxes, grouping reduced median time by 16–19% for any-hit,
+5–6% for counts, and 11–14% for box classification versus the flat packed
+walk. Broad-phase overlap uses the flat packed walk. Grouping increased its
+8K median by 22% on Bunny and 30% on Armadillo. The selected schedules are
+reported by `describe()["components"]`. For 4,096 planar segments, grouping
+cost 7% at 8K default-sized boxes and saved 10–12% at 131K and 1M.
+At 8K with smaller boxes on the same fixture, grouping saved 10%.
 
 ## Indexed boundaries
 
@@ -511,10 +524,29 @@ score-query families that cache deferred bounds. Omitting it selects flat
 leaves and cached bounds for nearest and kNN at the primitive level. A
 metric's `bind` supplies the defaults for the pair in the required
 `MetricOps.traversal_hints` field. Euclidean and callback metrics pass
-through the primitive's hints. Angular selects flat leaves, caches deferred
-bounds for nearest and kNN, and recomputes them for radius. The score query
-binders apply explicit `group_leaves` and `cache_bounds` arguments over
-those defaults. Every ray mode accepts `group_leaves`. First-hit rays
+through the primitive's hints. Angular selects flat leaves and hints that
+nearest and kNN cache deferred bounds. Explicit `group_leaves` and
+`cache_bounds` arguments override the corresponding hints. With packed
+nodes, a radius count saves the deferred child's metadata when
+`cache_bounds` is omitted or `False`. This default takes precedence over
+the metric's radius cache hint. An explicit `cache_bounds=True` saves the
+child's score and descends in score order. Metadata deferral descends in
+child order. The count cap stays fixed, so an admitted child saved as
+metadata can resume directly.
+
+The `stack_capacity` a query needs depends on its schedule, tree, and
+input. Different schedules can leave different numbers of children
+deferred at the same point in the walk. A capacity that suffices in score
+order can exhaust the stack in child order for the same query. Stack
+exhaustion returns status `-1`.
+
+Bounds callbacks receive the node index and tree during admission,
+including when a metric declares node filters or refinements. Indexed
+counts, any-hit and accumulation use the radius cache hint when
+`cache_bounds` is omitted and recompute deferred bounds when the resolved
+choice is false. An accumulator's update
+callback may tighten its cap, so its indexed walk uses the current cap
+when revisiting a deferred child. Every ray mode accepts `group_leaves`. First-hit rays
 default to the primitive's hint. Other ray modes default to flat scheduling.
 
 `NearestCallbacks` adapts an item evaluator and an AABB lower bound to this
@@ -589,6 +621,12 @@ be concrete Warp arrays on the launch device. Nonempty buffers must have
 naturally aligned base addresses and dense C-order strides along axes with
 more than one element. Convert external array interface objects to Warp arrays
 before validation and launch with the same arrays.
+
+The `Triangles3` FP32 region certificate requires round-to-nearest arithmetic
+with gradual underflow. Compile caller-owned kernels that use this capability,
+including through box classification, with fast math and flush-to-zero disabled.
+Keep Warp's default `fast_math=False`. See the
+[certificate error bounds](region_filter_numerics.md).
 
 Use `validate_device_array(array, device=...)` for an individual buffer and
 `validate_device_payload(value, struct_type, device=...)` for a host struct

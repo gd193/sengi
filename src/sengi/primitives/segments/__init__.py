@@ -10,6 +10,7 @@ from jax.typing import ArrayLike
 from numpy.typing import NDArray
 
 from sengi.metrics.nearest import EndpointOps, EuclideanOps, projected_euclidean
+from sengi.geometry.boxes import box_contains_point
 from sengi.geometry.packing import array_bounds, indexed_items, validate_arrays, validate_finite
 from sengi.geometry.space import Space2, Space3
 from sengi.primitives.segments.types import (
@@ -24,6 +25,8 @@ from sengi.primitives.segments import boundary
 
 @wp.func
 def _segment(a: wp.vec3, b: wp.vec3, lo: wp.vec3, hi: wp.vec3) -> bool:
+    if box_contains_point(a, lo, hi) or box_contains_point(b, lo, hi):
+        return True
     low = wp.float64(0.0)
     high = wp.float64(1.0)
     for axis in range(3):

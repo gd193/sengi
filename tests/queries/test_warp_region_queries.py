@@ -11,8 +11,11 @@ wp = pytest.importorskip("warp")
 from dataclasses import replace
 
 from sengi import bvh
+from sengi.boundary.data import BoundaryCore
 from sengi.boundary.prepare import prepare_boundary
-from sengi.bvh.device_tree import DeviceTree
+from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY, pack_built_tree
+from sengi.primitives.discs import Discs2
+from sengi.primitives.planar_quads import PlanarQuads3
 from sengi.primitives.points.types import PointsData3
 from sengi.primitives.points import Points2, Points3
 from sengi.primitives.segments import Segments2, Segments3
@@ -96,22 +99,141 @@ def test_segment3_closed_faces_and_bbox_false_positive():
     np.testing.assert_array_equal(status, 1)
 
 
-def test_triangle_exact_not_just_bounding_box():
-    primitive = Triangles3()
-    vertices = np.array([[0, 0, 0], [2, 0, 0], [0, 2, 0]], np.float32)
-    index = bvh.build(primitive, primitive.indexed(vertices, [[0, 1, 2]]))
-    q = bind_region(index.spec)
+@pytest.mark.parametrize("primitive,make_source,witness", [
+    (Segments2(), lambda p: p.data([[0, 0]], [[1, 1]]), [1, 1]),
+    (Segments3(), lambda p: p.data([[0, 0, 0]], [[1, 1, 1]]), [1, 1, 1]),
+    (Discs2(), lambda p: p.data([[1, 1]], [0.0]), [1, 1]),
+    (Triangles3(), lambda p: p.indexed([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]]),
+     [1, 0, 0]),
+    (PlanarQuads3(), lambda p: p.indexed([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]],
+                                        [[0, 1, 2, 3]]), [0, 1, 0]),
+])
+@pytest.mark.parametrize("query_kind", ["any", "count", "overlap"])
+def test_witness_and_invalid_boxes_on_device(primitive, make_source, witness, query_kind):
+    index = bvh.build(primitive, make_source(primitive))
+    is_overlap = query_kind == "overlap"
+    query = bind_overlap(index.spec) if is_overlap else bind_region(index.spec, mode=query_kind)
+    witness = np.asarray(witness, dtype=np.float32)
+    nan_lower = witness.copy()
+    nan_lower[0] = np.nan
+    inf_upper = witness.copy()
+    inf_upper[0] = np.inf
+    lower = np.stack((witness, witness + 2, nan_lower, witness + 1, witness))
+    upper = np.stack((witness, witness + 2, witness, witness, inf_upper))
+    expected = ([1, 0, 0, 0, 0], [1, 0 if is_overlap else 1, -1, -1, -1])
+    for result, want in zip(query(index.data, lower, upper), expected, strict=True):
+        np.testing.assert_array_equal(result, want)
+
+    Vec, Geometry = primitive.space.point_type, primitive.data_type
+
+    @wp.kernel(module="unique", enable_backward=False)
+    def evaluate(tree: DeviceTree, geometry: Geometry,
+                 lo: wp.array(dtype=Vec), hi: wp.array(dtype=Vec),
+                 values: wp.array(dtype=int), statuses: wp.array(dtype=int)):
+        i = wp.tid()
+        value, status = wp.static(query.device)(lo[i], hi[i], tree, geometry)
+        values[i] = value
+        statuses[i] = status
+
+    device = wp.device_from_jax(jax.devices()[0])
+    tree, geometry = index.data
+    inputs = [device_payload(DeviceTree, tree, device), device_payload(Geometry, geometry, device),
+              wp.array(lower, dtype=Vec, device=device), wp.array(upper, dtype=Vec, device=device)]
+    results = run_kernel(evaluate, len(lower), inputs, [(len(lower), int)] * 2,
+                         queries=(query,), device=device)
+    for result, want in zip(results, expected, strict=True):
+        np.testing.assert_array_equal(result, want)
+
+
+@pytest.mark.parametrize("capacity", [1, STACK_CAPACITY])
+def test_box_walk_restores_deferred_sibling_and_propagates_exhaustion(capacity):
+    primitive = Segments2()
+    spec = bvh.IndexSpec(primitive)
+    source = primitive.indexed(
+        [[0, 0], [1, 0], [2, 0], [2, 1], [1, 1], [0, 1]],
+        [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0]],
+    )
+    # The left subtree contains the horizontal edges. Both leaf bounds meet
+    # the query, but neither leaf contains a hit. The vertical edges lie in
+    # the right leaf, which the root defers before descending.
+    payload = bvh.BVHPayload(
+        np.array([[0, 0, 0]] * 4 + [[1, 0, 0]], dtype=np.float32),
+        np.array([[2, 1, 0]] * 3 + [[1, 1, 0], [2, 1, 0]], dtype=np.float32),
+        np.array([1, 3, -1, -1, -1], dtype=np.int32),
+        np.array([2, 4, -1, -1, -1], dtype=np.int32),
+        np.array([0, 0, 4, 0, 2], dtype=np.int32),
+        np.array([0, 0, 2, 2, 2], dtype=np.int32),
+        np.array([0, 4, 1, 3, 2, 5], dtype=np.int32),
+        np.array(0, dtype=np.int32),
+    )
+    lo, hi = map(primitive.space.embed_points_np, primitive.bounds(source))
+    index = bvh.Index(spec, bvh.IndexData(*pack_built_tree(spec, source, payload, lo, hi)))
+    boundary = prepare_boundary(index, source, silhouettes=False)
+    any_query = bind_region(spec, stack_capacity=capacity)
+    count_query = bind_region(spec, mode="count", stack_capacity=capacity)
+    overlap_query = bind_overlap(spec, stack_capacity=capacity)
+    box_query = bind_region_classify(spec, stack_capacity=capacity)
+    lower = np.array([-.25, .5], dtype=np.float32)
+    upper = np.array([2.25, .5], dtype=np.float32)
+    expected = [(0, -1)] * 4 if capacity == 1 else [(1, 1), (2, 1), (1, 1), (0, 1)]
+    queries = any_query, count_query, overlap_query, box_query
+    for query, want in zip(queries, expected, strict=True):
+        data = boundary if query is box_query else index.data
+        np.testing.assert_array_equal(jax.jit(query)(data, lower, upper), want)
+
+    Geometry = primitive.data_type
+
+    @wp.kernel(module="unique", enable_backward=False)
+    def evaluate(tree: DeviceTree, geometry: Geometry, core: BoundaryCore,
+                 lower: wp.vec2, upper: wp.vec2, output: wp.array2d(dtype=int)):
+        hit, hit_status = wp.static(any_query.device)(lower, upper, tree, geometry)
+        count, count_status = wp.static(count_query.device)(lower, upper, tree, geometry)
+        overlap, overlap_status = wp.static(overlap_query.device)(lower, upper, tree, geometry)
+        label, box_status = wp.static(box_query.device)(lower, upper, tree, geometry, core)
+        output[0, 0] = hit
+        output[0, 1] = hit_status
+        output[1, 0] = count
+        output[1, 1] = count_status
+        output[2, 0] = overlap
+        output[2, 1] = overlap_status
+        output[3, 0] = label
+        output[3, 1] = box_status
+
+    device = wp.device_from_jax(jax.devices()[0])
+    tree, geometry = index.data
+    payloads = [(DeviceTree, tree), (Geometry, geometry), (BoundaryCore, boundary.core)]
+    args = [device_payload(kind, value, device) for kind, value in payloads]
+    args.extend((wp.vec2(*lower), wp.vec2(*upper)))
+    result, = run_kernel(evaluate, 1, args, [((4, 2), int)], queries=queries, device=device)
+    np.testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize("primitive,vertices", [
+    (Triangles3(), [[0, 0, 0], [2, 0, 0], [0, 2, 0]]),
+    (PlanarQuads3(), [[0, 0, 0], [2, 0, 0], [1.5, .75, 0], [0, 2, 0]]),
+])
+def test_polygon_exact_closed_box_contacts(primitive, vertices):
+    index = bvh.build(primitive, primitive.indexed(vertices, [list(range(len(vertices)))]))
     lo = np.array([[1.5, 1.5, -.1], [.2, .2, 0], [2, 0, 0],
-                   [0, 0, .1], [0, 0, 0]], np.float32)
-    hi = np.array([[1.6, 1.6, .1], [.3, .3, 0], [2, 0, 0],
-                   [2, 2, .2], [0, 0, 0]], np.float32)
-    result, status = q(index.data, lo, hi)
-    np.testing.assert_array_equal(result, [False, True, True, False, True])
+                   [0, 0, .1], [-.1, -.1, -.1], [.5, -.1, -.1]], np.float32)
+    hi = np.array([[1.6, 1.6, .1], [.3, .3, 0], [2.1, .1, .1],
+                   [2, 2, .2], [.1, .1, .1], [1.5, 0, .1]], np.float32)
+    for mode in ("any", "count"):
+        query = bind_region(index.spec, primitive.region, mode=mode)
+        result, status = jax.jit(query)(index.data, lo, hi)
+        np.testing.assert_array_equal(result, [0, 1, 1, 0, 1, 1])
+        np.testing.assert_array_equal(status, 1)
+
+
+def test_degenerate_triangle_closed_box_contacts():
+    primitive = Triangles3()
+    vertices = np.array([[0, 0, 0], [2, 0, 0], [1, 0, 0]], np.float32)
+    index = bvh.build(primitive, primitive.indexed(vertices, [[0, 1, 2]]))
+    # The first point equals a packed vertex. The second lies between vertices.
+    points = np.array([[1, 0, 0], [.5, 0, 0], [.5, .1, 0]], np.float32)
+    result, status = bind_region(index.spec)(index.data, points, points)
+    np.testing.assert_array_equal(result, [1, 1, 0])
     np.testing.assert_array_equal(status, 1)
-    # Degenerate triangle is a segment; a box touching that segment counts.
-    degenerate = np.array([[0, 0, 0], [2, 0, 0], [1, 0, 0]], np.float32)
-    built_index = bvh.build(primitive, primitive.indexed(degenerate, [[0, 1, 2]]))
-    assert bool(q(built_index.data, np.array([1, 0, 0], np.float32), np.array([1, 0, 0], np.float32))[0])
 
 
 @pytest.mark.parametrize("far,near", [(3., -.1), (1.e8, 1.)])
@@ -211,10 +333,10 @@ def test_closed_surface_inside_outside_intersects():
     boundary = prepare_boundary(index, source, silhouettes=False)
     q = bind_region_classify(index.spec,
                              metadata_host_type=type(boundary.core))
-    lo = np.array([[0, 0, 0], [2, 2, 2], [.9, 0, 0], [1, 0, 0]], np.float32)
-    hi = np.array([[.1, .1, .1], [2.1, 2.1, 2.1], [1.1, .1, .1], [1, 0, 0]], np.float32)
+    lo = np.array([[0, 0, 0], [2, 2, 2], [.9, 0, 0], [1, 0, 0], [1, 1, 1]], np.float32)
+    hi = np.array([[.1, .1, .1], [2.1, 2.1, 2.1], [1.1, .1, .1], [1, 0, 0], [1.1, 1.1, 1.1]], np.float32)
     result, status = jax.jit(q)(boundary, lo, hi)
-    np.testing.assert_array_equal(result, [1, -1, 0, 0])
+    np.testing.assert_array_equal(result, [1, -1, 0, 0, 0])
     np.testing.assert_array_equal(status, 1)
     # Intersecting boxes must also reject metadata for an open surface.
     invalid_core = boundary.core._replace(closed=jnp.array([0], jnp.int32))

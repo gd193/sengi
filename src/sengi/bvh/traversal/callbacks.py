@@ -14,23 +14,25 @@ class CallbackFunctions:
 
 
 @lru_cache(maxsize=None)
-def callback_functions(Context, State, bounds, visit, packed: bool) -> CallbackFunctions:
-    if packed:
+def callback_functions(Context, State, bounds, visit, packed: bool,
+                       indexed_bounds: bool) -> CallbackFunctions:
+    if indexed_bounds:
+        @wp.func
+        def test(ctx: Context, tree: DeviceTree, node: int, lower: wp.vec3,
+                 upper: wp.vec3, state: wp.ref[State]):
+            return wp.static(bounds)(ctx, tree, node, lower, upper, state)
+    else:
         @wp.func
         def test(ctx: Context, tree: DeviceTree, node: int, lower: wp.vec3,
                  upper: wp.vec3, state: wp.ref[State]):
             return wp.static(bounds)(ctx, lower, upper, state)
 
+    if packed:
         @wp.func
         def visit_leaf(ctx: Context, tree: DeviceTree, node: int, begin: int,
                        end: int, tag: bool, state: wp.ref[State]):
             wp.static(visit)(ctx, tree, begin, end, state)
     else:
-        @wp.func
-        def test(ctx: Context, tree: DeviceTree, node: int, lower: wp.vec3,
-                 upper: wp.vec3, state: wp.ref[State]):
-            return wp.static(bounds)(ctx, tree, node, lower, upper, state)
-
         @wp.func
         def visit_leaf(ctx: Context, tree: DeviceTree, node: int, begin: int,
                        end: int, tag: bool, state: wp.ref[State]):
@@ -40,8 +42,8 @@ def callback_functions(Context, State, bounds, visit, packed: bool) -> CallbackF
 
 
 @lru_cache(maxsize=None)
-def children_function(Context, State, packed: bool, child_indices, read_node, test) -> wp.Function:
-    if packed:
+def children_function(Context, State, indexed_bounds: bool, child_indices, read_node, test) -> wp.Function:
+    if not indexed_bounds:
         @wp.func
         def children(tree: DeviceTree, ctx: Context, state: wp.ref[State],
                      node: int, current: wp.uint64):

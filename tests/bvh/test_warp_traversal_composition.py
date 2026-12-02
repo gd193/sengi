@@ -26,6 +26,12 @@ def bounds(ctx: Context, lower: wp.vec3, upper: wp.vec3, state: wp.ref[State]):
 
 
 @wp.func
+def bounds(ctx: Context, tree: DeviceTree, node: int, lower: wp.vec3,
+           upper: wp.vec3, state: wp.ref[State]):
+    return 0.0, True, False
+
+
+@wp.func
 def visit(ctx: Context, tree: DeviceTree, begin: int, end: int, state: wp.ref[State]):
     return
 
@@ -52,6 +58,11 @@ def test_equivalent_packed_selections_share_walk():
     assert implicit is explicit
     assert make_walk(Context, State, bounds, visit, stack_capacity=8,
                      packed=True, group_leaves=True) is not implicit
+    indexed = make_walk(Context, State, bounds, visit, stack_capacity=8,
+                        packed=True, indexed_bounds=True)
+    assert indexed is not implicit
+    assert make_walk(Context, State, bounds, visit, stack_capacity=8,
+                     packed=True, packed_nodes=True, indexed_bounds=True) is indexed
 
 
 def test_invalid_combinations_rejected_on_host():
@@ -59,5 +70,7 @@ def test_invalid_combinations_rejected_on_host():
         make_walk(Context, State, bounds, visit, stack_capacity=0)
     with pytest.raises(ValueError, match="cannot resume"):
         make_walk(Context, State, bounds, visit, packed=True, resume=bounds)
+    with pytest.raises(ValueError, match="indexed_bounds applies to packed deferral"):
+        make_walk(Context, State, bounds, visit, packed=False, indexed_bounds=True)
     with pytest.raises(ValueError, match="deferred mode"):
         deferred_functions(8, "unknown")
