@@ -128,20 +128,22 @@ def test_closed_cube_queries(primitive, builder):
         value, status = wp.static(classify.device)(point, tree, geometry, core)
         overlap, region_status = wp.static(region_query.device)(point, point, tree, geometry)
         label, box_status = wp.static(region_class.device)(point, point, tree, geometry, core)
-        outputs[i, 0] = int(value)
+        if status == 1:
+            outputs[i, 0] = int(value)
         outputs[i, 1] = status
         outputs[i, 2] = overlap
         outputs[i, 3] = region_status
         outputs[i, 4] = label
         outputs[i, 5] = box_status
 
-    device = wp.get_device("cuda:0")
+    device = wp.device_from_jax(jax.devices()[0])
     payloads = [(DeviceTree, data.tree), (Geometry, data.geometry), (BoundaryCore, boundary.core)]
     args = [device_payload(schema, value, device) for schema, value in payloads]
     args.append(wp.array(box_points, dtype=wp.vec3, device=device))
     got, = run_kernel(evaluate, len(box_points), args, [((len(box_points), 6), int)],
                       queries=(classify, region_query, region_class), device=device)
-    np.testing.assert_array_equal(got[:2, :2], [[0, 1], [0, 1]])
+    np.testing.assert_array_equal(got[:2, 0], [0, 0])
+    np.testing.assert_array_equal(got[:, 1], [1, 1, -1])
     np.testing.assert_array_equal(got[:, 2:4].T, expected_region)
     np.testing.assert_array_equal(got[:, 4:6].T, expected_box)
 

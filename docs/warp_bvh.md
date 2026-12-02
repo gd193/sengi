@@ -107,6 +107,17 @@ Exact region queries bind the primitive’s `region` capability. Pass a
 `RegionIntersectionPolicy` explicitly to override it. Closed-box classification
 combines that operation with the boundary provider’s point classification.
 
+A box walk tests immutable node bounds against a fixed query box, so an
+accepted child can resume from its packed metadata. Exact region queries
+group leaves. On the 1.3M Bunny and Armadillo meshes at 131K and 1M
+near-surface boxes, grouping reduced median time by 16–19% for any-hit,
+5–6% for counts, and 11–14% for box classification versus the flat packed
+walk. Broad-phase overlap uses the flat packed walk. Grouping increased its
+8K median by 22% on Bunny and 30% on Armadillo. The selected schedules are
+reported by `describe()["components"]`. For 4,096 planar segments, grouping
+cost 7% at 8K default-sized boxes and saved 10–12% at 131K and 1M.
+At 8K with smaller boxes on the same fixture, grouping saved 10%.
+
 ## Indexed boundaries
 
 Boundary preparation, classification, sampling, silhouette features, and

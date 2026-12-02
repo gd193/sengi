@@ -54,6 +54,7 @@ def _make_overlap(primitive, stack_capacity, block_dim):
                 return
         return
 
+    # Grouping increased 8K broad-phase times by 22% on Bunny and 30% on Armadillo.
     walk = make_walk(Context, State, bounds, visit, stack_capacity=stack_capacity, near_first=False, packed=True)
 
     @wp.func
@@ -74,4 +75,4 @@ def _make_overlap(primitive, stack_capacity, block_dim):
             "store_array(out_overlap, i, hit)", "store_array(out_status, i, status)"]
     return bind_query(OverlapQuery, "overlap_kernel", primitive, inputs, outputs, body,
                       {"overlaps": overlaps}, block_dim, abi=TRAVERSAL_ABI, device=overlaps,
-                      components=(("intersection", "primitive_aabb"),))
+                      components=(("intersection", "primitive_aabb"), ("scheduling", "flat")))

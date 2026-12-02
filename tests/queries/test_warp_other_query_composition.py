@@ -21,6 +21,8 @@ from sengi.queries.nearest import bind as bind_nearest
 from sengi.queries.overlap import bind as bind_overlap
 from sengi.queries.radius import bind as bind_radius
 from sengi.queries.rays import bind as bind_rays
+from sengi.queries.region import bind as bind_region
+from sengi.queries.region_classify import bind as bind_region_classify
 from sengi.queries.robin_radius import bind as bind_robin
 from sengi.queries.silhouette import bind as bind_silhouette
 from sengi.warp.contracts import TraversalHints, resolve_traversal_hints, warp_struct
@@ -204,7 +206,11 @@ def test_small_query_composition_descriptions():
     spec = bvh.IndexSpec(primitive)
     overlap = bind_overlap(spec)
     assert overlap.describe()["primitive"] == type(primitive).__name__
-    assert overlap.describe()["components"] == {"intersection": "primitive_aabb"}
+    assert overlap.describe()["components"] == {
+        "intersection": "primitive_aabb", "scheduling": "flat",
+    }
+    assert bind_region(spec).describe()["components"]["scheduling"] == "grouped"
+    assert bind_region_classify(spec).describe()["components"]["region_scheduling"] == "grouped"
     assert overlap is bind_overlap(spec, block_dim=256, stack_capacity=STACK_CAPACITY)
     assert overlap is bind_overlap(spec, stack_capacity=STACK_CAPACITY, block_dim=256)
     assert overlap is not bind_overlap(spec, block_dim=128)
