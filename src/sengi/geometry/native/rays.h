@@ -9,11 +9,11 @@ namespace bvh {
 // overflows, keep the box eligible and order it at the query minimum.
 CUDA_CALLABLE inline wp::vec2 ray_interval(float enter, float leave, float minimum) {
     const float magnitude = wp::max(wp::abs(enter), wp::abs(leave));
-    if (!wp::isfinite(magnitude))
-        return wp::vec2(minimum, 1.f);
+    const bool finite = wp::isfinite(magnitude);
     const float padding = 9.5367431640625e-7f * magnitude + 1.e-37f;
-    enter -= padding;
-    return wp::vec2(enter, enter <= leave + padding ? 1.f : 0.f);
+    const float padded_enter = enter - padding;
+    return wp::vec2(finite ? padded_enter : minimum,
+                    !finite || padded_enter <= leave + padding ? 1.f : 0.f);
 }
 
 template <int D>
