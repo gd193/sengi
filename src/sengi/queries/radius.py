@@ -11,6 +11,7 @@ from sengi.warp.native import NativeHeaders
 from sengi.warp.arrays import array_reader
 from sengi.warp.launch import ArrayQuery, BoundQuery, bind_device_query, bind_query, cache_query
 from sengi.bvh.traversal.policy import make_traversal, make_traversal_state
+from sengi.bvh.traversal.scheduling import make_walk
 from sengi.queries.nearest import prepare_nearest
 from sengi.metrics.specialization import bind_metric, bind_predicate, metric_functions, metric_native_providers, resolve_metric
 
@@ -86,17 +87,23 @@ def bind(spec, metric=None, *, evaluate=None, lower_bound=None,
     ops = bind_metric(primitive, metric)
     predicate = bind_predicate(primitive, predicate, ops)
     hints = ops.traversal_hints
-    cache_bounds = "radius" in hints.cached_bounds_for if cache_bounds is None else bool(cache_bounds)
+    default_deferral = cache_bounds is None
+    cache_bounds = "radius" in hints.cached_bounds_for if default_deferral else bool(cache_bounds)
     group_leaves = hints.grouped_leaves if group_leaves is None else bool(group_leaves)
     packed_nodes = bool(packed_nodes)
+    if cache_bounds:
+        deferred = "cached_bound"
+    elif default_deferral and mode == "count" and packed_nodes:
+        deferred = "packed_metadata"
+    else:
+        deferred = "recomputed_bound"
     return _make_radius(primitive, ops, predicate, mode, accumulator,
-                        stack_capacity, block_dim, cache_bounds, packed_nodes,
-                        group_leaves)
+                        stack_capacity, block_dim, deferred, packed_nodes, group_leaves)
 
 
 @cache_query
 def _make_radius(primitive, ops, predicate, mode, accumulator, stack_capacity,
-                 block_dim, cache_bounds, packed_nodes, group_leaves):
+                 block_dim, deferred, packed_nodes, group_leaves):
     if not 1 <= stack_capacity <= STACK_CAPACITY or not 1 <= block_dim <= 1024:
         raise ValueError("invalid stack capacity or block dimension")
     Query, Geometry = ops.query_type, primitive.data_type
@@ -141,9 +148,6 @@ def _make_radius(primitive, ops, predicate, mode, accumulator, stack_capacity,
                     state.stop = True
                     return
                 elif wp.static(mode == "count"):
-                    if state.value == 2147483647:
-                        state.failed = True
-                        return
                     state.value += 1
                 else:
                     point = wp.static(ops.finalize)(ctx.query, ctx.geometry, candidate)
@@ -157,11 +161,22 @@ def _make_radius(primitive, ops, predicate, mode, accumulator, stack_capacity,
                     if state.stop or state.failed:
                         return
 
-    walk = make_traversal(Context, State, bounds, visit,
-                          stack_capacity=stack_capacity, packed_nodes=packed_nodes,
-                          cache_bounds=cache_bounds,
-                          resume=None if cache_bounds else resume,
-                          group_leaves=group_leaves)
+    if deferred == "packed_metadata":
+        @wp.func
+        def visit_range(ctx: Context, tree: DeviceTree, begin: int, end: int, state: wp.ref[State]):
+            wp.static(visit)(ctx, tree, -1, begin, end, False, state)
+
+        # Count never tightens the cap. The metric's acceptance decision stays
+        # valid when the deferred child is restored.
+        walk = make_walk(Context, State, bounds, visit_range,
+                         stack_capacity=stack_capacity, near_first=False, packed=True,
+                         indexed_bounds=True, group_leaves=group_leaves)
+    else:
+        cache_bounds = deferred == "cached_bound"
+        walk = make_traversal(Context, State, bounds, visit,
+                              stack_capacity=stack_capacity, packed_nodes=packed_nodes,
+                              cache_bounds=cache_bounds, resume=None if cache_bounds else resume,
+                              group_leaves=group_leaves).device
 
     if mode == "accumulate":
         @wp.func
@@ -176,7 +191,7 @@ def _make_radius(primitive, ops, predicate, mode, accumulator, stack_capacity,
             state.limit = wp.min(score_cap, 3.4028234e38)
             state.matched = False
             ctx = Context(query, geometry, score_cap)
-            wp.static(walk.device)(tree, ctx, state)
+            wp.static(walk)(tree, ctx, state)
             if state.failed:
                 return wp.static(accumulator.finish)(state), -1
             return wp.static(accumulator.finish)(state), wp.where(state.matched, 1, 0)
@@ -191,14 +206,14 @@ def _make_radius(primitive, ops, predicate, mode, accumulator, stack_capacity,
             state = State()
             state.limit = wp.min(score_cap, 3.4028234e38)
             ctx = Context(query, geometry, score_cap)
-            wp.static(walk.device)(tree, ctx, state)
+            wp.static(walk)(tree, ctx, state)
             if state.failed:
                 return 0, -1
             return state.value, wp.where(state.value > 0, 1, 0)
 
     components = (("node_access", "packed" if packed_nodes else "indexed"),
                   ("scheduling", "grouped" if group_leaves else "flat"),
-                  ("deferred", "cached_bound" if cache_bounds else "recomputed_bound"),
+                  ("deferred", deferred),
                   ("selection", mode))
     native_providers = metric_native_providers(ops, predicate)
     if mode == "accumulate":

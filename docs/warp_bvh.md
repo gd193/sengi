@@ -506,7 +506,15 @@ metric's `bind` supplies the defaults for the pair in the required
 through the primitive's hints. Angular selects flat leaves, caches deferred
 bounds for nearest and kNN, and recomputes them for radius. The score query
 binders apply explicit `group_leaves` and `cache_bounds` arguments over
-those defaults. Every ray mode accepts `group_leaves`. First-hit rays
+those defaults. Radius counts with packed nodes and a default that does
+not cache scores save each accepted child's metadata in child order.
+The count's score cap stays fixed, so admission never needs repeating on
+pop. Bounds callbacks still receive the node index and tree, including
+when a metric declares node filters or refinements. Explicit
+`cache_bounds=True` caches scores and explicit `False` recomputes them.
+Any-hit keeps score ordering for early exits. An accumulator's update
+callback may tighten its cap, so its indexed walk uses the current cap
+when revisiting a deferred child. Every ray mode accepts `group_leaves`. First-hit rays
 default to the primitive's hint. Other ray modes default to flat scheduling.
 
 `NearestCallbacks` adapts an item evaluator and an AABB lower bound to this
