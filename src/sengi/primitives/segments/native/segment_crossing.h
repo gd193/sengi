@@ -1,12 +1,49 @@
 #pragma once
-#include "builtin.h"
+#include "../../../geometry/native/filtered_determinant.h"
 
 namespace bvh {
 
-template <typename Ray, typename Data>
-CUDA_CALLABLE inline wp::vec2 segment_intersection(const Ray &ray, float minimum, float maximum,
-                                                   const Data &data, int slot, bool half_open,
-                                                   bool store_times) {
+template <bool HalfOpen, bool StoreTimes>
+#if defined(__CUDA_ARCH__)
+__device__ __noinline__
+#else
+inline
+#endif
+wp::vec2 refine_segment_crossing(wp::vec3 origin, wp::vec3 direction, wp::vec2 a, wp::vec2 b,
+                                 float lo, float hi, bool interior) {
+    const wp::vec3 start(a[0], a[1], 0.f), end(b[0], b[1], 0.f);
+    const CoordinateDifference edge{end, start}, offset{start, origin}, dir{direction, {}};
+    const auto velocity = wide_det2(dir, edge);
+    if (velocity.value == 0.0)
+        return wp::vec2(0.f);
+    if (!interior) {
+        const double sa = wide_det2(offset, dir).value;
+        const double sb = wide_det2({end, origin}, dir).value;
+        if constexpr (HalfOpen) {
+            if (!((sa <= 0.0 && sb > 0.0) || (sb <= 0.0 && sa > 0.0)))
+                return wp::vec2(0.f);
+        } else {
+            if ((sa > 0.0 && sb > 0.0) || (sa < 0.0 && sb < 0.0))
+                return wp::vec2(0.f);
+        }
+    }
+    const auto plane = wide_det2(offset, edge);
+    const auto compare = [&](double limit) {
+        const int filtered = compare_plane_parameter(plane, velocity, limit);
+        const int sign = filtered != 0 ? filtered : exact_line_parameter(offset, dir, edge, limit);
+        return velocity.value > 0.0 ? sign : -sign;
+    };
+    if ((wp::isfinite(lo) && compare(lo) < 0) || (wp::isfinite(hi) && compare(hi) > 0))
+        return wp::vec2(0.f);
+    if constexpr (!StoreTimes)
+        return wp::vec2(0.f, 1.f);
+    const float t = rounded_plane_parameter(plane, velocity, compare);
+    return wp::vec2(t, wp::isfinite(t) ? 1.f : -1.f);
+}
+
+template <bool HalfOpen, bool StoreTimes, typename Ray, typename Data>
+CUDA_CALLABLE inline wp::vec2 filtered_segment_intersection(const Ray &ray, float minimum, float maximum,
+                                                            const Data &data, int slot) {
     const auto origin = ray.origin, direction = ray.direction;
     const wp::vec2 a = data.a[slot], b = data.b[slot];
     // Filter endpoint signs; uncertain signs retain the double predicate.
@@ -52,62 +89,60 @@ CUDA_CALLABLE inline wp::vec2 segment_intersection(const Ray &ray, float minimum
                              4.70197740328915e-38f * (wp::abs(maximum) + scale + 1.f);
             certified = (minimum == -INFINITY || numerator - low > el) &&
                         (maximum == INFINITY || high - numerator > eh);
-            if (certified && !store_times)
+            if (certified && !StoreTimes)
                 return wp::vec2(0.f, 1.f);
         }
     }
-    if (certified && store_times) {
-        const bool vertical = a[0] == b[0], horizontal = a[1] == b[1];
-        if (vertical || horizontal) {
-            const double edge = double(vertical ? b[1] : b[0]) - double(vertical ? a[1] : a[0]);
-            // Only exact FP64 power-of-two factors cancel without rounding.
-            uint64_t bits;
-            memcpy(&bits, &edge, 8);
-            if ((bits & 0x7fffffffffffffffull) != 0 && (bits & 0x000fffffffffffffull) == 0) {
-                const double offset =
-                    double(vertical ? a[0] : a[1]) - double(vertical ? origin[0] : origin[1]);
+    if constexpr (StoreTimes) {
+        if (certified) {
+            const bool vertical = a[0] == b[0], horizontal = a[1] == b[1];
+            if (vertical || horizontal) {
+                const float point = vertical ? a[0] : a[1], base = vertical ? origin[0] : origin[1];
+                const float offset = point - base;
+                const float tail = offset - point;
+                // TwoSum certifies an exact binary32 offset regardless of
+                // the segment length or the exponent gap to the origin.
+                const float error = (point - (offset - tail)) - (base + tail);
                 const float component = vertical ? direction[0] : direction[1];
-                const float offset32 = static_cast<float>(offset);
-                const float result =
-                    double(offset32) == offset && wp::abs(component) >= 1.1754943508222875e-38f
-                        ? offset32 / component
-                        : static_cast<float>(offset / double(component));
-                if (wp::isfinite(result) && wp::abs(result) >= 1.1754943508222875e-38f)
-                    return wp::vec2(result, 1.f);
+                if (error == 0.f && wp::abs(component) >= 0x1p-126f) {
+#if defined(__CUDA_ARCH__)
+                    const float t = __fdiv_rn(offset, component);
+#else
+                    const float t = offset / component;
+#endif
+                    if (wp::isfinite(t) && wp::abs(t) >= 0x1p-126f)
+                        return wp::vec2(t, 1.f);
+                }
             }
         }
     }
-    const double ex = double(b[0]) - double(a[0]), ey = double(b[1]) - double(a[1]);
-    const double dx = direction[0], dy = direction[1];
-    const double ax = double(a[0]) - double(origin[0]), ay = double(a[1]) - double(origin[1]);
-    const double denominator = dx * ey - dy * ex;
-    double sign = 1.0, scale = denominator;
-    if (!certified) {
-        if (denominator == 0)
-            return wp::vec2(0.f, 0.f);
-        sign = denominator < 0 ? -1.0 : 1.0;
-        scale = sign * denominator;
-    }
-    // Strict opposite signs certify interior and half-open ownership.
-    if (!interior) {
-        const double sa = ax * dy - ay * dx, u = sign * sa;
-        if (u < 0 || u > scale)
-            return wp::vec2(0.f, 0.f);
-        if (half_open) {
-            const double sb =
-                (double(b[0]) - double(origin[0])) * dy - (double(b[1]) - double(origin[1])) * dx;
-            if (!((sa <= 0 && sb > 0) || (sb <= 0 && sa > 0)))
-                return wp::vec2(0.f, 0.f);
+    if (interior) {
+        const wp::vec3 start(a[0], a[1], 0.f), end(b[0], b[1], 0.f);
+        const auto edge = (CoordinateDifference{end, start}).value<double>();
+        const auto offset = (CoordinateDifference{start, origin}).value<double>();
+        const auto velocity = estimate_det2(wp::vec3d(direction), edge);
+        const auto plane = estimate_det2(offset, edge);
+        if (velocity.error <= 0x1p-36 * wp::abs(velocity.value) &&
+            plane.error <= 0x1p-36 * wp::abs(plane.value)) {
+            wp::vec2 event;
+            if (filter_plane_event<StoreTimes>(fast_plane_quotient(plane.value, velocity.value),
+                                               minimum, maximum, event))
+                return event;
         }
     }
-    double numerator = ax * ey - ay * ex;
-    if (!certified) {
-        numerator = sign * numerator;
-        if (numerator < double(minimum) * scale || numerator > double(maximum) * scale)
-            return wp::vec2(0.f, 0.f);
-    }
-    const float result = store_times ? static_cast<float>(numerator / scale) : 0.f;
-    return wp::vec2(result, store_times && !wp::isfinite(result) ? -1.f : 1.f);
+    return refine_segment_crossing<HalfOpen, StoreTimes>(
+        origin, direction, a, b, minimum, maximum, interior);
+}
+
+template <typename Ray, typename Data>
+CUDA_CALLABLE inline wp::vec2 segment_intersection(const Ray &ray, float minimum, float maximum,
+                                                   const Data &data, int slot, bool half_open,
+                                                   bool store_times) {
+    if (half_open)
+        return store_times ? filtered_segment_intersection<true, true>(ray, minimum, maximum, data, slot)
+                           : filtered_segment_intersection<true, false>(ray, minimum, maximum, data, slot);
+    return store_times ? filtered_segment_intersection<false, true>(ray, minimum, maximum, data, slot)
+                       : filtered_segment_intersection<false, false>(ray, minimum, maximum, data, slot);
 }
 
 } // namespace bvh

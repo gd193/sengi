@@ -155,7 +155,10 @@ def intersect(ray: Ray, minimum: float, maximum: float,
               data: SegmentsData2, slot: int, half_open: bool, store_times: bool) -> wp.vec2: ...
 
 
-_SEGMENT_RAY_HEADERS = package_headers("primitives/segments", "segment_crossing.h")
+_SEGMENT_RAY_HEADERS = package_headers(
+    "primitives/segments", "segment_crossing.h",
+    dependencies=("geometry/native/filtered_determinant.h", "geometry/native/determinant.h"),
+)
 
 
 _SPACE2 = Space2()

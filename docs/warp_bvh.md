@@ -87,7 +87,7 @@ can cross JIT and vmap boundaries.
 Ordinary candidate queries use status `1` for a match, `0` for a miss and
 `-1` for invalid inputs or traversal failure. Ray intervals and distance caps
 are closed. A first-hit ray may return any face tied for the earliest
-computed hit time. Triangle crossing times use filtered determinants of
+computed hit time. Triangle and segment crossing times use filtered determinants of
 the input coordinates and exact dyadic arithmetic near cancellation or
 an ambiguous interval endpoint. Reported times round to float32.
 Ray origins and directions must have matching batch shapes. Ray interval
