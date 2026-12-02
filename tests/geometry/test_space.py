@@ -128,6 +128,13 @@ def test_ray_box_signed_padding_and_overflow(space):
     upper = [lower[0][:2] + [-0.5], lower[1][:2] + [-0.5],
              [2e20, 1, 1], [-2e38, 1, 1], [1, 1, 1], [1, 2, 1]]
     caps = [[-2, 0]] * 2 + [[0, 10]] * 4
+    # The reduced entry is finite, but its padded ordering key is -inf.
+    largest = np.finfo(np.float32).max
+    origins.append([0, 0, 0])
+    directions.append([1, 1, 1])
+    lower.append([-largest, -largest, -largest])
+    upper.append(lower[-1])
+    caps.append([-largest, 0])
     width = space.point_shape[0]
     wp.set_module_options({"extra_build_options": space.native.to_build_options()}, module=check.module)
     with wp.ScopedDevice("cuda:0"):
@@ -140,8 +147,9 @@ def test_ray_box_signed_padding_and_overflow(space):
             wp.array(caps, dtype=wp.vec2),
         ], outputs=[output])
         actual = output.numpy()
-    np.testing.assert_array_equal(actual[:, 1], [1, 0, 1, 1, 1, 0])
+    np.testing.assert_array_equal(actual[:, 1], [1, 0, 1, 1, 1, 0, 1])
     np.testing.assert_array_equal(actual[2:4, 0], [0, 0])
+    assert actual[-1, 0] == -np.inf
 
 
 @pytest.mark.parametrize(("space", "coordinates"), [
