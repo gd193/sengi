@@ -5,20 +5,18 @@ import warp as wp
 
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.bvh.traversal.nodes import node_functions
-from sengi.bvh.traversal.abi import entry_index, entry_score, entry_tag, join_leaf_ranges
+from sengi.bvh.traversal.abi import entry_index, entry_score, entry_tag
 from sengi.bvh.traversal.callbacks import callback_functions, children_function
 from sengi.bvh.traversal.deferred import deferred_functions, restore_function
 
 
 def make_walk(Context, State, bounds, visit, *, stack_capacity=STACK_CAPACITY,
               near_first=True, packed=False, packed_nodes=False, test_root=True,
-              resume=None, group_leaves=False, indexed_bounds=False, coalesce_leaves=False):
+              resume=None, group_leaves=False, indexed_bounds=False):
     """Packed deferral resumes accepted nodes by metadata with untagged leaf callbacks.
 
     With a fixed score limit, indexed bounds can still use the node ID and tree
     during descent. The saved metadata suffices once the child is accepted.
-    Enable coalesce_leaves when visiting two adjacent admitted leaf ranges
-    together has the same effect as visiting them separately in either order.
     """
     if not 1 <= stack_capacity <= STACK_CAPACITY:
         raise ValueError("invalid stack capacity")
@@ -26,17 +24,14 @@ def make_walk(Context, State, bounds, visit, *, stack_capacity=STACK_CAPACITY,
         raise ValueError("packed callbacks cannot resume indexed bounds")
     if indexed_bounds and not packed:
         raise ValueError("indexed_bounds applies to packed deferral")
-    if coalesce_leaves and not (packed and group_leaves):
-        raise ValueError("coalesce_leaves requires grouped packed deferral")
     return _make_walk(Context, State, bounds, visit, stack_capacity,
                       bool(near_first), bool(packed), bool(packed or packed_nodes),
-                      bool(test_root), resume, bool(group_leaves), bool(indexed_bounds or not packed),
-                      bool(coalesce_leaves))
+                      bool(test_root), resume, bool(group_leaves), bool(indexed_bounds or not packed))
 
 
 @lru_cache(maxsize=None)
 def _make_walk(Context, State, bounds, visit, stack_capacity, near_first, packed,
-               packed_nodes, test_root, resume, group_leaves, indexed_bounds, coalesce_leaves):
+               packed_nodes, test_root, resume, group_leaves, indexed_bounds):
     nodes = node_functions(packed_nodes)
     callbacks = callback_functions(Context, State, bounds, visit, packed, indexed_bounds)
     mode = "packed" if packed else "cached" if resume is None else "recomputed"
@@ -85,14 +80,6 @@ def _make_walk(Context, State, bounds, visit, stack_capacity, near_first, packed
                             # Dead ends reconverge before visiting leaves on CUDA.
                             current = wp.uint64(0)
                         break
-                    if wp.static(coalesce_leaves):
-                        if (accept_a and accept_b and wp.static(is_leaf)(tree, left, lmeta)
-                                and wp.static(is_leaf)(tree, right, rmeta)):
-                            _, left_end = wp.static(leaf_range)(tree, left, lmeta)
-                            right_begin, _ = wp.static(leaf_range)(tree, right, rmeta)
-                            if left_end == right_begin:
-                                current = join_leaf_ranges(lmeta, rmeta)
-                                break
                     swap = not accept_a
                     if wp.static(near_first):
                         swap = swap or (accept_b and b < a)

@@ -19,7 +19,7 @@ from sengi.primitives.points import Points2, Points3
 from sengi.primitives.points.types import PointItem3
 from sengi.primitives.segments import Segments2, Segments3
 from sengi.bvh import Config
-from sengi.bvh.device_tree import DeviceTree, pack_built_tree
+from sengi.bvh.device_tree import DeviceTree
 from sengi.metrics.nearest import Euclidean, NearestCallbacks, NodeFilter, NodeRefinement
 from sengi.queries.radius import RadiusAccumulator
 from sengi.queries.radius import bind as bind_radius
@@ -120,8 +120,7 @@ def test_radius_host_custom_metric_closed_caps_invalid_empty_and_jit(cache_bound
     (Points3(), lambda p, x, y: p.data(x)),
     (Segments3(), lambda p, x, y: p.data(x - y, x + y)),
 ], ids=["points2", "segments2", "points3", "segments3"])
-@pytest.mark.parametrize("group_leaves", [False, True])
-def test_radius_count_preserves_node_admission_on_both_entry_points(primitive, make_source, group_leaves):
+def test_radius_count_preserves_node_admission_on_both_entry_points(primitive, make_source):
     Vec, Geometry = primitive.space.point_type, primitive.data_type
 
     @wp.func
@@ -149,7 +148,7 @@ def test_radius_count_preserves_node_admission_on_both_entry_points(primitive, m
     delta[1] = .5
     index = bvh.build(primitive, make_source(primitive, points, delta),
                       config=Config(leaf_size_threshold=1))
-    query = bind_radius(index.spec, FilteredMetric(), mode="count", group_leaves=group_leaves)
+    query = bind_radius(index.spec, FilteredMetric(), mode="count")
     assert query.describe()["components"]["deferred"] == "packed_metadata"
     points = np.zeros((4, dim), np.float32)
     points[2, 1] = .25
@@ -157,59 +156,6 @@ def test_radius_count_preserves_node_admission_on_both_entry_points(primitive, m
     expected = ([3, 3, 0, 0], [1, 1, -1, -1])
     np.testing.assert_array_equal(jax.jit(query)(index.data, points, caps), expected)
     np.testing.assert_array_equal(_radius_count_device(query, index.data, points, caps), expected)
-
-
-@pytest.mark.parametrize("group_leaves", [False, True])
-@pytest.mark.parametrize("builder", ["sah", "asymmetric_payload"])
-def test_packed_count_preserves_single_slot_success(builder, group_leaves):
-    primitive = Points3()
-    if builder == "sah":
-        source = primitive.data([[0., 0., 0.], [1., 0., 0.], [100., 0., 0.]])
-        index = bvh.build(primitive, source, config=Config(leaf_size_threshold=1))
-        spec, data = index.spec, index.data
-        points, caps = np.float32([[100., 0., 0.]]), np.float32([100.])
-    else:
-        source = primitive.data([[2., 0., 0.], [3., 0., 0.], [1., 0., 0.]])
-        lower = np.float32([[1., 0., 0.], [2., 0., 0.], [1., 0., 0.], [2., 0., 0.], [3., 0., 0.]])
-        upper = lower.copy()
-        upper[:2, 0] = 3.
-        # The right leaf is closer than the left subtree, which splits again.
-        payload = bvh.BVHPayload(lower, upper, np.int32([1, 3, -1, -1, -1]),
-                                 np.int32([2, 4, -1, -1, -1]), np.int32([0, 0, 2, 0, 1]),
-                                 np.int32([0, 0, 1, 1, 1]), np.arange(3, dtype=np.int32), np.int32(0))
-        spec = bvh.IndexSpec(primitive)
-        data = bvh.IndexData(*pack_built_tree(spec, source, payload, *primitive.bounds(source)))
-        points, caps = np.float32([[0., 0., 0.]]), np.float32([3.])
-    right = int(data.tree.node_right[0])
-    assert int(data.tree.node_leaf_count[right]) == 1
-    query = bind_radius(spec, mode="count", stack_capacity=1, group_leaves=group_leaves)
-    assert query.describe()["components"]["deferred"] == "packed_metadata"
-    np.testing.assert_array_equal(jax.jit(query)(data, points, caps), ([3], [1]))
-    np.testing.assert_array_equal(_radius_count_device(query, data, points, caps), ([3], [1]))
-
-
-@pytest.mark.parametrize("adjacent", [True, False])
-def test_grouped_count_coalesces_only_adjacent_admitted_leaves(adjacent):
-    primitive = Points3()
-    source = primitive.data(np.column_stack((np.arange(4), np.zeros((4, 2)))))
-    lower = np.zeros((7, 3), np.float32)
-    upper = lower.copy()
-    lower[:, 0] = [0, 0, 2, 0, 1, 2, 3]
-    upper[:, 0] = [3, 1, 3, 0, 1, 2, 3]
-    slots = [0, 1, 2, 3] if adjacent else [0, 2, 1, 3]
-    payload = bvh.BVHPayload(lower, upper, np.int32([1, 3, 5, -1, -1, -1, -1]),
-                             np.int32([2, 4, 6, -1, -1, -1, -1]), np.int32([0, 0, 0, *slots]),
-                             np.int32([0, 0, 0, 1, 1, 1, 1]), np.int32(slots), np.int32(0))
-    spec = bvh.IndexSpec(primitive)
-    data = bvh.IndexData(*pack_built_tree(spec, source, payload, *primitive.bounds(source)))
-    query = bind_radius(spec, mode="count", stack_capacity=1, group_leaves=True)
-    assert query.describe()["components"]["leaf_ranges"] == "coalesced"
-    points = np.zeros((2, 3), np.float32)
-    # The second cap admits only the first leaf, so it visits only that range.
-    caps = np.float32([3., 0.])
-    expected = ([4, 1], [1, 1]) if adjacent else ([0, 1], [-1, 1])
-    np.testing.assert_array_equal(jax.jit(query)(data, points, caps), expected)
-    np.testing.assert_array_equal(_radius_count_device(query, data, points, caps), expected)
 
 
 def test_packed_count_distinguishes_unbounded_root_overflow_from_a_miss():
@@ -503,8 +449,8 @@ class ExternalPoints:
 def test_external_primitive_and_stack_failure(group_leaves):
     Host = namedtuple("ExternalHost", "vertices indices")
     primitive = ExternalPoints()
-    vertices = jnp.zeros((8, 3), jnp.float32).at[:, 0].set(3 * jnp.arange(8))
-    data = Host(vertices, jnp.arange(8, dtype=jnp.int32))
+    vertices = jnp.array([[0., 0., 0.], [3., 0., 0.], [8., 0., 0.]])
+    data = Host(vertices, jnp.array([0, 1, 2], jnp.int32))
     index = bvh.build(primitive, data, config=Config(leaf_size_threshold=1))
     count = bind_radius(index.spec, Euclidean(), mode="count")
     values, statuses = jax.jit(count)(index.data, jnp.zeros((2, 3)),

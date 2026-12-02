@@ -162,19 +162,16 @@ def _make_radius(primitive, ops, predicate, mode, accumulator, stack_capacity,
                     if state.stop or state.failed:
                         return
 
-    coalesce_leaves = deferred == "packed_metadata" and group_leaves
     if deferred == "packed_metadata":
         @wp.func
         def visit_range(ctx: Context, tree: DeviceTree, begin: int, end: int, state: wp.ref[State]):
             wp.static(visit)(ctx, tree, -1, begin, end, False, state)
 
-        # Count keeps the cap fixed, so admitted children stay eligible.
-        # Near-first descent needs at most the score walk's stack occupancy.
-        # Grouped counts can visit adjacent admitted leaves without a push.
+        # Count never tightens the cap. The metric's acceptance decision stays
+        # valid when the deferred child is restored.
         walk = make_walk(Context, State, bounds, visit_range,
-                         stack_capacity=stack_capacity, packed=True,
-                         indexed_bounds=True, group_leaves=group_leaves,
-                         coalesce_leaves=coalesce_leaves)
+                         stack_capacity=stack_capacity, near_first=False, packed=True,
+                         indexed_bounds=True, group_leaves=group_leaves)
     else:
         cache_bounds = deferred == "cached_bound"
         walk = make_traversal(Context, State, bounds, visit,
@@ -218,7 +215,6 @@ def _make_radius(primitive, ops, predicate, mode, accumulator, stack_capacity,
     components = (("node_access", "packed" if packed_nodes else "indexed"),
                   ("scheduling", "grouped" if group_leaves else "flat"),
                   ("deferred", deferred),
-                  ("leaf_ranges", "coalesced" if coalesce_leaves else "individual"),
                   ("selection", mode))
     native_providers = metric_native_providers(ops, predicate)
     if mode == "accumulate":

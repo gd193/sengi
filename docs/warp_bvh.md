@@ -509,11 +509,10 @@ nearest and kNN cache deferred bounds. Explicit `group_leaves` and
 nodes, a radius count saves the deferred child's metadata when
 `cache_bounds` is omitted or `False`. This default takes precedence over
 the metric's radius cache hint. An explicit `cache_bounds=True` saves the
-child's score. Both count walks descend into the nearer admitted child
-and push one sibling when both children qualify. Grouped counts with
-packed deferral visit two admitted sibling leaves in one pass when the
-left range ends where the right range begins, saving the push. The count
-cap stays fixed, so an admitted child saved as metadata can resume directly.
+child's score and descends in score order. Metadata deferral descends in
+child order, so its peak stack occupancy can differ from score-ordered
+walks. The count cap stays fixed, so an admitted child saved as metadata
+can resume directly.
 Bounds callbacks receive the node index and tree during admission,
 including when a metric declares node filters or refinements. Indexed
 counts, any-hit and accumulation use the radius cache hint when

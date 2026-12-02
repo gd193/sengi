@@ -55,10 +55,6 @@ CUDA_CALLABLE inline int node_lower(uint64_t node) {
 CUDA_CALLABLE inline int node_upper(uint64_t node) {
     return static_cast<int>((node >> 32u) & 0x7fffffffull);
 }
-// The walker has checked that the left leaf ends where the right leaf begins.
-CUDA_CALLABLE inline uint64_t join_leaf_ranges(uint64_t left, uint64_t right) {
-    return (left & 0xffffffffull) | (right & 0xffffffff00000000ull);
-}
 CUDA_CALLABLE inline uint32_t pack_entry(int index, bool tag) {
     return uint32_t(index) | (uint32_t(tag) << 31u);
 }

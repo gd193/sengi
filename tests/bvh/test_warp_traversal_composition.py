@@ -72,7 +72,5 @@ def test_invalid_combinations_rejected_on_host():
         make_walk(Context, State, bounds, visit, packed=True, resume=bounds)
     with pytest.raises(ValueError, match="indexed_bounds applies to packed deferral"):
         make_walk(Context, State, bounds, visit, packed=False, indexed_bounds=True)
-    with pytest.raises(ValueError, match="coalesce_leaves requires grouped packed deferral"):
-        make_walk(Context, State, bounds, visit, packed=True, coalesce_leaves=True)
     with pytest.raises(ValueError, match="deferred mode"):
         deferred_functions(8, "unknown")
