@@ -46,15 +46,6 @@ CUDA_CALLABLE DeterminantEstimate<T> estimate_det3(const wp::vec_t<3, T> &a,
     return {value, T(0x1p-47) * permanent};
 }
 
-// Two rounded differences and a product per term, followed by one
-// subtraction. Products and nonzero errors of binary32 inputs are normal
-// in binary64, even when the binary32 coordinates are subnormal.
-CUDA_CALLABLE inline DeterminantEstimate<double> estimate_det2(const wp::vec3d &a,
-                                                               const wp::vec3d &b) {
-    const double p = a[0] * b[1], q = a[1] * b[0];
-    return {p - q, 0x1p-49 * (wp::abs(p) + wp::abs(q))};
-}
-
 template <bool Unroll>
 struct DeterminantAccumulator {
     // CUDA treats an unroll count of zero as its usual heuristic.
@@ -87,21 +78,6 @@ struct DeterminantAccumulator {
         const double high = a * b;
         add(fma(a, b, -high));
         add(high);
-    }
-
-    CUDA_CALLABLE void add_det2(const CoordinateDifference &a, const CoordinateDifference &b,
-                                double scale) {
-        for (int axis = 0; axis < 2; ++axis) {
-            for (int mask = 0; mask < 4; ++mask) {
-                const double x = mask & 1 ? -double(a.start[axis]) : double(a.end[axis]);
-                const double y = mask & 2 ? -double(b.start[1 - axis]) : double(b.end[1 - axis]);
-                const double product = axis == 0 ? x * y : -x * y;
-                if (scale == 1.0)
-                    add(product);
-                else
-                    add_product(product, scale);
-            }
-        }
     }
 
     CUDA_CALLABLE void add_det(const CoordinateDifference &a, const CoordinateDifference &b,
@@ -157,41 +133,6 @@ struct DeterminantAccumulator {
         return orientation * total;
     }
 };
-
-#if defined(__CUDA_ARCH__)
-__device__ __noinline__
-#else
-inline
-#endif
-double exact_det2(const CoordinateDifference &a, const CoordinateDifference &b) {
-    DeterminantAccumulator<false> expansion;
-    expansion.add_det2(a, b, 1.0);
-    return expansion.estimate();
-}
-
-CUDA_CALLABLE inline DeterminantEstimate<double> wide_det2(const CoordinateDifference &a,
-                                                          const CoordinateDifference &b) {
-    auto result = estimate_det2(a.value<double>(), b.value<double>());
-    if (result.error > 0x1p-40 * wp::abs(result.value)) {
-        result.value = exact_det2(a, b);
-        result.error = 0x1p-45 * wp::abs(result.value);
-    }
-    return result;
-}
-
-#if defined(__CUDA_ARCH__)
-__device__ __noinline__
-#else
-inline
-#endif
-int exact_line_parameter(const CoordinateDifference &offset, const CoordinateDifference &direction,
-                         const CoordinateDifference &edge, double limit) {
-    DeterminantAccumulator<false> expansion;
-    expansion.add_det2(offset, edge, 1.0);
-    if (limit != 0.0)
-        expansion.add_det2(direction, edge, -limit);
-    return expansion.sign();
-}
 
 template <bool Unroll>
 #if defined(__CUDA_ARCH__)
@@ -265,50 +206,6 @@ CUDA_CALLABLE inline int plane_parameter_side(const CoordinateDifference &a,
     const int filtered = compare_plane_parameter(plane, velocity, limit);
     const int sign = filtered != 0 ? filtered : exact_plane_parameter(a, b, offset, direction, limit);
     return velocity.value > 0.0 ? sign : -sign;
-}
-
-// A rounded binary32 reciprocal followed by one binary64 residual
-// correction. The exponent guard keeps both binary32 operations normal.
-// The seed relative error is below 2^-22, so the correction leaves
-// relative error below 2^-43, including the binary64 arithmetic.
-CUDA_CALLABLE inline double fast_plane_quotient(double numerator, double denominator) {
-    const float d = float(denominator);
-    if (!(wp::abs(d) >= 0x1p-120f && wp::abs(d) <= 0x1p120f))
-        return NAN;
-#if defined(__CUDA_ARCH__)
-    const double inverse = __frcp_rn(d);
-#else
-    const double inverse = 1.f / d;
-#endif
-    const double t = numerator * inverse;
-    return fma(fma(-t, denominator, numerator), inverse, t);
-}
-
-// Both determinants must have error below 2^-36 of their estimates.
-// Enclose their quotient, the reciprocal refinement and both endpoint
-// operations. An interval spanning a float32 midpoint needs refinement.
-template <bool StoreTimes>
-CUDA_CALLABLE bool filter_plane_event(double time, float lo, float hi, wp::vec2 &event) {
-    if (!wp::isfinite(time))
-        return false;
-    const double error = 0x1p-34 * wp::abs(time);
-    const double lower = time - error, upper = time + error;
-    if (upper < lo || lower > hi) {
-        event = wp::vec2(0.f);
-        return true;
-    }
-    if (lower >= lo && upper <= hi) {
-        if constexpr (!StoreTimes) {
-            event = wp::vec2(0.f, 1.f);
-            return true;
-        }
-        const float rounded = float(lower);
-        if (rounded == float(upper)) {
-            event = wp::vec2(rounded, wp::isfinite(rounded) ? 1.f : -1.f);
-            return true;
-        }
-    }
-    return false;
 }
 
 // Each wide determinant has relative error at most 2^-40. The rounded

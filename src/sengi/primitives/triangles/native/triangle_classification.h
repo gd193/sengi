@@ -1,5 +1,5 @@
 #pragma once
-#include "triangle_crossing.h"
+#include "../../../geometry/native/determinant.h"
 
 namespace bvh {
 template <class Array>

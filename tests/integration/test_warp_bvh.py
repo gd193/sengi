@@ -89,9 +89,10 @@ def test_warp_bvh_closest_point_matches_numpy_oracle(builder):
         assert 0 <= ids[k] < len(f)
 
 
+@pytest.mark.parametrize("interior", [False, True], ids=["vertex", "centroid"])
 @pytest.mark.parametrize(("m", "time"), [(100339, 3), (103390, 5), (110735, 7)])
-def test_triangle_ray_time_near_parallel(m, time):
-    # The ray passes through the centroid at exactly time * direction.
+def test_triangle_ray_time_near_parallel(m, time, interior):
+    # The ray intersects at exactly time * direction.
     # For w = (1, 1, 1) and q = (0, 0, 1), the determinant of d, w, q
     # is -1. The coefficient determinant of w and q in u and v is 1,
     # so the crossing is isolated despite the near-parallel plane.
@@ -99,7 +100,8 @@ def test_triangle_ray_time_near_parallel(m, time):
     u = d + [m, m, 2 * m - 1]
     v = 2 * d + [m + 1, m + 1, 2 * m + 1]
     center = time * d
-    corners = [center - u - v, center + 2 * u - v, center - u + 2 * v]
+    corners = ([center - u - v, center + 2 * u - v, center - u + 2 * v]
+               if interior else [center, center + u, center + v])
     accel = _build("sah", corners, [[0, 1, 2]])
     t = np.float32(time)
     lo = np.array([0, t, np.nextafter(t, np.float32(np.inf)), 0, 0], np.float32)
@@ -109,7 +111,8 @@ def test_triangle_ray_time_near_parallel(m, time):
     direction = np.tile(d.astype(np.float32), (len(status), 1))
     origin = np.zeros_like(direction)
 
-    for mode in ("first", "any", "count", "all"):
+    modes = ("first", "any", "count", "all") if interior else ("first", "any")
+    for mode in modes:
         query = query_api.rays.bind(accel.spec, mode, exclude=True)
         kwargs = {"max_hits": 1} if mode == "all" else {}
         result = query(accel.data, origin, direction, hi, min_t=lo,

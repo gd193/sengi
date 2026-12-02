@@ -87,9 +87,29 @@ can cross JIT and vmap boundaries.
 Ordinary candidate queries use status `1` for a match, `0` for a miss and
 `-1` for invalid inputs or traversal failure. Ray intervals and distance caps
 are closed. A first-hit ray may return any face tied for the earliest
-computed hit time. Triangle and segment crossing times use filtered determinants of
-the input coordinates and exact dyadic arithmetic near cancellation or
-an ambiguous interval endpoint. Reported times round to float32.
+computed hit time. Reported times use float32.
+
+Triangle crossings interpolate the vertex depths using the same projected
+edge values that decide containment. The FP32 filter checks interval
+endpoints using the signed residual of the scaled time. For a computed
+numerator `N` and positive denominator `D` with error allowances `E_N`
+and `E_D`, the residual `N - endpoint * D` has an error allowance of
+`E_N + abs(endpoint)*E_D`, plus arithmetic rounding. Ambiguous
+containment or interval checks recompute the projected edges and weighted
+depth in FP64. The fallback rounds the quotient to FP32 before comparing
+it inclusively with the FP32 endpoints. A crossing up to half an adjacent
+FP32 spacing outside an endpoint can round to that endpoint and be accepted.
+
+On the `917e350` Gaussian workloads with 1,048,576 rays on 1.3M-triangle
+Bunny and Armadillo, accepted FP32 crossing times had median error about
+0.5 ULP, p99 about 2.3 ULP, and maximum about 42 ULP of the exact time.
+These figures describe the measured workload. The enclosure controls
+interval eligibility, and its width depends on the projected geometry.
+
+For ambiguous Segments2 intersections, depth interpolation reuses the
+signed endpoint projections. Input-coordinate determinants refine
+uncertain interval and time-rounding decisions.
+
 Ray origins and directions must have matching batch shapes. Ray interval
 bounds and excluded face IDs broadcast over that shape.
 Ray binders use the space’s slab strategy. The 3D first-hit strategy uses

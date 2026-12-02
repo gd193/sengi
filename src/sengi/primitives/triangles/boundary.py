@@ -55,9 +55,7 @@ def classification():
     def event(point: wp.vec3, geometry: Geometry, slot: int, original: int, meta: BoundaryCore) -> int: ...
 
     headers = package_headers("primitives/triangles", "triangle_classification.h",
-                              dependencies=("primitives/triangles/native/triangle_crossing.h",
-                                            "geometry/native/filtered_determinant.h",
-                                            "geometry/native/determinant.h"))
+                              dependencies=("geometry/native/determinant.h",))
     return ClassificationOps(BoundaryCore, closed, event, native=headers)
 
 
