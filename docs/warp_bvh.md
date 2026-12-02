@@ -603,6 +603,12 @@ naturally aligned base addresses and dense C-order strides along axes with
 more than one element. Convert external array interface objects to Warp arrays
 before validation and launch with the same arrays.
 
+The `Triangles3` FP32 region certificate requires round-to-nearest arithmetic
+with gradual underflow. Compile caller-owned kernels that use this capability,
+including through box classification, with fast math and flush-to-zero disabled.
+Keep Warp's default `fast_math=False`. See the
+[certificate error bounds](region_filter_numerics.md).
+
 Use `validate_device_array(array, device=...)` for an individual buffer and
 `validate_device_payload(value, struct_type, device=...)` for a host struct
 value. Pass the launch device and the value's actual struct type. Declare the

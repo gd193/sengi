@@ -22,7 +22,7 @@ multiply and an add removes an intermediate rounding.
 
 Let `M` be the largest absolute rounded displacement from the box lower
 corner, including the box width. Let `E` be the largest absolute rounded
-edge or plane-diagonal component. Both must be in `[2^-30, 2^30]`.
+cyclic edge component. Both must be in `[2^-30, 2^30]`.
 Consequently the degree-two and degree-three products and sums stay finite,
 and `η` is bounded by `u/16` times each of `M`, `E`, `E²`, `ME` and
 `ME²`.

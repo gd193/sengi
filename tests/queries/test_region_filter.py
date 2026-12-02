@@ -126,3 +126,57 @@ def test_filtered_triangle_box_certificates(vertices, lower, upper, weights, dir
     results, = run_kernel(evaluate, len(lower), inputs, [((len(lower), 4), int)],
                           queries=(any_call, count_call), device=device)
     np.testing.assert_array_equal(results.T, (*expected, *expected))
+
+
+@wp.func_native("return bvh::triangle_region_filter({a, b, c}, lo, hi);")
+def certificate(a: wp.vec3, b: wp.vec3, c: wp.vec3, lo: wp.vec3, hi: wp.vec3) -> int: ...
+
+
+# The triangle covers x >= 0, y >= 0, x + y <= 2 on z = 0.
+INTERIOR_LO = (0.25, 0.25, -0.25)
+INTERIOR_HI = (0.5, 0.5, 0.25)
+SEPARATED_LO = (1.25, 1.25, -0.25)
+SEPARATED_HI = (1.5, 1.5, 0.25)
+
+
+@pytest.mark.parametrize("scale,origin,edge_y,lower,upper,decision,hit", [
+    pytest.param(1, 0, 0, INTERIOR_LO, INTERIOR_HI, 1, 1, id="certified-hit"),
+    pytest.param(1, 0, 0, SEPARATED_LO, SEPARATED_HI, 0, 0, id="certified-miss"),
+    pytest.param(1, 0, 0, (0.25, 0.25, 0), INTERIOR_HI, -1, 1, id="closed-face"),
+    pytest.param(2.0**-30, 0, 0, INTERIOR_LO, INTERIOR_HI, 1, 1, id="small-guard-scale"),
+    pytest.param(2.0**29, 0, 0, INTERIOR_LO, INTERIOR_HI, 1, 1, id="large-guard-scale"),
+    pytest.param(2.0**-147, 0, 0, INTERIOR_LO, INTERIOR_HI, -1, 1, id="all-subnormal"),
+    pytest.param(2.0**-147, 0, 0, SEPARATED_LO, SEPARATED_HI, -1, 0, id="all-subnormal-miss"),
+    # The first edge's subnormal y component gives a nonzero x cross-axis.
+    # Its support gaps are below the margin, so the certificate must defer.
+    pytest.param(1, 0, 2.0**-149, INTERIOR_LO, INTERIOR_HI, -1, 1, id="subnormal-edge"),
+    pytest.param(2.0**39, 2.0**60, 0, INTERIOR_LO, INTERIOR_HI, -1, 1, id="huge-shift"),
+    # Both box endpoints are finite, but the x width is greater than FLT_MAX.
+    pytest.param(1, 0, 0, (-3 * 2.0**126, 0.25, -0.25), (3 * 2.0**126, 0.5, 0.25),
+                 -1, 1, id="overflowing-width"),
+])
+def test_triangle_region_filter_decision(scale, origin, edge_y, lower, upper, decision, hit):
+    vertices = np.asarray([(0, 0, 0), (2, edge_y, 0), (0, 2, 0)], dtype=np.float64)
+    vertices = (origin + scale * vertices).astype(np.float32)
+    lower = np.asarray([origin + scale * np.asarray(lower)], dtype=np.float32)
+    upper = np.asarray([origin + scale * np.asarray(upper)], dtype=np.float32)
+    primitive = Triangles3()
+    index = bvh.build(primitive, primitive.indexed(vertices, [[0, 1, 2]]))
+    query = bind(index.spec, mode="count")
+    Geometry = primitive.data_type
+
+    @wp.kernel(module="unique", enable_backward=False)
+    def evaluate(tree: DeviceTree, geometry: Geometry,
+                 lo: wp.array(dtype=wp.vec3), hi: wp.array(dtype=wp.vec3),
+                 out: wp.array(dtype=int)):
+        out[0] = certificate(geometry.a[0], geometry.b[0], geometry.c[0], lo[0], hi[0])
+        count, status = wp.static(query.device)(lo[0], hi[0], tree, geometry)
+        out[1] = count
+        out[2] = status
+
+    device = wp.device_from_jax(jax.devices()[0])
+    tree, geometry = index.data
+    inputs = [device_payload(DeviceTree, tree, device), device_payload(Geometry, geometry, device),
+              wp.array(lower, dtype=wp.vec3, device=device), wp.array(upper, dtype=wp.vec3, device=device)]
+    result, = run_kernel(evaluate, 1, inputs, [(3, int)], queries=(query,), device=device)
+    np.testing.assert_array_equal(result, [decision, hit, 1])
