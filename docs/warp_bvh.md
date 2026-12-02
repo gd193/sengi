@@ -503,16 +503,22 @@ score-query families that cache deferred bounds. Omitting it selects flat
 leaves and cached bounds for nearest and kNN at the primitive level. A
 metric's `bind` supplies the defaults for the pair in the required
 `MetricOps.traversal_hints` field. Euclidean and callback metrics pass
-through the primitive's hints. Angular selects flat leaves, caches deferred
-bounds for nearest and kNN, and recomputes them for radius. The score query
-binders apply explicit `group_leaves` and `cache_bounds` arguments over
-those defaults. Radius counts with packed nodes and a default that does
-not cache scores save each accepted child's metadata in child order.
-The count's score cap stays fixed, so admission never needs repeating on
-pop. Bounds callbacks still receive the node index and tree, including
-when a metric declares node filters or refinements. Explicit
-`cache_bounds=True` caches scores and explicit `False` recomputes them.
-Any-hit keeps score ordering for early exits. An accumulator's update
+through the primitive's hints. Angular selects flat leaves and hints that
+nearest and kNN cache deferred bounds. Explicit `group_leaves` and
+`cache_bounds` arguments override the corresponding hints. With packed
+nodes, a radius count saves the deferred child's metadata when
+`cache_bounds` is omitted or `False`. This default takes precedence over
+the metric's radius cache hint. An explicit `cache_bounds=True` saves the
+child's score. Both count walks descend into the nearer admitted child
+and push one sibling when both children qualify. Grouped counts with
+packed deferral visit two admitted sibling leaves in one pass when the
+left range ends where the right range begins, saving the push. The count
+cap stays fixed, so an admitted child saved as metadata can resume directly.
+Bounds callbacks receive the node index and tree during admission,
+including when a metric declares node filters or refinements. Indexed
+counts, any-hit and accumulation use the radius cache hint when
+`cache_bounds` is omitted and recompute deferred bounds when the resolved
+choice is false. An accumulator's update
 callback may tighten its cap, so its indexed walk uses the current cap
 when revisiting a deferred child. Every ray mode accepts `group_leaves`. First-hit rays
 default to the primitive's hint. Other ray modes default to flat scheduling.
