@@ -56,11 +56,13 @@ def triangle3_intersects(data: TrianglesData3, slot: int, lo: wp.vec3, hi: wp.ve
     pc = data.c[slot]
     if box_contains_point(pc, lo, hi):
         return True
-    a, b, c = wp.vec3d(pa), wp.vec3d(pb), wp.vec3d(pc)
-    # The box axes test the three coordinate ranges, including flat boxes.
+    # These comparisons select and order exact float32 values, including for
+    # flat boxes. Widen only when the coordinate intervals overlap.
     for axis in range(3):
-        if wp.min(a[axis], wp.min(b[axis], c[axis])) > hi[axis] or wp.max(a[axis], wp.max(b[axis], c[axis])) < lo[axis]:
+        if (wp.min(pa[axis], wp.min(pb[axis], pc[axis])) > hi[axis]
+                or wp.max(pa[axis], wp.max(pb[axis], pc[axis])) < lo[axis]):
             return False
+    a, b, c = wp.vec3d(pa), wp.vec3d(pb), wp.vec3d(pc)
     center = wp.vec3d(lo) * wp.float64(0.5) + wp.vec3d(hi) * wp.float64(0.5)
     half = wp.vec3d(hi) * wp.float64(0.5) - wp.vec3d(lo) * wp.float64(0.5)
     if _edge_separated(b - a, a, b, c, center, half):
