@@ -43,6 +43,10 @@ def _edge_separated(edge: wp.vec3d, a: wp.vec3d, b: wp.vec3d, c: wp.vec3d,
             _separated(wp.cross(edge, wp.vec3d(0.0, 0.0, 1.0)), a, b, c, center, half))
 
 
+@wp.func_native("return bvh::triangle_region_filter({a, b, c}, lo, hi);")
+def _region_filter(a: wp.vec3, b: wp.vec3, c: wp.vec3, lo: wp.vec3, hi: wp.vec3) -> int: ...
+
+
 @wp.func
 def triangle3_intersects(data: TrianglesData3, slot: int, lo: wp.vec3, hi: wp.vec3) -> bool:
     # Each packed corner is an exact witness, including for a degenerate triangle.
@@ -62,6 +66,9 @@ def triangle3_intersects(data: TrianglesData3, slot: int, lo: wp.vec3, hi: wp.ve
         if (wp.min(pa[axis], wp.min(pb[axis], pc[axis])) > hi[axis]
                 or wp.max(pa[axis], wp.max(pb[axis], pc[axis])) < lo[axis]):
             return False
+    decision = _region_filter(pa, pb, pc, lo, hi)
+    if decision >= 0:
+        return decision == 1
     a, b, c = wp.vec3d(pa), wp.vec3d(pb), wp.vec3d(pc)
     center = wp.vec3d(lo) * wp.float64(0.5) + wp.vec3d(hi) * wp.float64(0.5)
     half = wp.vec3d(hi) * wp.float64(0.5) - wp.vec3d(lo) * wp.float64(0.5)
@@ -90,6 +97,8 @@ def bounds_of_item(item: TriangleItem3) -> tuple[wp.vec3, wp.vec3]:
     return (wp.min(item.a, wp.min(item.b, item.c)),
             wp.max(item.a, wp.max(item.b, item.c)))
 
+
+_REGION_HEADERS = package_headers("primitives/triangles", "triangle_region.h")
 
 _NATIVE = package_headers(
     "primitives/triangles", "triangle_nearest.h", "triangle_crossing.h",
@@ -138,7 +147,7 @@ class Triangles3:
                              as_warp_function(candidate_item), point_finalizer(wp.vec3, TrianglesData3, wp.vec3),
                              native=_NATIVE)
     ray = SingleRayOps(as_warp_function(intersect), native=_NATIVE)
-    region = RegionIntersectionPolicy(as_warp_function(triangle3_intersects))
+    region = RegionIntersectionPolicy(as_warp_function(triangle3_intersects), native=_REGION_HEADERS)
     traversal_hints = TraversalHints(True, frozenset(("knn",)))
     native = _NATIVE
     boundary_preparation = boundary.PREPARATION
