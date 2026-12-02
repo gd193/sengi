@@ -2,7 +2,7 @@
 from sengi import bvh
 from collections import namedtuple
 import ctypes
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -15,17 +15,18 @@ import warp as wp
 
 from sengi.metrics.nearest import projected_euclidean
 from sengi.geometry.space import Space3
-from sengi.primitives.points import Points3
+from sengi.primitives.points import Points2, Points3
 from sengi.primitives.points.types import PointItem3
+from sengi.primitives.segments import Segments2, Segments3
 from sengi.bvh import Config
 from sengi.bvh.device_tree import DeviceTree
-from sengi.metrics.nearest import Euclidean, NearestCallbacks
+from sengi.metrics.nearest import Euclidean, NearestCallbacks, NodeFilter, NodeRefinement
 from sengi.queries.radius import RadiusAccumulator
 from sengi.queries.radius import bind as bind_radius
 from sengi.queries.candidates import candidate_functions
 from sengi.queries.results import ResultPolicy
 from sengi.bvh.traversal.policy import make_traversal, make_traversal_state
-from sengi.warp.contracts import make_struct, struct_fields, warp_struct
+from sengi.warp.contracts import TraversalHints, make_struct, struct_fields, warp_struct
 from sengi.warp.native import native_options
 from tests.support._warp_device import device_payload, run_kernel
 
@@ -47,7 +48,50 @@ def accept(q: wp.vec3, item: PointItem3):
     return item.a[0] >= 0.0
 
 
-@pytest.mark.parametrize("cache_bounds", [True, False])
+def _radius_count_device(query, data, points, caps):
+    primitive = query.primitive
+    Vec, Geometry = primitive.space.point_type, primitive.data_type
+
+    @wp.kernel(module="unique", enable_backward=False)
+    def evaluate(tree: DeviceTree, geometry: Geometry, points: wp.array(dtype=Vec),
+                 caps: wp.array(dtype=float), values: wp.array(dtype=int), statuses: wp.array(dtype=int)):
+        i = wp.tid()
+        value, status = wp.static(query.device)(points[i], caps[i], tree, geometry)
+        values[i] = value
+        statuses[i] = status
+
+    device = wp.device_from_jax(jax.devices()[0])
+    tree, geometry = data
+    inputs = [device_payload(DeviceTree, tree, device), device_payload(Geometry, geometry, device),
+              wp.array(points, dtype=Vec, device=device), wp.array(caps, dtype=float, device=device)]
+    return run_kernel(evaluate, len(points), inputs, [(len(points), int)] * 2,
+                      queries=(query,), device=device)
+
+
+@pytest.mark.parametrize("cached_hint", [False, True])
+def test_packed_count_deferral_precedence_and_cache(cached_hint):
+    @dataclass(frozen=True)
+    class Metric:
+        native = None
+
+        def bind(self, primitive):
+            cached = frozenset({"radius"}) if cached_hint else frozenset()
+            return replace(Euclidean().bind(primitive), traversal_hints=TraversalHints(cached_bounds_for=cached))
+
+    spec, metric = bvh.IndexSpec(Points3()), Metric()
+    default = bind_radius(spec, metric, mode="count")
+    assert default is bind_radius(spec, metric, mode="count", cache_bounds=False)
+    assert default.describe()["components"]["deferred"] == "packed_metadata"
+    explicit_cached = bind_radius(spec, metric, mode="count", cache_bounds=True)
+    assert explicit_cached.describe()["components"]["deferred"] == "cached_bound"
+    assert explicit_cached is not default
+    hinted = "cached_bound" if cached_hint else "recomputed_bound"
+    assert bind_radius(spec, metric).describe()["components"]["deferred"] == hinted
+    indexed = bind_radius(spec, metric, mode="count", packed_nodes=False)
+    assert indexed.describe()["components"]["deferred"] == hinted
+
+
+@pytest.mark.parametrize("cache_bounds", [True, False, None])
 def test_radius_host_custom_metric_closed_caps_invalid_empty_and_jit(cache_bounds):
     primitive = Points3()
     index = bvh.build(primitive, primitive.data([[-1., 0., 0.], [0., 1., 0.],
@@ -68,6 +112,68 @@ def test_radius_host_custom_metric_closed_caps_invalid_empty_and_jit(cache_bound
     np.testing.assert_array_equal(any_status, status)
     built_index = bvh.build(primitive, primitive.data(np.empty((0, 3))))
     assert int(count_query(built_index.data, jnp.zeros(3), 4.)[1]) == 0
+
+
+@pytest.mark.parametrize("primitive,make_source", [
+    (Points2(), lambda p, x, y: p.data(x)),
+    (Segments2(), lambda p, x, y: p.data(x - y, x + y)),
+    (Points3(), lambda p, x, y: p.data(x)),
+    (Segments3(), lambda p, x, y: p.data(x - y, x + y)),
+], ids=["points2", "segments2", "points3", "segments3"])
+def test_radius_count_preserves_node_admission_on_both_entry_points(primitive, make_source):
+    Vec, Geometry = primitive.space.point_type, primitive.data_type
+
+    @wp.func
+    def allowed(query: Vec, tree: DeviceTree, geometry: Geometry, node: int):
+        return tree.node_lower[node][0] <= 3.0
+
+    @wp.func
+    def refinement(query: Vec, tree: DeviceTree, geometry: Geometry, node: int):
+        if query[1] > 0.0 and tree.node_left[node] < 0:
+            return wp.nan
+        return 0.0
+
+    @dataclass(frozen=True)
+    class FilteredMetric:
+        native = None
+
+        def bind(self, primitive):
+            return replace(Euclidean().bind(primitive), node_filters=(NodeFilter(allowed),),
+                           node_refinements=(NodeRefinement(refinement),))
+
+    dim = primitive.space.dimension
+    points = np.zeros((4, dim), np.float32)
+    points[:, 0] = [1, 2, 3, 4]
+    delta = np.zeros(dim, np.float32)
+    delta[1] = .5
+    index = bvh.build(primitive, make_source(primitive, points, delta),
+                      config=Config(leaf_size_threshold=1))
+    query = bind_radius(index.spec, FilteredMetric(), mode="count")
+    assert query.describe()["components"]["deferred"] == "packed_metadata"
+    points = np.zeros((4, dim), np.float32)
+    points[2, 1] = .25
+    caps = np.array([3, 4, 4, -1], dtype=np.float32)
+    expected = ([3, 3, 0, 0], [1, 1, -1, -1])
+    np.testing.assert_array_equal(jax.jit(query)(index.data, points, caps), expected)
+    np.testing.assert_array_equal(_radius_count_device(query, index.data, points, caps), expected)
+
+
+def test_packed_count_distinguishes_unbounded_root_overflow_from_a_miss():
+    @wp.func
+    def overflow_score(query: wp.vec3, item: PointItem3):
+        return item.a, wp.inf
+
+    @wp.func
+    def overflow_bound(query: wp.vec3, lower: wp.vec3, upper: wp.vec3):
+        return wp.inf
+
+    primitive = Points3()
+    index = bvh.build(primitive, primitive.data([[2.**100, 0., 0.]]))
+    metric = NearestCallbacks(overflow_score, overflow_bound)
+    count = bind_radius(index.spec, metric, mode="count")
+    values, statuses = jax.jit(count)(index.data, np.zeros((2, 3), np.float32), [4., np.inf])
+    np.testing.assert_array_equal(values, [0, 0])
+    np.testing.assert_array_equal(statuses, [0, -1])
 
 
 def test_traversal_validation():
@@ -238,6 +344,41 @@ def test_direct_device_accumulation_and_public_walk():
     np.testing.assert_array_equal(visits, [1, 1, 1])
 
 
+def test_accumulator_tightens_limit_before_testing_a_deferred_leaf():
+    @wp.func
+    def score_with_failure(query: wp.vec3, item: PointItem3):
+        if item.a[0] == 5.0:
+            return item.a, wp.nan
+        return score(query, item)
+
+    @wp.func
+    def tighten(query: wp.vec3, item: PointItem3, point: wp.vec3,
+                value: float, index: int, state: wp.ref[AccumState]):
+        state.limit = value
+        state.count += 1
+
+    primitive = Points3()
+    index = bvh.build(primitive, primitive.data([[1., 0., 0.], [5., 0., 0.]]),
+                      config=Config(leaf_size_threshold=1))
+    accumulator = RadiusAccumulator(AccumState, accum_init, tighten, accum_finish)
+    query = bind_radius(index.spec, NearestCallbacks(score_with_failure, bound),
+                        mode="accumulate", accumulator=accumulator)
+    assert query.describe()["components"]["deferred"] == "recomputed_bound"
+    Geometry = primitive.data_type
+
+    @wp.kernel(module="unique", enable_backward=False)
+    def evaluate(tree: DeviceTree, geometry: Geometry, output: wp.array(dtype=int)):
+        result, status = wp.static(query.device)(wp.vec3(0.0), 25.0, tree, geometry)
+        output[0] = result.count
+        output[1] = status
+
+    device = wp.device_from_jax(jax.devices()[0])
+    tree, geometry = index.data
+    inputs = [device_payload(DeviceTree, tree, device), device_payload(Geometry, geometry, device)]
+    result, = run_kernel(evaluate, 1, inputs, [(2, int)], queries=(query, _POINTER_PROVIDER), device=device)
+    np.testing.assert_array_equal(result, [1, 1])
+
+
 @pytest.mark.parametrize("kind", ["pointer", "vector", "float64", "array", "nested", "empty"])
 def test_knn_candidate_payload_native_layout(kind):
     fields = {
@@ -304,7 +445,8 @@ class ExternalPoints:
         return data._replace(indices=data.indices[ids])
 
 
-def test_external_primitive_and_stack_failure():
+@pytest.mark.parametrize("group_leaves", [False, True])
+def test_external_primitive_and_stack_failure(group_leaves):
     Host = namedtuple("ExternalHost", "vertices indices")
     primitive = ExternalPoints()
     vertices = jnp.array([[0., 0., 0.], [3., 0., 0.], [8., 0., 0.]])
@@ -315,6 +457,9 @@ def test_external_primitive_and_stack_failure():
                                        jnp.array([3., 2.]))
     np.testing.assert_array_equal(values, [2, 1])
     np.testing.assert_array_equal(statuses, [1, 1])
-    limited = bind_radius(index.spec, Euclidean(), mode="count", stack_capacity=1)
-    failed_value, failed_status = limited(index.data, jnp.zeros(3), jnp.inf)
-    assert int(failed_value) == 0 and int(failed_status) == -1
+    limited = bind_radius(index.spec, Euclidean(), mode="count", stack_capacity=1,
+                          group_leaves=group_leaves)
+    assert limited.describe()["components"]["deferred"] == "packed_metadata"
+    points, caps = np.zeros((1, 3), np.float32), np.float32([np.inf])
+    np.testing.assert_array_equal(jax.jit(limited)(index.data, points, caps), ([0], [-1]))
+    np.testing.assert_array_equal(_radius_count_device(limited, index.data, points, caps), ([0], [-1]))

@@ -176,6 +176,9 @@ def _region(data: DiscsData2, slot: int, lower: wp.vec3, upper: wp.vec3) -> bool
     item = _load(data, slot)
     x = wp.min(wp.max(item.center[0], lower[0]), upper[0])
     y = wp.min(wp.max(item.center[1], lower[1]), upper[1])
+    # Clamping leaves the center unchanged when the closed box contains it.
+    if x == item.center[0] and y == item.center[1]:
+        return True
     point = wp.vec2(x, y)
     offset = point - item.center
     squared = wp.dot(offset, offset)

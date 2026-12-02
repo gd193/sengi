@@ -9,19 +9,13 @@ from numpy.typing import NDArray
 import numpy as np
 
 from sengi.metrics.nearest import EndpointOps, EuclideanOps, projected_euclidean
+from sengi.geometry.boxes import box_contains_point
 from sengi.geometry.packing import array_bounds, array_data, array_pack
 from sengi.geometry.space import Space2, Space3
 from sengi.primitives.points.types import PointsData2, PointsData3, PointsArrays2, PointsArrays3, PointItem2, PointItem3
 from sengi.queries.region import RegionIntersectionPolicy
 from sengi.warp.arrays import array_reader
 from sengi.warp.contracts import SpaceSpec, TraversalHints, WarpFunction, WarpType, as_warp_function
-
-
-@wp.func
-def _inside(p: wp.vec3, lo: wp.vec3, hi: wp.vec3) -> bool:
-    return (lo[0] <= p[0] and p[0] <= hi[0] and
-            lo[1] <= p[1] and p[1] <= hi[1] and
-            lo[2] <= p[2] and p[2] <= hi[2])
 
 
 H = TypeVar("H", PointsArrays2, PointsArrays3)
@@ -60,7 +54,7 @@ def _bind(space: SpaceSpec[P], Payload: Callable[..., H], Data: WarpType[D], Ite
     @wp.func
     def intersects(data: Data, slot: int, lo: wp.vec3, hi: wp.vec3) -> bool:
         point = embed(read_point(data.a, slot))
-        return _inside(point, lo, hi)
+        return box_contains_point(point, lo, hi)
 
     @wp.func
     def endpoints(item: Item):
