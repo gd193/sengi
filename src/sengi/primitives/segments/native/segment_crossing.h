@@ -87,6 +87,32 @@ double segment_parameter_residual(wp::vec2 a, wp::vec2 b, wp::vec3 origin,
     return result;
 }
 
+template <bool StoreTimes>
+#if defined(__CUDA_ARCH__)
+__device__ __noinline__
+#else
+inline
+#endif
+wp::vec2 segment_exact_crossing(wp::vec2 a, wp::vec2 b, wp::vec3 origin,
+                                 wp::vec3 direction, bool positive, float lo, float hi) {
+    const auto side = [&](double limit) {
+        const int residual = int(segment_parameter_residual<false>(a, b, origin, direction, limit, false));
+        return positive ? residual : -residual;
+    };
+    if (lo == hi)
+        return side(lo) == 0 ? wp::vec2(StoreTimes ? lo : 0.f, 1.f) : wp::vec2(0.f);
+    if ((wp::isfinite(lo) && side(lo) < 0) || (wp::isfinite(hi) && side(hi) > 0))
+        return wp::vec2(0.f);
+    if constexpr (!StoreTimes)
+        return wp::vec2(0.f, 1.f);
+    const DeterminantEstimate<double> plane{
+        segment_parameter_residual<true>(a, b, origin, direction, 0.0, false), 0.0};
+    const DeterminantEstimate<double> slope{
+        segment_parameter_residual<true>(a, b, origin, direction, 0.0, true), 0.0};
+    const float t = rounded_plane_parameter(plane, slope, side);
+    return wp::vec2(t, wp::isfinite(t) ? 1.f : -1.f);
+}
+
 template <bool HalfOpen, bool StoreTimes>
 #if defined(__CUDA_ARCH__)
 __device__ __noinline__
@@ -95,50 +121,51 @@ inline
 #endif
 wp::vec2 segment_ambiguous_crossing(wp::vec2 a, wp::vec2 b, wp::vec3 origin,
                                     wp::vec3 direction, float lo, float hi) {
-    const double sa = segment_side(a, origin, direction), sb = segment_side(b, origin, direction);
+    const double dx = direction[0], dy = direction[1];
+    const double ax = double(a[0]) - origin[0], ay = double(a[1]) - origin[1];
+    const double bx = double(b[0]) - origin[0], by = double(b[1]) - origin[1];
+    // Differences and products of finite binary32 inputs are within the
+    // normal binary64 range. Allow for their rounding and the subtraction
+    // independently of cancellation in the determinant.
+    constexpr double error_factor = 0x1p-46;
+    const auto signed_side = [&](wp::vec2 endpoint, double x, double y) {
+        const double p = x * dy, q = y * dx;
+        const double side = p - q;
+        return wp::abs(side) > error_factor * (wp::abs(p) + wp::abs(q))
+            ? side : segment_side(endpoint, origin, direction);
+    };
+    const double sa = signed_side(a, ax, ay), sb = signed_side(b, bx, by);
     if constexpr (HalfOpen) {
         if ((sa > 0.0) == (sb > 0.0))
             return wp::vec2(0.f);
     } else if (sa == sb || (sa > 0.0 && sb > 0.0) || (sa < 0.0 && sb < 0.0)) {
         return wp::vec2(0.f);
     }
-    const bool x = wp::abs(direction[0]) >= wp::abs(direction[1]);
-    const double base = x ? origin[0] : origin[1];
-    const double za = double(x ? a[0] : a[1]) - base, zb = double(x ? b[0] : b[1]) - base;
-    const double dz = x ? direction[0] : direction[1];
-    const double p = sa * zb, q = -sb * za;
-    const double denominator = (sa - sb) * dz;
-    const double sign = denominator < 0.0 ? -1.0 : 1.0;
+    const bool positive = sa > sb;
+    const double sign = positive ? 1.0 : -1.0;
+    const double ex = double(b[0]) - a[0], ey = double(b[1]) - a[1];
+    const double p = ax * ey, q = ay * ex, u = dx * ey, v = dy * ex;
     const double permanent = wp::abs(p) + wp::abs(q);
-    const DeterminantEstimate<double> plane{sign * (p + q), 0x1p-44 * permanent};
-    const DeterminantEstimate<double> slope{wp::abs(denominator), 0x1p-44 * wp::abs(denominator)};
-    const auto exact_side = [&](double limit) {
-        const int residual = int(segment_parameter_residual<false>(a, b, origin, direction, limit, false));
-        return sa > sb ? residual : -residual;
-    };
-    const auto bounded_side = [&](double limit) {
-        const int result = compare_plane_parameter(plane, slope, limit);
-        return result != 0 ? result : exact_side(limit);
-    };
-    if (lo == hi)
-        return bounded_side(lo) == 0 ? wp::vec2(StoreTimes ? lo : 0.f, 1.f) : wp::vec2(0.f);
-    if ((wp::isfinite(lo) && bounded_side(lo) < 0) || (wp::isfinite(hi) && bounded_side(hi) > 0))
+    const double velocity_permanent = wp::abs(u) + wp::abs(v);
+    const DeterminantEstimate<double> plane{sign * (p - q), error_factor * permanent};
+    const DeterminantEstimate<double> slope{sign * (u - v), error_factor * velocity_permanent};
+    const bool finite_lo = wp::isfinite(lo), finite_hi = wp::isfinite(hi);
+    const int lower = finite_lo ? compare_plane_parameter(plane, slope, double(lo)) : 1;
+    const int upper = finite_hi ? compare_plane_parameter(plane, slope, double(hi)) : -1;
+    if (lower < 0 || upper > 0)
         return wp::vec2(0.f);
-    if constexpr (!StoreTimes)
-        return wp::vec2(0.f, 1.f);
-    if (wp::abs(plane.value) > 0.5 * permanent) {
-        const double t = plane.value / slope.value;
-        const double allowance = 0x1p-41 * wp::abs(t);
-        const float rounded = float(t - allowance);
-        if (rounded == float(t + allowance))
-            return wp::vec2(rounded, wp::isfinite(rounded) ? 1.f : -1.f);
+    if (lower != 0 && upper != 0) {
+        if constexpr (!StoreTimes)
+            return wp::vec2(0.f, 1.f);
+        if (wp::abs(plane.value) > 0.5 * permanent && slope.value > 0.5 * velocity_permanent) {
+            const double t = plane.value / slope.value;
+            const double allowance = 0x1p-41 * wp::abs(t);
+            const float rounded = float(t - allowance);
+            if (rounded == float(t + allowance))
+                return wp::vec2(rounded, wp::isfinite(rounded) ? 1.f : -1.f);
+        }
     }
-    const DeterminantEstimate<double> exact_plane{
-        segment_parameter_residual<true>(a, b, origin, direction, 0.0, false), 0.0};
-    const DeterminantEstimate<double> velocity{
-        segment_parameter_residual<true>(a, b, origin, direction, 0.0, true), 0.0};
-    const float t = rounded_plane_parameter(exact_plane, velocity, exact_side);
-    return wp::vec2(t, wp::isfinite(t) ? 1.f : -1.f);
+    return segment_exact_crossing<StoreTimes>(a, b, origin, direction, positive, lo, hi);
 }
 
 template <bool HalfOpen, bool StoreTimes, typename Ray, typename Data>
@@ -164,81 +191,65 @@ CUDA_CALLABLE inline wp::vec2 segment_intersection(const Ray &ray, float minimum
         return wp::vec2(0.f, 0.f);
     const bool interior =
         (fa > shared_error && fb < -shared_error) || (fa < -shared_error && fb > shared_error);
-    const auto refine = [&] {
-        return segment_ambiguous_crossing<HalfOpen, StoreTimes>(
-            a, b, origin, direction, minimum, maximum);
-    };
-    if (!interior)
-        return refine();
-
-    const bool vertical = a[0] == b[0];
-    const bool axial = vertical || a[1] == b[1];
-    constexpr float rounding = 0x1p-20f;
-    float plane, scale, plane_error, scale_error;
-    if (axial) {
-        // The fixed coordinate cancels the edge length from the interval test.
-        const float delta = vertical ? fax : fay;
-        const float speed = vertical ? direction[0] : direction[1];
-        plane = speed < 0.f ? -delta : delta;
-        scale = wp::abs(speed);
-        plane_error = rounding * wp::abs(delta) + 1.e-37f;
-        scale_error = 0.f;
-    } else {
+    // Certify the original interval expressions; uncertain signs,
+    // bounds and overflow retain the double predicate.
+    bool certified = false;
+    if (interior) {
         const float ex = b[0] - a[0], ey = b[1] - a[1];
         const float dp = direction[0] * ey, dq = direction[1] * ex;
         const float np = fax * ey, nq = fay * ex;
         const float sign = fa < 0.f ? -1.f : 1.f;
-        plane = sign * (np - nq);
-        scale = sign * (dp - dq);
-        // The translated endpoint magnitudes bound the edge components.
-        plane_error = rounding * (wp::abs(np) + wp::abs(nq)) + 2.f * padding;
-        scale_error = rounding * (wp::abs(dp) + wp::abs(dq)) + 2.f * padding;
-    }
-    if (!(scale > scale_error) || !wp::isfinite(plane_error))
-        return refine();
-    const auto side = [&](float limit) {
-        const float residual = fma(-limit, scale, plane);
-        const float error = (plane_error + wp::abs(limit) * scale_error) *
-                                (1.f + rounding) +
-                            rounding * wp::abs(residual) + 1.e-37f;
-        return residual > error ? 1 : residual < -error ? -1 : 0;
-    };
-    const int lower = minimum == -INFINITY ? 1 : side(minimum);
-    const int upper = maximum == INFINITY ? -1 : side(maximum);
-    if (lower < 0 || upper > 0)
-        return wp::vec2(0.f);
-    if (lower == 0 || upper == 0)
-        return refine();
-    if constexpr (!StoreTimes)
-        return wp::vec2(0.f, 1.f);
-
-    double numerator, denominator;
-    if (axial) {
-        const float delta = vertical ? fax : fay;
-        numerator = vertical ? double(a[0]) - origin[0] : double(a[1]) - origin[1];
-        denominator = vertical ? direction[0] : direction[1];
-        if (double(delta) == numerator && scale >= 0x1p-126f && wp::abs(delta) >= 0x1p-126f) {
-            const float t = delta / static_cast<float>(denominator);
-            if (wp::isfinite(t) && wp::abs(t) >= 0x1p-126f)
-                return wp::vec2(t, 1.f);
+        const float scale = sign * (dp - dq), numerator = sign * (np - nq);
+        const float ed = 9.5367431640625e-7f * (wp::abs(dp) + wp::abs(dq)) +
+                         4.70197740328915e-38f * (wp::abs(direction[0]) + wp::abs(direction[1]) +
+                                                  wp::abs(ex) + wp::abs(ey) + 1.f);
+        const float en =
+            9.5367431640625e-7f * (wp::abs(np) + wp::abs(nq)) +
+            4.70197740328915e-38f * (wp::abs(fax) + wp::abs(fay) + wp::abs(ex) + wp::abs(ey) + 1.f);
+        if (scale > ed) {
+            const float low = minimum * scale, high = maximum * scale;
+            const float el = en + wp::abs(minimum) * ed +
+                             2.384185791015625e-7f * (wp::abs(numerator) + wp::abs(low)) +
+                             4.70197740328915e-38f * (wp::abs(minimum) + scale + 1.f);
+            const float eh = en + wp::abs(maximum) * ed +
+                             2.384185791015625e-7f * (wp::abs(numerator) + wp::abs(high)) +
+                             4.70197740328915e-38f * (wp::abs(maximum) + scale + 1.f);
+            certified = (minimum == -INFINITY || numerator - low > el) &&
+                        (maximum == INFINITY || high - numerator > eh);
+            if (certified && !StoreTimes)
+                return wp::vec2(0.f, 1.f);
         }
-    } else {
-        const double ex = double(b[0]) - a[0], ey = double(b[1]) - a[1];
-        const double ax = double(a[0]) - origin[0], ay = double(a[1]) - origin[1];
-        numerator = ax * ey - ay * ex;
-        denominator = double(direction[0]) * ey - double(direction[1]) * ex;
     }
-    const double t = numerator / denominator;
-    if (axial) {
-        // Binary64 subtraction and division both round to nearest. If
-        // their enclosure meets a binary32 midpoint, resolve it from
-        // the input-coordinate determinants.
-        const double error = 0x1p-50 * wp::abs(t);
-        if (float(t - error) != float(t + error))
-            return refine();
+    if (certified && StoreTimes) {
+        const bool vertical = a[0] == b[0], horizontal = a[1] == b[1];
+        if (vertical || horizontal) {
+            const double edge = double(vertical ? b[1] : b[0]) - double(vertical ? a[1] : a[0]);
+            // Only exact FP64 power-of-two factors cancel without rounding.
+            uint64_t bits;
+            memcpy(&bits, &edge, 8);
+            if ((bits & 0x7fffffffffffffffull) != 0 && (bits & 0x000fffffffffffffull) == 0) {
+                const double offset =
+                    double(vertical ? a[0] : a[1]) - double(vertical ? origin[0] : origin[1]);
+                const float component = vertical ? direction[0] : direction[1];
+                const float offset32 = static_cast<float>(offset);
+                const float result =
+                    double(offset32) == offset && wp::abs(component) >= 1.1754943508222875e-38f
+                        ? offset32 / component
+                        : static_cast<float>(offset / double(component));
+                if (wp::isfinite(result) && wp::abs(result) >= 1.1754943508222875e-38f)
+                    return wp::vec2(result, 1.f);
+            }
+            // Other axis-aligned times need an explicit rounding decision.
+            certified = false;
+        }
     }
-    const float rounded = float(t);
-    return wp::vec2(rounded, wp::isfinite(rounded) ? 1.f : -1.f);
+    if (!certified)
+        return segment_ambiguous_crossing<HalfOpen, StoreTimes>(a, b, origin, direction, minimum, maximum);
+    const double ex = double(b[0]) - a[0], ey = double(b[1]) - a[1];
+    const double ax = double(a[0]) - origin[0], ay = double(a[1]) - origin[1];
+    const double denominator = double(direction[0]) * ey - double(direction[1]) * ex;
+    const float t = float((ax * ey - ay * ex) / denominator);
+    return wp::vec2(t, wp::isfinite(t) ? 1.f : -1.f);
 }
 
 template <typename Ray, typename Data>

@@ -106,9 +106,10 @@ Bunny and Armadillo, accepted FP32 crossing times had median error about
 These figures describe the measured workload. The enclosure controls
 interval eligibility, and its width depends on the projected geometry.
 
-For ambiguous Segments2 intersections, depth interpolation reuses the
-signed endpoint projections. Input-coordinate determinants refine
-uncertain interval and time-rounding decisions.
+Segments2 filters containment and interval eligibility in FP32, then
+recomputes ambiguous determinants from the input coordinates in FP64.
+Compensated endpoint signs and exact determinant residuals resolve
+uncertain containment, interval and time-rounding decisions.
 
 Ray origins and directions must have matching batch shapes. Ray interval
 bounds and excluded face IDs broadcast over that shape.
