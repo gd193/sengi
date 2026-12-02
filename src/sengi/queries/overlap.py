@@ -37,7 +37,7 @@ def _make_overlap(primitive, stack_capacity, block_dim):
     Vec, Geometry = primitive.space.point_type, primitive.data_type
     embed_point = primitive.space.embed_point
     Context = make_struct("OverlapContext", {"lower": wp.vec3, "upper": wp.vec3, "geometry": Geometry})
-    State = make_struct("OverlapState", {"limit": float, "failed": bool, "stop": bool, "hit": int})
+    State = make_struct("OverlapState", {"failed": bool, "stop": bool, "hit": int})
 
     @wp.func
     def bounds(ctx: Context, lo: wp.vec3, hi: wp.vec3, state: wp.ref[State]):

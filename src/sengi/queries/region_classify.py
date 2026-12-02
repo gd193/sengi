@@ -100,4 +100,5 @@ def _make_region_classify(primitive, region_policy, classify_policy, *,
                       outputs, body, {"classify_region": classify_region}, block_dim, abi=TRAVERSAL_ABI, device=classify_region, groups=(("meta", Meta),),
                       metadata_host_type=metadata_host_type,
                       native_providers=(region_policy, classify_policy),
-                      components=(("intersection", "exact_policy"), ("classification", "policy")))
+                      components=(("intersection", "exact_policy"), ("classification", "policy"),
+                                  ("region_scheduling", dict(exact.components)["scheduling"])))
