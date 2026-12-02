@@ -16,9 +16,6 @@ from sengi.boundary.data import BoundaryPreparationPrimitive, SilhouetteFeatureD
 from sengi.boundary.classification import ClassificationDevicePrimitive
 from sengi.boundary.sampling import SamplingDevicePrimitive
 from sengi.metrics.robin import RobinGeometryDevicePrimitive
-from sengi.primitives import points, triangles
-from sengi.primitives.points import types as point_types
-from sengi.primitives.triangles import types as triangle_types
 from sengi.boundary.prepare import prepare_boundary as prepare_index_boundary
 from sengi.boundary.robin import prepare_robin
 from sengi.boundary.sampling import prepare_boundary_sample
@@ -124,8 +121,7 @@ def prepare(geometry, *, builder="sah", leaf_size=4, metadata=None):
         source = primitive.data(arrays["starts"], arrays["ends"])
     config = Config(leaf_size_threshold=leaf_size)
     if builder == "sah" and geometry.primitive in ("triangles", "points2", "points3"):
-        modules = (triangles, triangle_types) if geometry.primitive == "triangles" else (points, point_types)
-        index, cache_status = sah_cache.cached_index(geometry.primitive, primitive, source, arrays, config, modules)
+        index, cache_status = sah_cache.cached_index(primitive, source, config)
     else:
         index = bvh.build(primitive, source, config=config, builder=builder)
         cache_status = None
