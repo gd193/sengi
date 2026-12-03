@@ -1,12 +1,15 @@
 """Resident Warp launches timed with CUDA graph events."""
 
 from dataclasses import dataclass
+from time import perf_counter
 
 import jax
 import numpy as np
 import warp as wp
 from warp.types import is_array
 
+from benchmarks.execution import launches_for
+from benchmarks.gpu import sm_clock
 from sengi.bvh.device_tree import validate_packed_node_layout
 from sengi.warp.arrays import validate_device_array
 
@@ -54,41 +57,58 @@ def bind_kernel(kernel, parameters, inputs, size, device, block_dim, shapes=None
     return Launch(kernel, resident, outputs, size, device, block_dim)
 
 
-def measure(launch, options):
+def measure(launch, options, *, estimate_launches=False, record_clocks=False):
     device = launch.device
     if not device.is_cuda:
         raise ValueError("resident query timing requires a CUDA GPU")
-    samples = []
+    launches = options.launches
     with wp.ScopedDevice(device):
+        start, stop = wp.Event(enable_timing=True), wp.Event(enable_timing=True)
         for _ in range(max(1, options.warmups)):
             launch()
+        if estimate_launches:
+            wp.record_event(start)
+            launch()
+            wp.record_event(stop)
+            wp.synchronize_event(stop)
+            launches = launches_for(wp.get_event_elapsed_time(start, stop))
         with wp.ScopedCapture(device=device) as capture:
-            for _ in range(options.launches):
+            for _ in range(launches):
                 launch()
         wp.capture_launch(capture.graph)
         wp.synchronize_device(device)
-        start, stop = wp.Event(enable_timing=True), wp.Event(enable_timing=True)
-        for _ in range(options.repeats):
+        end_warmup = perf_counter() + 0.3
+        while perf_counter() < end_warmup:
+            wp.capture_launch(capture.graph)
+            wp.synchronize_device(device)
+
+        # Queue all the events together to avoid host gaps between samples.
+        clock_before = sm_clock(device.uuid) if record_clocks else None
+        events = [
+            (wp.Event(enable_timing=True), wp.Event(enable_timing=True))
+            for _ in range(options.repeats)
+        ]
+        for start, stop in events:
             wp.record_event(start)
             wp.capture_launch(capture.graph)
             wp.record_event(stop)
-            wp.synchronize_event(stop)
-            samples.append(wp.get_event_elapsed_time(start, stop) / options.launches)
-    return tuple(array.numpy() for array in launch.outputs), samples
+        wp.synchronize_event(events[-1][1])
+        clock_after = sm_clock(device.uuid) if record_clocks else None
+        samples = [wp.get_event_elapsed_time(a, b) / launches for a, b in events]
 
-
-def describe(launch, options):
-    device = launch.device
-    return {
+    metadata = {
         "device": str(device),
         "device_model": device.name,
         "timing_scope": "resident kernel",
         "instrumentation": "CUDA graph events",
         "block_dim": launch.block_dim,
-        "launches": options.launches,
+        "launches": launches,
         "repeats": options.repeats,
         "warmups": max(1, options.warmups),
     }
+    if record_clocks:
+        metadata["sm_clock_mhz"] = [clock_before, clock_after]
+    return tuple(array.numpy() for array in launch.outputs), samples, metadata
 
 
 def dtypes(arrays):

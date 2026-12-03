@@ -12,9 +12,76 @@ python -m benchmarks run --suite boundary --binaries /work/bin --output /work/bo
 python -m benchmarks report /work/baseline /work/candidate
 ```
 
-The default unfiltered run selects `full`. It combines the seven non-opt-in presets below in one process, measures identical cases once, and shares each geometry build across its queries for each adapter. It retains every mesh tier, the 8,192-query triangle batches, the full point kNN sweep, and the saturation batches up to 131,072. The full suite has a 20-minute end-to-end budget on a lab RTX 3090 with prepared assets and reference binaries. For the full suite the Linux CLI sends SIGTERM to the process group at 19m 50s and allows up to ten seconds for cleanup and a partial report. Targeted runs can be timed separately. Use a fresh directory on local storage for wall measurements. The default timing schedule uses one warmup, one launch per timed sample, and three samples. Graph-based adapters also replay the graph once before timing.
+The default unfiltered run selects `full`. It combines the seven non-opt-in presets below in one process, measures identical cases once, and shares each geometry build across its queries for each adapter. It retains every mesh tier, the 8,192-query triangle batches, the full point kNN sweep, and the saturation batches up to 131,072. The full suite has a 20-minute end-to-end budget on a lab RTX 3090 with prepared assets and reference binaries. For the full suite the Linux CLI sends SIGTERM to the process group at 19m 50s and allows up to ten seconds for cleanup and a partial report. Targeted runs can be timed separately. Use a fresh directory on local storage for wall measurements. The default timing schedule uses one warmup, one launch per timed sample, and three samples. The Sengi and Warp adapters replay each captured graph for about 300 ms before recording consecutive CUDA event samples.
 
 The smoke run samples queries near a sphere and checks nearest neighbors on points. It can use Sengi on its own. Build the independent libraries before timing them. A full run includes reasons for skipped adapter/query pairs. A missing explicitly selected adapter, an execution failure, a pending execution, an unexpected mismatch, or an unexpected pass of a listed comparison produces a nonzero exit code. A report can be generated for a partial run. Reports require the GPU-only run format because older records could certify results using host-computed answers. [Building and selecting the reference libraries](../benchmarks/references/README.md)
+
+## Timing a changed kernel
+
+From the repository root in the lab environment, record the main commit once,
+then look up or measure the current working tree.
+
+```sh
+export PYTHONPATH=src:.
+python -m benchmarks changed --record-baseline --base main --binaries /path/to/reference/bin
+python -m benchmarks ledger
+python -m benchmarks changed --codegen-only
+python -m benchmarks changed --runs 3
+python -m benchmarks changed --runs 3 --output /path/to/report
+```
+
+The default base is the merge base with local `main`. Baselines live under
+`/local00/bioinf/volkmann/sengi-baselines/<commit>/` and include the GPU 0
+UUID, driver, CUDA toolkit and package versions. The GPU 1 codegen pass loads
+each full-suite Sengi kernel with its normal launch block size. It uses
+`cuobjdump` on Warp's resident cubins and compares machine instructions and
+resource usage. The codegen report includes registers, stack bytes, local
+load/store instruction counts and the instruction count. Spill bytes are
+marked unavailable when the cubin cannot distinguish spills from explicitly
+allocated local arrays.
+
+Only cases mapped to changed or new kernels enter timing. Each run is a
+separate process on GPU 0 under the shared timing lock. It takes five samples
+after three launches and steady-state graph warmup. The stored baseline
+median selects one launch per sample at 1 ms or above, four at 0.25 ms or
+above, and 32 below that. Three run medians over the baseline by more than
+the larger of 3% and twice the baseline MAD confirm a regression. If a
+control drifts by over 1%, the command re-times the affected cases on the base
+commit and uses those medians and MADs. The JSON includes GPU SM clocks
+around the samples. A case whose answers differ from the stored digests is
+checked against stored GPU reference outputs using the suite's validation
+and reviewed mismatch list. A changed output without usable reference
+arrays is reported as unverified. A regression, a new mismatch, or an
+unverified output change produces a nonzero exit status.
+
+The lab CLI defaults to the shared Warp, JAX and asset caches under
+`/local00/bioinf/volkmann/sengi-cache/` and to the SAH cache shared by the
+repository's `asset/sah` link. The existing cache environment variables can
+override these paths. Baseline recording keeps outputs and reference outputs
+within 20 GB. If estimated output storage exceeds the budget, it keeps full
+arrays for Bunny and Armadillo and digests for other cases.
+
+The ledger uses a temporary Git index to hash tracked and unignored untracked
+files. Benchmark JSON and CSV live under
+`/local00/bioinf/volkmann/sengi-ledger/<tree>/<environment>/`. The timing
+command reuses an existing report for the same source, environment, base and
+run count. Use `--output` to copy the report to another directory.
+
+```sh
+export CUDA_VISIBLE_DEVICES=1 XLA_PYTHON_CLIENT_PREALLOCATE=false
+export WARP_CACHE_PATH=/local00/bioinf/volkmann/sengi-cache/warp
+export JAX_COMPILATION_CACHE_DIR=/local00/bioinf/volkmann/sengi-cache/jax
+export SENGI_ASSET_CACHE=/local00/bioinf/volkmann/sengi-cache/assets
+export SENGI_SAH_CACHE=/system/user/publicwork/volkmann/sengi-sah-cache
+python -m benchmarks targeted-tests --base main
+SENGI_TEST_LEDGER=targeted python -m pytest $(python -m benchmarks targeted-tests --base main)
+SENGI_TEST_LEDGER=full python -m pytest
+```
+
+The selector follows Python imports and declared or transitive native
+headers and always includes the architecture test. Unknown dependencies
+can select the full test suite. Set `SENGI_TEST_LEDGER` to record the
+selected tests and their counts and duration.
 
 ## Choosing the comparison
 

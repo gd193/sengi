@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from time import monotonic
@@ -80,6 +81,18 @@ def main(argv=None, *, deadline=None):
     )
     report.add_argument("runs", nargs="+", type=Path)
     report.add_argument("--output", type=Path)
+    changed = commands.add_parser("changed", help="time only cases with changed Sengi codegen")
+    mode = changed.add_mutually_exclusive_group()
+    mode.add_argument("--record-baseline", action="store_true")
+    mode.add_argument("--codegen-only", action="store_true")
+    changed.add_argument("--base")
+    changed.add_argument("--runs", type=positive, default=3)
+    changed.add_argument("--binaries", type=Path, default=Path("output/benchmarks/bin"))
+    changed.add_argument("--output", type=Path)
+    changed.add_argument("--force-drift", action="store_true", help=argparse.SUPPRESS)
+    commands.add_parser("ledger", help="look up work recorded for the current tree")
+    targeted = commands.add_parser("targeted-tests", help="list test files affected by a source change")
+    targeted.add_argument("--base")
     args = parser.parse_args(argv)
     if (
         args.command == "run"
@@ -105,6 +118,18 @@ def main(argv=None, *, deadline=None):
             ],
         )
     try:
+        if args.command == "changed":
+            from benchmarks.changed import main as changed_main
+
+            return changed_main(args)
+        if args.command == "ledger":
+            from benchmarks.ledger import lookup
+
+            return lookup()
+        if args.command == "targeted-tests":
+            from benchmarks.targeted import print_tests
+
+            return print_tests(args.base)
         if args.command == "report":
             if len(args.runs) > 2:
                 parser.error("report takes one or two run directories")
@@ -116,6 +141,10 @@ def main(argv=None, *, deadline=None):
             records = write_report(args.runs, path, fp32_only=args.fp32_only)
             print(f"{len(records)} executions: {path}")
             return 0
+        from benchmarks.gpu import LAB, cache_defaults
+
+        if args.command == "run" and LAB.is_dir():
+            cache_defaults()
         os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
         from benchmarks import assets, cases, runner, workloads
 
@@ -149,7 +178,7 @@ def main(argv=None, *, deadline=None):
                 )
             return 0
         return runner.run(args, jobs)
-    except (ValueError, OSError, KeyError) as exc:
+    except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as exc:
         parser.exit(2, f"{parser.prog}: {exc}\n")
 
 

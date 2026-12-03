@@ -1,0 +1,130 @@
+"""Fingerprint the cubins emitted by Warp for the suite's launch bindings."""
+
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from benchmarks.results import digest, file_hash, write_json
+
+STATS = ("registers", "stack_bytes", "spill_bytes", "local_loads", "local_stores", "instructions")
+_FUNCTION = re.compile(r"^\s*Function\s+:?\s*(\w+):?\s*$")
+_INSTRUCTION = re.compile(r"^\s*/\*[0-9a-fA-F]+\*/\s+(.+?);")
+_ENCODING = re.compile(r"/\*\s*(0x[0-9a-fA-F]{16})\s*\*/")
+
+
+def cuobjdump():
+    path = shutil.which("cuobjdump") or Path(sys.executable).with_name("cuobjdump")
+    if not Path(path).is_file():
+        raise ValueError("cuobjdump is required to inspect Warp cubins")
+    return str(path)
+
+
+def inspect_cubin(path):
+    tool = cuobjdump()
+    output = subprocess.check_output(
+        [tool, "--dump-resource-usage", "--dump-sass", str(path)], text=True
+    )
+    resources = {}
+    code = {}
+    name = None
+    for line in output.splitlines():
+        if match := _FUNCTION.match(line):
+            name = match[1].removeprefix(":").strip().rstrip(":")
+        if not name:
+            continue
+        if "REG:" in line:
+            resources[name] = {key: int(value) for key, value in re.findall(r"(\w+(?:\[\d+\])?)\s*:\s*(\d+)", line)}
+        if match := _INSTRUCTION.match(line):
+            instructions, encodings = code.setdefault(name, ([], []))
+            instructions.append(match[1].split())
+        if match := _ENCODING.search(line):
+            if name in code:
+                code[name][1].append(match[1])
+    if not code or not resources:
+        raise ValueError(f"could not read SASS and resource records from {path}")
+    # Machine encodings retain scheduling bits and relative branches. Symbol
+    # names, printed instruction addresses and build paths never enter the hash.
+    kernels = []
+    for name, usage in resources.items():
+        instructions, encodings = code[name]
+        if len(encodings) != 2 * len(instructions):
+            raise ValueError(f"incomplete instruction encodings in {path} for {name}")
+        operations = [next(word for word in insn if not word.startswith("@")) for insn in instructions]
+        kernels.append({
+            "sass": digest(encodings),
+            "resources": usage,
+            "registers": usage["REG"],
+            "stack_bytes": usage["STACK"],
+            # Resource records expose the stack and local allocations, which may
+            # contain explicit arrays as well as spills. They cannot separate them.
+            "spill_bytes": 0 if usage["STACK"] == usage["LOCAL"] == 0 else None,
+            "local_loads": sum(op.split(".")[0] == "LDL" for op in operations),
+            "local_stores": sum(op.split(".")[0] == "STL" for op in operations),
+            "instructions": len(instructions),
+        })
+    # Unique Warp modules contain one array entry and any out-of-line helpers.
+    # Include helpers in the fingerprint and resource report if the compiler
+    # emits them.
+    return sorted(kernels, key=lambda kernel: kernel["sass"])
+
+
+def load_kernels(calls, device):
+    import warp as wp
+
+    loaded = set()
+    for call in calls:
+        key = call.kernel.module, call.block_dim
+        if key not in loaded:
+            wp.load_module(call.kernel.module, device=device, block_dim=call.block_dim)
+            loaded.add(key)
+
+
+def fingerprints(jobs, options):
+    import json
+    import warp as wp
+
+    from benchmarks.adapters import sengi
+    from sengi import bvh
+
+    device = wp.get_device(options.device)
+    calls = {}
+    mapping = {}
+    for cid, (case, primitive, _, support) in jobs.items():
+        if support["sengi"]:
+            continue
+        # The remaining parameters prepare data or select output shapes only.
+        params = {
+            k: v for k, v in case.parameters.items()
+            if k in {"k", "cache_bounds", "packed_nodes", "group_leaves", "count_limit"}
+        }
+        label = f"{primitive}/{case.query}/{case.metric}"
+        if params:
+            label += "/" + json.dumps(params, sort_keys=True, separators=(",", ":"))
+        mapping[cid] = label
+        if label not in calls:
+            calls[label] = sengi.launch_query(case, bvh.IndexSpec(sengi.PRIMITIVES[primitive]), options.block_dim)
+
+    load_kernels(calls.values(), device)
+    kernels = {}
+    inspected = {}
+    for label, call in calls.items():
+        module = call.kernel.module
+        identifier = module.get_module_identifier(block_dim=call.block_dim)
+        if identifier not in inspected:
+            folder = Path(wp.config.kernel_cache_dir) / identifier
+            paths = list(folder.glob(f"{identifier}.sm{device.get_cuda_compile_arch()}*.cubin"))
+            if len(paths) != 1:
+                raise ValueError(f"expected one Warp cubin for {label} in {folder}, found {paths}")
+            cubin = paths[0]
+            key = digest([file_hash(cubin), file_hash(Path(__file__)), cuobjdump()])
+            cached = Path(wp.config.kernel_cache_dir).parent / "sass" / f"{key}.json"
+            if cached.is_file():
+                inspection = json.loads(cached.read_text())
+            else:
+                inspection = inspect_cubin(cubin)
+                write_json(cached, inspection)
+            inspected[identifier] = inspection
+        kernels[label] = inspected[identifier]
+    return {"cases": mapping, "kernels": kernels}

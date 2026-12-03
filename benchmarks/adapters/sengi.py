@@ -46,7 +46,7 @@ from sengi.queries.results import ResultPolicy
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query, struct_arrays
 
 from . import sah_cache
-from ._timing import bind_kernel, describe, dtypes, measure
+from ._timing import bind_kernel, dtypes, measure
 
 @wp.func
 def _squared_units(value: float):
@@ -313,10 +313,25 @@ def _composed_kernel(call, geometry, query, point_type, result_type):
     )
 
 
+def launch_query(case, spec, block_dim=None):
+    """Bind the exact array kernel used by the resident benchmark."""
+    call = bound_query(case, spec, block_dim)
+    query = case.query
+    if query == "closest_silhouette":
+        return call.query
+    if query == "star_radius":
+        feature = call.silhouette.query
+        return _composed_kernel(call, feature.primitive, query, feature.ops.query_type, wp.float32)
+    if query == "radius_accumulate":
+        return _composed_kernel(call, call.primitive, query, call.ops.query_type, wp.float32)
+    if query == "nearest_selected":
+        return _composed_kernel(call, call.primitive, query, call.ops.query_type, call.result_policy.result_type)
+    return call
+
+
 def kernel_inputs(case, index, inputs, *, block_dim=None, boundary=None, sampling=None, robin=None):
     query = case.query
-    block = block_dim or _BLOCK_DIMS[query]
-    call = bound_query(case, index.spec, block)
+    call = launch_query(case, index.spec, block_dim)
     tree, geometry = index.data
     metadata, shapes = (), None
     values = [
@@ -333,7 +348,6 @@ def kernel_inputs(case, index, inputs, *, block_dim=None, boundary=None, samplin
             width = case.parameters.get("k", 4)
         shapes = ((n, width), (n, width), (n,), (n,))
     if query == "closest_silhouette":
-        call = call.query
         geometry = boundary.silhouette
         tree = replace(
             tree,
@@ -342,13 +356,7 @@ def kernel_inputs(case, index, inputs, *, block_dim=None, boundary=None, samplin
             prim_ids=geometry.feature_refs,
         )
     elif query == "star_radius":
-        feature = call.silhouette.query
-        call = _composed_kernel(call, feature.primitive, query, feature.ops.query_type, wp.float32)
         geometry = boundary.silhouette
-    elif query == "radius_accumulate":
-        call = _composed_kernel(call, call.primitive, query, call.ops.query_type, wp.float32)
-    elif query == "nearest_selected":
-        call = _composed_kernel(call, call.primitive, query, call.ops.query_type, call.result_policy.result_type)
     elif query in ("classify_point", "classify_box"):
         metadata = (boundary.core,)
     elif query == "sample_boundary":
@@ -388,7 +396,7 @@ def _query_precision(case, primitive):
     return "float32"
 
 
-def execute(geometry, jobs, options):
+def execute(geometry, jobs, options, *, launches=None, record_clocks=False):
     if not jobs:
         return
     device = wp.get_device(options.device)
@@ -423,7 +431,11 @@ def execute(geometry, jobs, options):
             launch = bind_kernel(
                 call.kernel, call.kernel_arguments, inputs, case.batch_size, device, call.block_dim, shapes
             )
-            arrays, samples = measure(launch, options)
+            count = options.launches if launches is None else launches.get(job.key)
+            arrays, samples, timing = measure(
+                launch, replace(options, launches=count or options.launches),
+                estimate_launches=count is None, record_clocks=record_clocks,
+            )
             if case.query == "nearest_selected":
                 selected, status = arrays
                 arrays = (
@@ -434,7 +446,7 @@ def execute(geometry, jobs, options):
                 )
             outputs = dict(zip(CATALOG[case.query].outputs, arrays, strict=True))
             metadata = dict(
-                describe(launch, options),
+                timing,
                 **preparation,
                 builder=options.builder,
                 jax_device_id=jax_device.id,

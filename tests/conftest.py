@@ -1,6 +1,7 @@
 """Small, shared geometry fixtures for backend integration tests."""
 from __future__ import annotations
 
+import os
 from typing import NamedTuple
 
 import numpy as np
@@ -8,6 +9,10 @@ import pytest
 import trimesh
 
 import jax.numpy as jnp
+
+
+if os.environ.get("SENGI_TEST_LEDGER") is not None:
+    pytest_plugins = ("benchmarks.pytest_ledger",)
 
 
 

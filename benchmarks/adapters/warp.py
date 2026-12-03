@@ -7,7 +7,7 @@ from time import perf_counter
 import numpy as np
 import warp as wp
 
-from ._timing import bind_kernel, describe, dtypes, measure
+from ._timing import bind_kernel, dtypes, measure
 
 
 def _kernel(function):
@@ -356,6 +356,12 @@ _BINDINGS = {
 }
 
 
+def preload(device):
+    """Populate Warp's cache for every reference launch block size."""
+    for block_dim in {block for _, _, _, block in _BINDINGS.values()}:
+        wp.load_module(_native_closest_point[0].module, device=device, block_dim=block_dim)
+
+
 def support(case, primitive, closed):
     if primitive != "triangles" or case.query not in _BINDINGS:
         return "Warp Mesh has no equivalent binding for this query and primitive"
@@ -413,7 +419,7 @@ def execute(geometry, jobs, options):
         launch = bind_kernel(
             kernel, parameters, inputs, job.case.batch_size, device, options.block_dim or block
         )
-        arrays, samples = measure(launch, options)
+        arrays, samples, timing = measure(launch, options)
         if job.case.query == "nearest_selected":
             selected, status = arrays
             arrays = selected["point"], selected["distance"], selected["id"], status
@@ -425,7 +431,7 @@ def execute(geometry, jobs, options):
             else "float32"
         )
         metadata = dict(
-            describe(launch, options),
+            timing,
             build_ms=build_ms,
             build_scope=("CPU SAH build including device transfers" if options.builder == "sah"
                          else "GPU LBVH build from resident geometry"),

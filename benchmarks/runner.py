@@ -11,6 +11,7 @@ import platform
 import subprocess
 import tomllib
 from collections import Counter, defaultdict
+from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
 
@@ -267,25 +268,42 @@ def save_measurement(
     return status
 
 
+def fixture_key(case):
+    point_fixture = (
+        case.geometry in workloads.BUILTINS and case.workload in workloads.POINT_WORKLOADS
+    )
+    return (
+        case.geometry, case.size,
+        case.seed if point_fixture else 73,
+        case.workload if point_fixture else "gaussian",
+    )
+
+
+def load_fixture(key, *, root=None, cache=None):
+    name, size, seed, workload = key
+    if name in workloads.BUILTINS:
+        return workloads.builtin_geometry(name, size, seed=seed, workload=workload)
+    return assets.load_geometry(name, size, root=root, cache=cache)
+
+
+def make_jobs(cases_by_id, geometry):
+    batches = {}
+    for cid, case in cases_by_id.items():
+        spec = asdict(case)
+        if case.query == "knn":
+            spec["parameters"].pop("k", None)
+        input_id = digest(spec)
+        if input_id not in batches:
+            batches[input_id] = workloads.make_inputs(case, geometry)
+        yield Job(case, batches[input_id], cid)
+
+
 def execute_group(root, group, geometry, options, resume):
     geo_hash = store_arrays(root, geometry.arrays)
-    batches = {}
-    knn_inputs = {}
-    for item, case in group:
-        if item["case_id"] in batches:
-            continue
-        if case.query == "knn":
-            spec = asdict(case)
-            spec["parameters"].pop("k", None)
-            input_id = digest(spec)
-            if input_id not in knn_inputs:
-                arrays = workloads.make_inputs(case, geometry)
-                knn_inputs[input_id] = arrays, store_arrays(root, arrays)
-            arrays, key = knn_inputs[input_id]
-        else:
-            arrays = workloads.make_inputs(case, geometry)
-            key = store_arrays(root, arrays)
-        batches[item["case_id"]] = (Job(case, arrays, item["case_id"]), key)
+    batches = {
+        job.key: (job, store_arrays(root, job.inputs))
+        for job in make_jobs({item["case_id"]: case for item, case in group}, geometry)
+    }
 
     by_adapter = defaultdict(list)
     anchor = {}
@@ -410,16 +428,7 @@ def run(args, jobs):
                 planned_reason=reason or missing or "",
             )
             rows.append(item)
-            point_fixture = (
-                case.geometry in workloads.BUILTINS
-                and case.workload in workloads.POINT_WORKLOADS
-            )
-            groups[
-                case.geometry,
-                case.size,
-                case.seed if point_fixture else 73,
-                case.workload if point_fixture else "gaussian",
-            ].append((item, case))
+            groups[fixture_key(case)].append((item, case))
     manifest = {
         "schema": RUN_SCHEMA,
         "settings": settings,
@@ -427,7 +436,14 @@ def run(args, jobs):
         "provenance": provenance(options, native_pairs),
         "plan": rows,
     }
-    with (root / ".lock").open("a+") as lock:
+    from benchmarks.gpu import LAB, gpu_environment, timing_queue
+
+    uuid = hw.get("uuid")
+    gpu0 = LAB.is_dir() and uuid and (
+        str(uuid).removeprefix("GPU-") == gpu_environment(0)["uuid"].removeprefix("GPU-")
+    )
+    queue = timing_queue() if gpu0 else nullcontext()
+    with queue, (root / ".lock").open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         saved = root / "run.json"
         if saved.exists():
@@ -457,15 +473,7 @@ def run(args, jobs):
                 name, size, seed, workload = key
                 print(f"{name}/{size}: {len(active)} executions", flush=True)
                 try:
-                    geom = (
-                        workloads.builtin_geometry(
-                            name, size, seed=seed, workload=workload
-                        )
-                        if name in workloads.BUILTINS
-                        else assets.load_geometry(
-                            name, size, root=args.assets, cache=args.cache
-                        )
-                    )
+                    geom = load_fixture(key, root=args.assets, cache=args.cache)
                 except (OSError, RuntimeError, ValueError) as exc:
                     for item, _ in active:
                         publish(root, item, status="failed", reason=str(exc))

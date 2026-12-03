@@ -49,3 +49,11 @@ class Timing:
             import warp as wp
 
             object.__setattr__(self, "device", str(wp.get_device(self.device)))
+
+
+def launches_for(median_ms):
+    if median_ms >= 1:
+        return 1
+    if median_ms >= 0.25:
+        return 4
+    return 32
