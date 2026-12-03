@@ -1,5 +1,7 @@
 # Sengi
 
+![Sengi: fast spatial queries for JAX. The mascot leaps toward a nearest-point diagram showing segments, triangles, quads and points.](asset/sengi-readme-v5.png)
+
 Sengi builds spatial trees from JAX arrays and runs primitive-generic geometry
 queries with Warp. Host tree builders are available in `sengi.bvh`, `sengi.kd`,
 and `sengi.octree`. Pass lower and upper primitive bounds as arrays of shape
