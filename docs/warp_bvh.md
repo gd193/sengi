@@ -103,9 +103,11 @@ same coordinates.
   give an interior crossing. For count and all, a zero side belongs to
   the segment whose other side is positive.
 - A zero computed determinant gives no isolated crossing. Interpolate the
-  depths with the same edge values or endpoint sides and divide once.
-  Clamp this float32 time to the independently padded entry and exit
-  of the primitive's own AABB. A crossing is eligible at both ends of
+  depths with the same edge values or endpoint sides. In the normal range,
+  divide the weighted depth by the determinant times the dominant direction.
+  If either term overflows, rescale the weights by a common power of two
+  and recompute in float32. Clamp this time to the independently padded
+  entry and exit of the primitive's own AABB. A crossing is eligible at both ends of
   `lo <= t <= hi` for the clamped time `t`. An empty padded interval
   gives a miss. For example, rounded zero edges can pass the edge test
   even when the ray is parallel to an axis outside the primitive's AABB.

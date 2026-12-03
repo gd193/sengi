@@ -195,49 +195,4 @@ EXPECTED_MISMATCHES = {
             ),
         ),
     ),
-    # armadillo/medium first_hit
-    ("067970a942ab965d9e1162147f8c63b0540049f37800040953b0c0a80616b196", "warp"): ExpectedMismatch(
-        "Warp misses near-edge crossings on faces 4442 and 563.",
-        (2386,),
-        (
-            FieldMismatch("distance", (2.4722962,), (2.3985724,)),
-        ),
-    ),
-    # armadillo/medium first_hit
-    ("067970a942ab965d9e1162147f8c63b0540049f37800040953b0c0a80616b196", "optix"): ExpectedMismatch(
-        "OptiX misses near-edge crossings on faces 4442 and 563.",
-        (2386,),
-        (
-            FieldMismatch("distance", (2.4722962,), (2.3985724,)),
-        ),
-    ),
-    # armadillo/medium count_hits
-    ("11e9073153f45ae891a89cf36b3c54900a1ee185fbe752d30b29e6742658412d", "warp"): ExpectedMismatch(
-        "Warp misses near-edge crossings on faces 4442 and 563.",
-        (2386,),
-        (
-            FieldMismatch("value", (2,), (4,)),
-        ),
-    ),
-    # armadillo/medium count_hits
-    ("11e9073153f45ae891a89cf36b3c54900a1ee185fbe752d30b29e6742658412d", "optix"): ExpectedMismatch(
-        "OptiX misses near-edge crossings on faces 4442 and 563.",
-        (2386,),
-        (
-            FieldMismatch("value", (2,), (4,)),
-        ),
-    ),
-    # armadillo/medium all_hits
-    ("a1e4d6cbc7d6ff922e5ce50659124d756f40417f9cef9cbb80cae4ec00a4009d", "optix"): ExpectedMismatch(
-        "OptiX misses near-edge crossings on faces 4442 and 563.",
-        (2386,),
-        (
-            FieldMismatch("count", (2,), (4,)),
-            FieldMismatch(
-                "distance",
-                ((2.4722962, 2.5125885),),
-                ((2.3985724, 2.3985729, 2.4722962, 2.5125885),),
-            ),
-        ),
-    ),
 }

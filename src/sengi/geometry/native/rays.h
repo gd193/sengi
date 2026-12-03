@@ -70,6 +70,56 @@ CUDA_CALLABLE inline float clamp_ray_time(const Ray &ray, const wp::vec3 &origin
     return wp::max(enter, wp::min(time, leave));
 }
 
+template <unsigned N>
+CUDA_CALLABLE inline wp::vec2 ray_depth_terms(const wp::vec_t<N, float> &weights,
+                                             const wp::vec_t<N, float> &depths, float direction) {
+    float depth = weights[0] * depths[0], determinant = weights[0];
+    for (unsigned i = 1; i < N; ++i) {
+        depth = fmaf(weights[i], depths[i], depth);
+        determinant += weights[i];
+    }
+    return wp::vec2(depth, determinant * direction);
+}
+
+template <unsigned N>
+#if defined(__CUDA_ARCH__)
+__device__ __noinline__
+#else
+inline
+#endif
+float rescaled_ray_time(wp::vec_t<N, float> weights, wp::vec_t<N, float> depths, float direction) {
+    float largest = 0.f;
+    for (unsigned i = 0; i < N; ++i)
+        largest = wp::max(largest, wp::abs(weights[i]));
+    if (!wp::isfinite(largest))
+        return quiet_nan();
+    // Scale the largest weight below 1/4, so the sum of at most three
+    // weighted terms stays finite. For a biased exponent E the required
+    // factor is 2^(124-E). Encode the power directly, including subnormals.
+    const int exponent = wp::min(0, 124 - int(float_bits(largest) >> 23));
+    const uint32_t scale_bits = exponent >= -126
+        ? uint32_t(exponent + 127) << 23 : 1u << (exponent + 149);
+    weights = weights * float_from_bits(scale_bits);
+    const auto terms = ray_depth_terms(weights, depths, direction);
+    // A very small dominant component is possible on signed lines.
+    // Divide in two steps to keep it out of the scaled product.
+    if (wp::abs(direction) < 0x1p-122f) {
+        float determinant = weights[0];
+        for (unsigned i = 1; i < N; ++i)
+            determinant += weights[i];
+        return (terms[0] / determinant) / direction;
+    }
+    return terms[0] / terms[1];
+}
+
+template <unsigned N>
+CUDA_CALLABLE inline float weighted_ray_time(const wp::vec_t<N, float> &weights,
+                                             const wp::vec_t<N, float> &depths, float direction) {
+    const auto terms = ray_depth_terms(weights, depths, direction);
+    return wp::isfinite(terms[0]) && wp::isfinite(terms[1])
+        ? terms[0] / terms[1] : rescaled_ray_time(weights, depths, direction);
+}
+
 template <unsigned D>
 CUDA_CALLABLE inline bool valid_ray(const wp::vec_t<D, float> &origin,
                                     const wp::vec_t<D, float> &direction, float minimum,

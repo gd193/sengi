@@ -3,6 +3,49 @@
 
 namespace bvh {
 
+template <typename T>
+CUDA_CALLABLE int compare_plane_parameter(DeterminantEstimate<T> plane,
+                                          DeterminantEstimate<T> velocity, T limit) {
+    const T residual = fma(-limit, velocity.value, plane.value);
+    const T relative_error = sizeof(T) == sizeof(float) ? T(0x1p-21) : T(0x1p-50);
+    const T floor = sizeof(T) == sizeof(float) ? T(0x1p-120) : T(0);
+    const T uncertainty = (plane.error + wp::abs(limit) * velocity.error) *
+                          (T(1) + relative_error) + relative_error * wp::abs(residual) + floor;
+    return wp::abs(residual) > uncertainty ? (residual > 0 ? 1 : -1) : 0;
+}
+
+CUDA_CALLABLE inline int plane_parameter_side(const CoordinateDifference &a,
+                                               const CoordinateDifference &b,
+                                               const CoordinateDifference &offset,
+                                               const CoordinateDifference &direction,
+                                               DeterminantEstimate<double> plane,
+                                               DeterminantEstimate<double> velocity,
+                                               double limit) {
+    const int filtered = compare_plane_parameter(plane, velocity, limit);
+    const int sign = filtered != 0 ? filtered : exact_plane_parameter(a, b, offset, direction, limit);
+    return velocity.value > 0.0 ? sign : -sign;
+}
+
+// Each wide determinant has relative error at most 2^-40. The rounded
+// binary64 quotient has relative error less than 2^-38.
+template <typename Compare>
+CUDA_CALLABLE float rounded_plane_parameter(double plane, double velocity, const Compare &compare) {
+    const double time = plane / velocity;
+    const double error = 0x1p-38 * wp::abs(time);
+    const float lower = float(time - error), upper = float(time + error);
+    if (lower != upper) {
+        // The enclosure spans two adjacent binary32 results. Their midpoint
+        // is exactly representable in binary64, including at overflow.
+        constexpr double overflow = 0x1.ffffffp127;
+        const double midpoint = lower == -INFINITY ? -overflow :
+                                upper == INFINITY ? overflow :
+                                0.5 * (double(lower) + double(upper));
+        const int side = compare(midpoint);
+        return side < 0 ? lower : side > 0 ? upper : float(midpoint);
+    }
+    return lower;
+}
+
 CUDA_CALLABLE inline bool planar_quad_contains_projection(
     const PlanarQuad &face, const wp::vec3 &origin, const CoordinateDifference &direction,
     bool positive, int axis, bool half_open) {

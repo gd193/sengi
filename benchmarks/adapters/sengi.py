@@ -378,6 +378,8 @@ def _query_precision(case, primitive):
             if primitive.startswith("points")
             else "float32 with float64 primitive intersection"
         )
+    if query in RAY_MODES and primitive in ("triangles", "segments2"):
+        return "float32"
     if query in RAY_MODES or query in ("classify_point", "classify_box"):
         return "float32 with float64 predicates"
     if primitive == "triangles":

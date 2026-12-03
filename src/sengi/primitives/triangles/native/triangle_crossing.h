@@ -27,6 +27,14 @@ CUDA_CALLABLE inline wp::vec2 triangle_crossing(const Ray &ray, float min_t, flo
     if (positive == negative)
         return wp::vec2(0.f);
 
+    // After the sign test the determinant is zero only when all three
+    // edges are zero. Such a face owns no edge or vertex event. If the
+    // face collapses to a line in projection, its boundary traverses each
+    // open part of the line twice, in opposite directions. In an unfolded
+    // fan the surviving faces adjoin that line on opposite sides, so their
+    // orientation-normalized directions on it are opposite as well. Exactly
+    // one is top-left. At a vertex, the top-left perturbation selects one
+    // sector of the unfolded fan, and the collapsed face spans no sector.
     if (half_open) {
         const float orientation = positive ? 1.f : -1.f;
         if ((u == 0.f && !owns_edge(b[0], b[1], c[0], c[1], orientation)) ||
@@ -34,9 +42,8 @@ CUDA_CALLABLE inline wp::vec2 triangle_crossing(const Ray &ray, float min_t, flo
             (w == 0.f && !owns_edge(a[0], a[1], b[0], b[1], orientation)))
             return wp::vec2(0.f);
     }
-    const float determinant = (u + v) + w;
-    const float depth = fmaf(w, c[2], fmaf(v, b[2], u * a[2]));
-    const float time = depth / (determinant * ray.frame_direction[2]);
+    const float time = weighted_ray_time(wp::vec3(u, v, w), wp::vec3(a[2], b[2], c[2]),
+                                         ray.frame_direction[2]);
     const auto lower = wp::min(a0, wp::min(b0, c0));
     const auto upper = wp::max(a0, wp::max(b0, c0));
     const float t = clamp_ray_time<3>(ray, ray.origin, lower, upper, time);

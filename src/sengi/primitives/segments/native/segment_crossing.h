@@ -22,8 +22,8 @@ CUDA_CALLABLE inline wp::vec2 segment_intersection(const Ray &ray, float minimum
         return wp::vec2(0.f);
     }
 
-    const float depth = fmaf(sb, za, -sa * zb);
-    const float time = depth / ((sb - sa) * ray.frame_direction[2]);
+    const float time = weighted_ray_time(wp::vec2(-sa, sb), wp::vec2(zb, za),
+                                         ray.frame_direction[2]);
     // Subtraction is monotone, so the endpoint offsets also bound the
     // translated AABB. Reuse them for the slab calculation.
     const auto lo = wp::min(a, b), hi = wp::max(a, b);
