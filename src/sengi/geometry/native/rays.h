@@ -16,6 +16,29 @@ CUDA_CALLABLE inline wp::vec2 ray_interval(float enter, float leave, float minim
                     !finite || padded_enter <= leave + padding ? 1.f : 0.f);
 }
 
+template <int D, bool Divide>
+CUDA_CALLABLE inline wp::vec3 ray_slabs(const wp::vec3 &origin, const wp::vec3 &components,
+                                       const wp::vec3 &lower, const wp::vec3 &upper,
+                                       float enter, float leave) {
+    for (int axis = 0; axis < D; ++axis) {
+        const float component = components[axis];
+        if constexpr (Divide) {
+            if (component == 0.f) {
+                if (origin[axis] < lower[axis] || origin[axis] > upper[axis])
+                    return wp::vec3(enter, leave, 0.f);
+                continue;
+            }
+        }
+        const float lo = lower[axis] - origin[axis];
+        const float hi = upper[axis] - origin[axis];
+        const float t0 = Divide ? lo / component : lo * component;
+        const float t1 = Divide ? hi / component : hi * component;
+        enter = wp::max(enter, wp::min(t0, t1));
+        leave = wp::min(leave, wp::max(t0, t1));
+    }
+    return wp::vec3(enter, leave, 1.f);
+}
+
 template <int D>
 #if defined(__CUDA_ARCH__)
 __device__ __noinline__
@@ -24,20 +47,27 @@ inline
 #endif
 wp::vec2 divide_ray_box(wp::vec3 origin, wp::vec3 direction, wp::vec3 lower,
                        wp::vec3 upper, float minimum, float maximum) {
-    float enter = minimum, leave = maximum;
-    for (int axis = 0; axis < D; ++axis) {
-        const float component = direction[axis];
-        if (component == 0.f) {
-            if (origin[axis] < lower[axis] || origin[axis] > upper[axis])
-                return wp::vec2(minimum, 0.f);
-        } else {
-            const float t0 = (lower[axis] - origin[axis]) / component;
-            const float t1 = (upper[axis] - origin[axis]) / component;
-            enter = wp::max(enter, wp::min(t0, t1));
-            leave = wp::min(leave, wp::max(t0, t1));
-        }
-    }
-    return ray_interval(enter, leave, minimum);
+    const auto slabs = ray_slabs<D, true>(origin, direction, lower, upper, minimum, maximum);
+    return slabs[2] == 0.f ? wp::vec2(minimum, 0.f) : ray_interval(slabs[0], slabs[1], minimum);
+}
+
+template <int D, class Ray>
+CUDA_CALLABLE inline float clamp_ray_time(const Ray &ray, const wp::vec3 &origin,
+                                         const wp::vec3 &lower, const wp::vec3 &upper, float time) {
+    const auto slabs = ray.fast
+        ? ray_slabs<D, false>(origin, ray.inverse, lower, upper, -INFINITY, INFINITY)
+        : ray_slabs<D, true>(origin, ray.direction, lower, upper, -INFINITY, INFINITY);
+    // Expand each endpoint independently. Both maps are monotone in the
+    // raw endpoint. Traversal has extra padding for overlap comparisons.
+    constexpr float relative = 0x1p-21f;
+    constexpr float absolute = 1.e-37f;
+    const float enter = wp::isfinite(slabs[0])
+        ? fmaf(-relative, wp::abs(slabs[0]), slabs[0]) - absolute : slabs[0];
+    const float leave = wp::isfinite(slabs[1])
+        ? fmaf(relative, wp::abs(slabs[1]), slabs[1]) + absolute : slabs[1];
+    if (slabs[2] == 0.f || enter > leave || time != time)
+        return quiet_nan();
+    return wp::max(enter, wp::min(time, leave));
 }
 
 template <unsigned D>
@@ -72,14 +102,9 @@ CUDA_CALLABLE inline wp::vec2 ray_box(const Ray &ray, const wp::vec3 &lower,
     if (!ray.fast)
         return divide_ray_box<D>(ray.origin, ray.direction, lower, upper, minimum, maximum);
 
-    float enter = minimum, leave = maximum;
-    for (int axis = 0; axis < D; ++axis) {
-        const float t0 = (lower[axis] - ray.origin[axis]) * ray.inverse[axis];
-        const float t1 = (upper[axis] - ray.origin[axis]) * ray.inverse[axis];
-        enter = wp::max(enter, wp::min(t0, t1));
-        leave = wp::min(leave, wp::max(t0, t1));
-    }
-    return ray_interval(enter, leave, minimum);
+    const auto slabs = ray_slabs<D, false>(
+        ray.origin, ray.inverse, lower, upper, minimum, maximum);
+    return ray_interval(slabs[0], slabs[1], minimum);
 }
 
 template <class Ray>

@@ -3,6 +3,18 @@
 
 namespace bvh {
 
+// Two separately rounded products make reversal an exact sign change,
+// including on devices that contract ordinary arithmetic into an FMA.
+CUDA_CALLABLE inline float cross2(float ax, float ay, float bx, float by) {
+#if defined(__CUDA_ARCH__)
+    return __fsub_rn(__fmul_rn(ax, by), __fmul_rn(ay, bx));
+#else
+    volatile float a = ax * by;
+    volatile float b = ay * bx;
+    return a - b;
+#endif
+}
+
 CUDA_CALLABLE inline double cross2(double ax, double ay, double bx, double by) {
 #if defined(__CUDA_ARCH__)
     return __dadd_rn(__dmul_rn(ax, by), -__dmul_rn(ay, bx));
@@ -13,9 +25,9 @@ CUDA_CALLABLE inline double cross2(double ax, double ay, double bx, double by) {
 #endif
 }
 
-CUDA_CALLABLE inline bool owns_edge(double ax, double ay, double bx, double by,
-                                     double orientation) {
-    const double dx = orientation * (bx - ax), dy = orientation * (by - ay);
+template <class T>
+CUDA_CALLABLE inline bool owns_edge(T ax, T ay, T bx, T by, T orientation) {
+    const T dx = orientation * (bx - ax), dy = orientation * (by - ay);
     return dy > 0 || (dy == 0 && dx < 0);
 }
 

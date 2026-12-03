@@ -185,16 +185,13 @@ int exact_plane_parameter(const CoordinateDifference &a, const CoordinateDiffere
     return expansion.sign();
 }
 
-template <bool RoundedEndpoint = false, typename T>
+template <typename T>
 CUDA_CALLABLE int compare_plane_parameter(DeterminantEstimate<T> plane,
                                           DeterminantEstimate<T> velocity, T limit) {
     const T residual = fma(-limit, velocity.value, plane.value);
     const T relative_error = sizeof(T) == sizeof(float) ? T(0x1p-21) : T(0x1p-50);
     const T floor = sizeof(T) == sizeof(float) ? T(0x1p-120) : T(0);
-    // A caller enclosing a rounding boundary includes the half-ulp term
-    // in velocity.error. At subnormal endpoints the ulp is constant.
-    const T magnitude = RoundedEndpoint ? wp::max(wp::abs(limit), T(0x1p-126)) : wp::abs(limit);
-    const T uncertainty = (plane.error + magnitude * velocity.error) *
+    const T uncertainty = (plane.error + wp::abs(limit) * velocity.error) *
                           (T(1) + relative_error) + relative_error * wp::abs(residual) + floor;
     return wp::abs(residual) > uncertainty ? (residual > 0 ? 1 : -1) : 0;
 }

@@ -407,7 +407,7 @@ def test_warp_crossings_integer_face_ids_broadcast(dtype):
     )
 
 
-def test_warp_crossings_exact_endpoint_nonaligned_rays():
+def test_warp_crossings_computed_endpoint_nonaligned_rays():
     a = bvh.build(
         TRIANGLES,
         _mesh([[0, -1, -1], [0, 1, -1], [0, 0, 1]], [[0, 1, 2]])[0],
@@ -417,12 +417,16 @@ def test_warp_crossings_exact_endpoint_nonaligned_rays():
     directions[::2] *= -1
     for device in (jax.devices()[0], jax.devices("cpu")[0]):
         payload, d = (jax.device_put(v, device) for v in (a.data, directions))
+        query = jax.jit(queries.rays.bind(a.spec, "all"), static_argnames=("max_hits",))
         for endpoint in (-1.0, 1.0):
             o = -endpoint * d
-            result = jax.jit(
-                lambda tree, x, v: queries.rays.bind(a.spec, "all", exclude=True)(
-                    tree, x, v, endpoint, min_t=endpoint, max_hits=1
-                )
-            )(payload, o, d)
-            np.testing.assert_array_equal(result[0], endpoint)
-            np.testing.assert_array_equal(result[2:], 1)
+            wide = query(payload, o, d, min_t=-np.inf, max_hits=1)
+            np.testing.assert_array_equal(wide[2:], 1)
+            cap = wide[0][:, 0]
+            point = query(payload, o, d, cap, min_t=cap, max_hits=1)
+            np.testing.assert_array_equal(point[0], wide[0])
+            np.testing.assert_array_equal(point[2:], 1)
+            before = np.nextafter(np.asarray(cap), -np.inf)
+            after = np.nextafter(np.asarray(cap), np.inf)
+            np.testing.assert_array_equal(query(payload, o, d, before, min_t=-np.inf, max_hits=1)[2:], 0)
+            np.testing.assert_array_equal(query(payload, o, d, min_t=after, max_hits=1)[2:], 0)

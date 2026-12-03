@@ -89,28 +89,91 @@ Ordinary candidate queries use status `1` for a match, `0` for a miss and
 are closed. A first-hit ray may return any face tied for the earliest
 computed hit time. Reported times use float32.
 
-Triangle crossings interpolate the vertex depths using the same projected
-edge values that decide containment. The FP32 filter certifies interval
-membership with the signed residual of the scaled time and an allowance for
-the rounding boundaries. Ambiguous containment uses FP64 projected edges.
-The refinement certifies nonzero plane velocity and compares the FP32-rounded
-time inclusively with the endpoints. It resolves uncertain plane determinants
-and rounding midpoints exactly from the original coordinates, with ties rounded
-to even. A crossing up to half an adjacent FP32 spacing outside an endpoint
-can round to that endpoint and be accepted.
+Triangles3 and Segments2 decide crossings in a computed float32 ray
+frame. The ray determines the dominant axis, shear and translated origin.
+Every incident primitive transforms a bit-identical shared vertex to the
+same coordinates.
 
-On the `917e350` Gaussian workloads with 1,048,576 rays on 1.3M-triangle
-Bunny and Armadillo, accepted FP32 crossing times had median error about
-0.5 ULP, p99 about 2.3 ULP, and maximum about 42 ULP of the exact time.
-These figures describe the measured workload. The enclosure controls
-interval eligibility, and its width depends on the projected geometry.
+- A triangle edge value is `x_p*y_q - y_p*x_q`, computed with two separately
+  rounded products and a rounded subtraction. Reversing the edge negates
+  its value. Mixed strict signs give a miss. For count and all, a zero
+  edge uses the top-left rule on the projected edge vector, mirrored by
+  the triangle's orientation. First and any include zero edges.
+- A segment uses the two projected endpoint sides. Strict opposite signs
+  give an interior crossing. For count and all, a zero side belongs to
+  the segment whose other side is positive.
+- A zero computed determinant gives no isolated crossing. Interpolate the
+  depths with the same edge values or endpoint sides and divide once.
+  Clamp this float32 time to the independently padded entry and exit
+  of the primitive's own AABB. A crossing is eligible at both ends of
+  `lo <= t <= hi` for the clamped time `t`. An empty padded interval
+  gives a miss. For example, rounded zero edges can pass the edge test
+  even when the ray is parallel to an axis outside the primitive's AABB.
 
-Segments2 filters containment and interval eligibility in FP32, then
-recomputes ambiguous determinants from the input coordinates in FP64.
-Compensated endpoint signs and exact determinant residuals resolve uncertain
-containment and interval decisions. Midpoint refinement covers axis-aligned
-and ambiguous crossings. Certified oblique crossings report the FP32
-conversion of the FP64 quotient.
+PlanarQuads3 and Discs2 use their existing ray predicates and closed
+intervals. See their primitive capability descriptions below.
+
+**Time error.** Let `u = 2^-24` and `gamma(k) = ku/(1-ku)`. The bound below
+assumes round-to-nearest, normal nonzero intermediates and finite results.
+It applies to an isolated real crossing with exact parameter `t*`.
+Translate each vertex by the ray origin and denote its exact transverse
+components by `X,Y` and dominant depth by `Z`. Let `s` be the exact
+corresponding shear component. Rounding the shear division, translation
+and fused shear gives projected coordinate error at most
+`gamma(3)(|X| + |s Z|)`, and analogously for `Y`. The depth error is at
+most `H_i = u |Z_i|`.
+
+Write `w_i` for the exact opposite edge, or for the signed opposite
+endpoint side in 2D. If the coordinate errors of two factors `a,b` are
+`A,B`, their product before rounding can differ from `ab` by at most
+`|a|B + |b|A + AB`. Sum these terms for the two products of a triangle
+edge to obtain `P_i`. The full edge error is bounded by
+`E_i = P_i + gamma(2)(|x_p y_q| + |y_p x_q| + P_i)`. For a segment,
+`E_i` is the coordinate error of the signed opposite endpoint side.
+
+Let `m` be the number of vertices, `d` the dominant direction component,
+`W_i = |w_i| + E_i`, and `M_i = |Z_i| + H_i`. The exact numerator and
+denominator are `N = sum(w_i Z_i)` and `D = d sum(w_i)`. Bounds on their
+computed errors are
+
+```text
+EN = sum(E_i |Z_i| + W_i H_i + gamma(m) W_i M_i)
+ED = |d| sum(E_i + gamma(m) W_i)
+```
+
+The `gamma(m)` terms bound the depth accumulation and the determinant
+sum followed by multiplication by `d`. When `|D| > ED`, the quotient
+and its rounding give
+
+```text
+|t - t*| <= (EN + |t*| ED + u (|N| + EN)) / (|D| - ED).
+```
+
+The bound grows with cancellation in projected edge products or the
+exact determinant. In this arithmetic range the padded AABB interval
+contains the true crossing time, so clamping can only decrease the
+error. A crossing within this error of a cap can fall on either side of it.
+
+The clamp uses the same translated-coordinate slab endpoints as interval
+traversal. It expands each finite endpoint by `8u |endpoint| + 1e-37`.
+Both endpoint maps are monotone, so containment of the primitive AABB in a
+node AABB preserves the padded interval. At an eligible time, any
+unexpanded node entry above the time or exit below it comes from a slab
+endpoint. The interval traversal's allowance of
+`16u max(|enter|, |leave|) + 1e-37` on each side covers the clamp's
+expansion and its rounding.
+
+First-hit traversal may replace a slab division by reciprocal
+multiplication. For a finite direction, rounding its reciprocal
+contributes at most `4u` relative error, including subnormal reciprocals.
+Multiplication and division contribute at most `u` each for normal
+results. Together with the clamp's `8u` and rounding of the expansion,
+this gives less than `16u` relative error per endpoint. When `enter > leave`
+in a forward query, the combined relative allowance is bounded by
+`32u enter`. The first-hit test allows `36u enter + 2.1e-37` to cover both
+endpoint allowances and the comparison's rounding. The absolute terms
+cover rounding near zero. Parallel slabs use containment, and traversal
+conservatively admits boxes on endpoint overflow.
 
 Ray origins and directions must have matching batch shapes. Ray interval
 bounds and excluded face IDs broadcast over that shape.

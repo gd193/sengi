@@ -103,8 +103,8 @@ _REGION_HEADERS = package_headers("primitives/triangles", "triangle_region.h")
 _NATIVE = package_headers(
     "primitives/triangles", "triangle_nearest.h", "triangle_crossing.h",
     dependencies=("primitives/triangles/native/triangle_distance.h", "geometry/native/determinant.h",
-                  "geometry/native/filtered_determinant.h",
-                  "geometry/native/box_distance.h", "geometry/native/rounding.h"),
+                  "geometry/native/box_distance.h", "geometry/native/rounding.h",
+                  "geometry/native/rays.h", "geometry/native/scalars.h"),
 )
 
 

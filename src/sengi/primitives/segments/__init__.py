@@ -160,7 +160,7 @@ def intersect(ray: Ray, minimum: float, maximum: float,
 
 _SEGMENT_RAY_HEADERS = package_headers(
     "primitives/segments", "segment_crossing.h",
-    dependencies=("geometry/native/filtered_determinant.h", "geometry/native/determinant.h"),
+    dependencies=("geometry/native/rays.h", "geometry/native/scalars.h"),
 )
 
 
