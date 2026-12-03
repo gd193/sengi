@@ -91,8 +91,6 @@ def main(argv=None, *, deadline=None):
     changed.add_argument("--output", type=Path)
     changed.add_argument("--force-drift", action="store_true", help=argparse.SUPPRESS)
     commands.add_parser("ledger", help="look up work recorded for the current tree")
-    targeted = commands.add_parser("targeted-tests", help="list test files affected by a source change")
-    targeted.add_argument("--base")
     args = parser.parse_args(argv)
     if (
         args.command == "run"
@@ -126,10 +124,6 @@ def main(argv=None, *, deadline=None):
             from benchmarks.ledger import lookup
 
             return lookup()
-        if args.command == "targeted-tests":
-            from benchmarks.targeted import print_tests
-
-            return print_tests(args.base)
         if args.command == "report":
             if len(args.runs) > 2:
                 parser.error("report takes one or two run directories")

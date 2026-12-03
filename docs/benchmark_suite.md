@@ -32,8 +32,15 @@ python -m benchmarks changed --runs 3 --output /path/to/report
 
 The default base is the merge base with local `main`. Baselines live under
 `/local00/bioinf/volkmann/sengi-baselines/<commit>/` and include the GPU 0
-UUID, driver, CUDA toolkit and package versions. The GPU 1 codegen pass loads
-each full-suite Sengi kernel with its normal launch block size. It uses
+UUID, driver, CUDA toolkit and package versions. For each new main commit,
+recording finds the latest first-parent baseline from the same environment. It checks the GPU 0 controls before timing.
+A control more than 1% from the previous baseline triggers a full Sengi
+recording. Otherwise only new cases and cases with changed kernels or
+inputs are timed. The record identifies the baseline that supplied each
+carried Sengi measurement and each carried reference measurement. Reference
+timings and outputs are refreshed when their binaries or inputs change.
+
+The GPU 1 codegen pass loads each full-suite Sengi kernel with its normal launch block size. It uses
 `cuobjdump` on Warp's resident cubins and compares machine instructions and
 resource usage. The codegen report includes registers, stack bytes, local
 load/store instruction counts and the instruction count. Spill bytes are
@@ -73,15 +80,13 @@ export WARP_CACHE_PATH=/local00/bioinf/volkmann/sengi-cache/warp
 export JAX_COMPILATION_CACHE_DIR=/local00/bioinf/volkmann/sengi-cache/jax
 export SENGI_ASSET_CACHE=/local00/bioinf/volkmann/sengi-cache/assets
 export SENGI_SAH_CACHE=/system/user/publicwork/volkmann/sengi-sah-cache
-python -m benchmarks targeted-tests --base main
-SENGI_TEST_LEDGER=targeted python -m pytest $(python -m benchmarks targeted-tests --base main)
 SENGI_TEST_LEDGER=full python -m pytest
 ```
 
-The selector follows Python imports and declared or transitive native
-headers and always includes the architecture test. Unknown dependencies
-can select the full test suite. Set `SENGI_TEST_LEDGER` to record the
-selected tests and their counts and duration.
+During iteration, run the test files that exercise the change. Use
+`SENGI_TEST_LEDGER=targeted` to record those runs. Run the full pytest suite
+on GPU 1 once per commit with `SENGI_TEST_LEDGER=full`. Check the ledger
+for a result for the current tree before running tests.
 
 ## Choosing the comparison
 

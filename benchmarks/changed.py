@@ -107,37 +107,132 @@ def _array_geometry_scope(cases):
 def _timings(
     source, staging, cases, binaries, runs, *, lock_fd,
     baseline=None, reference_root=None, launches=None, checkpoints=None,
+    reference_cases=None, plan=None, expected_inputs=None, array_geometries=None,
 ):
+    references = reference_cases or {}
+    first_cases = cases | {cid: plan[cid] for cid in references}
+    if not first_cases:
+        return []
     config = {
-        "cases": cases,
         "binaries": str(binaries),
         "launches": launches or {},
-        "reference_root": str(reference_root) if reference_root else None,
-        "array_geometries": _array_geometry_scope(cases) if reference_root else None,
+        "array_geometries": array_geometries,
         "baseline_root": str(baseline[0]) if baseline else None,
         "baseline_cases": {cid: baseline[1][cid] for cid in cases if cid in baseline[1]} if baseline else {},
+        "expected_inputs": expected_inputs or {},
     }
     results = []
-    for index in range(runs):
+    for index in range(runs if cases else 1):
+        active = cases if index else first_cases
+        request = config | {
+            "cases": active,
+            "sengi_cases": list(cases) if active.keys() != cases.keys() else None,
+            "reference_cases": {} if index else references,
+            "reference_root": str(reference_root) if not index and reference_root else None,
+        }
         checkpoint = checkpoints / f"timing-{index + 1}.json" if checkpoints else None
         if checkpoint and checkpoint.is_file():
             print(f"Reusing completed timing run {index + 1}/{runs}", flush=True)
             measured = json.loads(checkpoint.read_text())
         else:
             print(f"Timing run {index + 1}/{runs}", flush=True)
-            measured = _worker("timing", config, source, staging, gpu=0, lock_fd=lock_fd)
-        if measured["cases"].keys() != cases.keys():
+            measured = _worker("timing", request, source, staging, gpu=0, lock_fd=lock_fd)
+        if measured["cases"].keys() != active.keys():
             raise ValueError("timing worker returned an incomplete case matrix")
         if measured["reference_errors"]:
             raise ValueError(f"reference executions failed: {measured['reference_errors']}")
+        if not index:
+            for cid, names in references.items():
+                if measured["cases"][cid].get("references", {}).keys() != set(names):
+                    raise ValueError(f"incomplete reference measurements for case {cid}")
+            if launches is None:
+                config["launches"] = _launch_counts({cid: measured["cases"][cid] for cid in cases})
         if checkpoint and not checkpoint.exists():
             write_json(checkpoint, measured)
         results.append(measured)
-        if index == 0:
-            config["reference_root"] = None
-            if launches is None:
-                config["launches"] = _launch_counts(measured["cases"])
     return results
+
+
+def _previous_baseline(path, commit, env, toolkit):
+    ancestors = git("rev-list", "--first-parent", commit).splitlines()[1:]
+    for ancestor in ancestors:
+        manifest = path.parent / ancestor / "baseline.json"
+        if manifest.is_file():
+            previous = json.loads(manifest.read_text())
+            if (previous["schema"] == SCHEMA and previous["commit"] == ancestor
+                    and previous["environment"] == env
+                    and previous["codegen"]["hardware"]["cuda_toolkit"] == toolkit):
+                return previous
+    return None
+
+
+def _case_scope(previous, codegen, inputs):
+    old_kernels = previous["codegen"]["kernels"]
+    old_cases = previous["codegen"]["cases"]
+    same_inputs = {
+        cid for cid, fixture in inputs.items()
+        if cid in previous["cases"]
+        and all(previous["cases"][cid].get(key) == value for key, value in fixture.items())
+    }
+    changed = {
+        cid: entry for cid, entry in codegen["plan"].items()
+        if cid not in same_inputs or cid not in old_cases
+        or old_kernels[old_cases[cid]] != codegen["kernels"][codegen["cases"][cid]]
+    }
+    return changed, same_inputs
+
+
+def _reference_scope(plan, previous, same_inputs, binaries, warp_adapter):
+    from benchmarks.adapters import native
+
+    identities = {
+        (name, entry["primitive"])
+        for entry in plan.values() for name in entry["references"] if name != "warp"
+    }
+    identities = {
+        pair: native.execution_identity(*pair, binaries) for pair in sorted(identities)
+    }
+    refresh, inherited = {}, {}
+    for cid, entry in plan.items():
+        old = previous["cases"][cid]["references"] if cid in same_inputs else {}
+        for name in entry["references"]:
+            ref = old.get(name)
+            if ref is not None:
+                metadata = ref.get("metadata", {})
+                if name == "warp":
+                    same = previous.get("warp_adapter_sha256", warp_adapter) == warp_adapter
+                else:
+                    identity = identities[name, entry["primitive"]]
+                    same = (ref.get("status") == "missing" if identity is None else all(
+                        metadata.get(key, {}) == value for key, value in identity.items()
+                    ))
+                if same:
+                    inherited.setdefault(cid, {})[name] = ref
+                    continue
+            refresh.setdefault(cid, []).append(name)
+    return refresh, inherited, [[*pair, identity] for pair, identity in identities.items()]
+
+
+def _copy_measurement(row, source, destination, keep):
+    inherited = dict(row, source_baseline=row.get("source_baseline", source.name))
+    key = inherited.get("outputs")
+    if keep and key:
+        original = source / "arrays" / f"{key}.npz"
+        target = destination / "arrays" / original.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists():
+            os.link(original, target)
+    elif not keep:
+        inherited.pop("outputs", None)
+    return inherited
+
+
+def _controls_summary(runs):
+    medians = [_control_medians(run) for run in runs]
+    return {
+        name: _milliseconds([{"median_ms": run[name]} for run in medians])
+        for name in medians[0]
+    }
 
 
 def _record(path, commit, env, binaries, staging):
@@ -148,41 +243,88 @@ def _record(path, commit, env, binaries, staging):
         file_hash(build_record) if build_record.is_file() else None,
     ])
     checkpoints = path / "recording" / checkpoint_key
+    config = {"binaries": str(binaries)}
     codegen_file = checkpoints / "codegen.json"
     if codegen_file.is_file():
         codegen = json.loads(codegen_file.read_text())
         print(f"Reusing codegen for {len(codegen['kernels'])} kernels", flush=True)
     else:
-        codegen = _worker("codegen", {"binaries": str(binaries), "preload_references": True},
-                          source, staging, gpu=1)
+        codegen = _worker("codegen", config | {"preload_references": True}, source, staging, gpu=1)
         write_json(codegen_file, codegen)
         print(f"Bound {len(codegen['kernels'])} kernels in {codegen['wall_seconds']:.2f} s", flush=True)
+    plan = codegen["plan"]
+    previous = _previous_baseline(path, commit, env, codegen["hardware"]["cuda_toolkit"])
+    input_rows = {}
+    sengi_cases, same_inputs = plan, set()
+    phases = {"codegen": codegen["wall_seconds"]}
+    if previous:
+        checked = _worker("fixtures", config | {"cases": plan}, source, staging, gpu=1)
+        input_rows = checked["cases"]
+        phases["fixture identities"] = checked["wall_seconds"]
+        sengi_cases, same_inputs = _case_scope(previous, codegen, input_rows)
+    warp_adapter = file_hash(TOOL_ROOT / "benchmarks" / "adapters" / "warp.py")
+    references, inherited, artifacts = _reference_scope(plan, previous, same_inputs, binaries, warp_adapter)
+    array_geometries = _array_geometry_scope(plan)
+    control_check = []
+    drift = []
     with timing_queue() as lock_fd:
-        runs = _timings(source, staging, codegen["plan"], binaries, RUNS_REQUIRED,
-                        lock_fd=lock_fd, reference_root=path, checkpoints=checkpoints)
+        if previous:
+            check = _worker("controls", config | {"runs": RUNS_REQUIRED},
+                            source, staging, gpu=0, lock_fd=lock_fd)
+            control_check = check["runs"]
+            phases["control check"] = check["wall_seconds"]
+            observed = _controls_summary(control_check)
+            drift = [
+                {"control": name, "change_pct": (row["median_ms"] / value - 1) * 100}
+                for name, row in observed.items()
+                for value in (previous["controls"][name]["median_ms"],)
+                if abs(row["median_ms"] / value - 1) > 0.01
+            ]
+            if drift:
+                sengi_cases = plan
+                print(f"Control drift {drift}. Falling back to a full Sengi recording.", flush=True)
+        print(f"Baseline scope {len(sengi_cases)} Sengi cases; "
+              f"{sum(map(len, references.values()))} reference measurements", flush=True)
+        runs_key = digest([
+            previous["commit"] if previous else None, sorted(sengi_cases), references, artifacts, input_rows,
+        ])
+        runs = _timings(
+            source, staging, sengi_cases, binaries, RUNS_REQUIRED,
+            lock_fd=lock_fd, reference_root=path, checkpoints=checkpoints / runs_key,
+            reference_cases=references, plan=plan, expected_inputs=input_rows,
+            array_geometries=array_geometries,
+        )
+    phases["timing"] = sum(run["wall_seconds"] for run in runs)
+    source_baseline = path.parent / previous["commit"] if previous else None
+    first_run = runs[0]["cases"] if runs else {}
     table = {}
-    for cid in codegen["plan"]:
-        rows = [run["cases"][cid] for run in runs]
-        first = rows[0]
-        if first["validation"] in BAD_OUTPUTS:
-            raise ValueError(f"baseline answer fails validation for case {cid}: {first['validation']}")
-        for row in rows[1:]:
-            if any(row[key] != first[key] for key in ("geometry_sha256", "input_sha256")):
-                raise ValueError(f"baseline workload changed across runs for case {cid}")
-        table[cid] = {
-            **_milliseconds(rows),
-            "geometry_sha256": first["geometry_sha256"],
-            "input_sha256": first["input_sha256"],
-            "output_sha256": sorted({row["output_sha256"] for row in rows}),
-            "outputs": first.get("outputs"),
-            "references": first["references"],
-            "sm_clock_mhz": [row["metadata"]["sm_clock_mhz"] for row in rows],
-            "launches": [row["metadata"]["launches"] for row in rows],
-        }
-    controls = {
-        name: _milliseconds([{"median_ms": _control_medians(run)[name]} for run in runs])
-        for name in runs[0]["controls"]
-    }
+    for cid, entry in plan.items():
+        keep = array_geometries is None or entry["case"]["geometry"] in array_geometries
+        if cid in sengi_cases:
+            rows = [run["cases"][cid] for run in runs]
+            first = rows[0]
+            if first["validation"] in BAD_OUTPUTS:
+                raise ValueError(f"baseline answer fails validation for case {cid}: {first['validation']}")
+            for row in rows[1:]:
+                if any(row[key] != first[key] for key in ("geometry_sha256", "input_sha256")):
+                    raise ValueError(f"baseline workload changed across runs for case {cid}")
+            table[cid] = {
+                **_milliseconds(rows),
+                "geometry_sha256": first["geometry_sha256"],
+                "input_sha256": first["input_sha256"],
+                "output_sha256": sorted({row["output_sha256"] for row in rows}),
+                "outputs": first.get("outputs"),
+                "sm_clock_mhz": [row["metadata"]["sm_clock_mhz"] for row in rows],
+                "launches": [row["metadata"]["launches"] for row in rows],
+            }
+        else:
+            table[cid] = _copy_measurement(previous["cases"][cid], source_baseline, path, keep)
+        table[cid]["references"] = {
+            name: _copy_measurement(ref, source_baseline, path, keep)
+            for name, ref in inherited.get(cid, {}).items()
+        } | first_run.get(cid, {}).get("references", {})
+    # Keep the control anchor that certified the carried timings.
+    controls = previous["controls"] if previous and not drift else _controls_summary(runs)
     missing = sum(
         ref.get("status") == "missing" for row in table.values() for ref in row["references"].values()
     )
@@ -192,9 +334,13 @@ def _record(path, commit, env, binaries, staging):
     write_json(path / "baseline.json", {
         "schema": SCHEMA, "commit": commit, "environment": env, "codegen": codegen,
         "cases": table, "controls": controls, "control_runs": [run["controls"] for run in runs],
-        "timing_wall_seconds": sum(run["wall_seconds"] for run in runs), "array_bytes": size,
-        "missing_references": missing,
+        "control_check": control_check, "control_drift": drift,
+        "timing_wall_seconds": phases["timing"], "wall_seconds": phases, "array_bytes": size,
+        "missing_references": missing, "previous_baseline": previous["commit"] if previous else None,
+        "retimed_cases": len(sengi_cases), "retimed_references": sum(map(len, references.values())),
+        "warp_adapter_sha256": warp_adapter,
     })
+    print("Baseline phases " + ", ".join(f"{key} {seconds:.2f} s" for key, seconds in phases.items()))
     print(f"Recorded {len(table)} cases, {missing} missing reference measurements, {size:,} array bytes at {path}")
 
 

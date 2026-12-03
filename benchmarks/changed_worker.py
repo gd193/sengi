@@ -22,8 +22,27 @@ def sample_record(samples, metadata):
     return {"median_ms": median(samples), "samples_ms": samples, "metadata": metadata}
 
 
-def execute(config, options):
-    started = monotonic()
+def grouped_fixtures(plan):
+    groups = defaultdict(dict)
+    for cid, entry in plan.items():
+        case = runner.cases.Case(**entry["case"])
+        groups[runner.fixture_key(case)][cid] = case
+    for fixture, cases in groups.items():
+        geometry = runner.load_fixture(fixture, root=Path.cwd() / "asset")
+        geometry_sha = array_digest(geometry.arrays)
+        jobs = list(runner.make_jobs(cases, geometry))
+        yield fixture, geometry, geometry_sha, jobs
+
+
+def fixture_digests(plan):
+    return {
+        job.key: {"geometry_sha256": geometry_sha, "input_sha256": array_digest(job.inputs)}
+        for _, _, geometry_sha, jobs in grouped_fixtures(plan)
+        for job in jobs
+    }
+
+
+def controls_run(options):
     controls = measure_controls(options)
     print(
         "Controls " + ", ".join(
@@ -31,42 +50,48 @@ def execute(config, options):
             for name, row in controls.items()
         ), flush=True,
     )
-    groups = defaultdict(list)
-    for cid, entry in config["cases"].items():
-        case = runner.cases.Case(**entry["case"])
-        groups[runner.fixture_key(case)].append((cid, case, entry["references"]))
+    return {"controls": controls}
+
+
+def execute(config, options):
+    started = monotonic()
+    controls = controls_run(options)["controls"]
+    plan = config["cases"]
+    reference_cases = config["reference_cases"]
+    sengi_cases = config["sengi_cases"]
     result = {}
     ref_errors = {}
-    for fixture, records in groups.items():
-        geometry = runner.load_fixture(fixture, root=Path.cwd() / 'asset')
-        geometry_sha = array_digest(geometry.arrays)
-        print(f"{fixture[0]}/{fixture[1]}: {len(records)} Sengi cases", flush=True)
+    for fixture, geometry, geometry_sha, jobs in grouped_fixtures(plan):
+        sengi_jobs = []
+        by_reference = defaultdict(list)
+        fixtures = {}
+        for job in jobs:
+            cid = job.key
+            identity = {"geometry_sha256": geometry_sha, "input_sha256": array_digest(job.inputs)}
+            if cid in config["expected_inputs"] and identity != config["expected_inputs"][cid]:
+                raise ValueError(f"baseline workload changed while recording case {cid}")
+            fixtures[cid] = identity
+            if sengi_cases is None or cid in sengi_cases:
+                sengi_jobs.append(job)
+            for name in reference_cases.get(cid, ()):
+                by_reference[name].append(job)
+        print(f"{fixture[0]}/{fixture[1]}: {len(sengi_jobs)} Sengi cases, "
+              f"{sum(map(len, by_reference.values()))} reference cases", flush=True)
         keep = config["array_geometries"] is None or fixture[0] in config["array_geometries"]
-        jobs = list(runner.make_jobs({cid: case for cid, case, _ in records}, geometry))
         for job, outputs, samples, metadata in sengi.execute(
-            geometry, jobs, options, launches=config["launches"], record_clocks=True,
+            geometry, sengi_jobs, options, launches=config["launches"], record_clocks=True,
         ):
             row = sample_record(samples, metadata)
-            row.update(
-                geometry_sha256=geometry_sha,
-                input_sha256=array_digest(job.inputs),
-                output_sha256=array_digest(outputs),
-            )
+            row.update(fixtures[job.key], output_sha256=array_digest(outputs))
             if config["reference_root"]:
                 row["validation"], _, _ = runner.check_answers(job, geometry, outputs, None, "sengi", None)
-                row["references"] = {}
                 if keep:
                     row["outputs"] = store_arrays(config["reference_root"], outputs)
             elif config["baseline_root"]:
                 row.update(validate_candidate(config, geometry, job, outputs, row))
             result[job.key] = row
-        if not config["reference_root"]:
-            continue
-        jobs_by_id = {job.key: job for job in jobs}
-        by_reference = defaultdict(list)
-        for cid, _, names in records:
-            for name in names:
-                by_reference[name].append(jobs_by_id[cid])
+        for cid in reference_cases.keys() & fixtures.keys():
+            result.setdefault(cid, fixtures[cid])["references"] = {}
         for name, pending in by_reference.items():
             ready = []
             for job in pending:
@@ -140,11 +165,16 @@ def main():
         if config.get("preload_references"):
             warp.preload(options.device)
         result["plan"] = {
-            cid: {"case": vars(case), "references": [name for name, reason in adapters.items()
-                                                    if name != "sengi" and not reason]}
-            for cid, (case, _, _, adapters) in jobs.items() if not adapters["sengi"]
+            cid: {"case": vars(case), "primitive": primitive,
+                  "references": [name for name, reason in adapters.items()
+                                 if name != "sengi" and not reason]}
+            for cid, (case, primitive, _, adapters) in jobs.items() if not adapters["sengi"]
         }
         result["hardware"] = runner.hardware(options.device)
+    elif mode == "fixtures":
+        result = {"cases": fixture_digests(config["cases"])}
+    elif mode == "controls":
+        result = {"runs": [controls_run(options) for _ in range(config["runs"])]}
     else:
         if config["reference_root"]:
             config["reference_root"] = Path(config["reference_root"])

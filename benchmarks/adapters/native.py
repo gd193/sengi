@@ -160,6 +160,22 @@ def fingerprints(binaries, pairs):
     return {"records": records, "files": hashes}
 
 
+def execution_identity(name, primitive, binaries):
+    """Fingerprint the resident binary and the dependencies it loads."""
+    try:
+        binary, record = _artifact(name, primitive, binaries)
+        shaders = dict.fromkeys(record.get("auxiliary", {}))
+        if name == "optix":
+            shaders["optix_programs.ptx"] = None
+        return {
+            "binary_sha256": _runtime_digest(binary),
+            "runtime_sha256": {path: _runtime_digest(Path(path)) for path in record.get("runtime_sha256", {})},
+            "shader_sha256": {path: _runtime_digest(binary.with_name(path)) for path in shaders},
+        }
+    except (OSError, ValueError, KeyError):
+        return None
+
+
 def available(name, case, primitive, options):
     if name != "optix" and options.block_dim is not None and options.block_dim > 1024:
         return f"{name} requires a CUDA block size at most 1024"
