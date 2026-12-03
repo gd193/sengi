@@ -102,9 +102,13 @@ same coordinates.
 - A segment uses the two projected endpoint sides. Strict opposite signs
   give an interior crossing. For count and all, a zero side belongs to
   the segment whose other side is positive.
-- A zero computed determinant gives no isolated crossing. Interpolate the
-  depths with the same edge values or endpoint sides. In the normal range,
-  divide the weighted depth by the determinant times the dominant direction.
+- A zero computed determinant gives no isolated crossing. A triangle with
+  zero computed determinant owns no events. Its edges act as boundary
+  edges for neighbouring faces, so an open mesh can miss a crossing there
+  when the surviving face excludes that edge under the top-left rule.
+  Interpolate the depths with the same edge values or endpoint sides.
+  In the normal range, divide the weighted depth by the determinant times
+  the dominant direction.
   If either term overflows, rescale the weights by a common power of two
   and recompute in float32. Clamp this time to the independently padded
   entry and exit of the primitive's own AABB. A crossing is eligible at both ends of

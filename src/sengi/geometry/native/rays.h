@@ -116,8 +116,12 @@ template <unsigned N>
 CUDA_CALLABLE inline float weighted_ray_time(const wp::vec_t<N, float> &weights,
                                              const wp::vec_t<N, float> &depths, float direction) {
     const auto terms = ray_depth_terms(weights, depths, direction);
-    return wp::isfinite(terms[0]) && wp::isfinite(terms[1])
-        ? terms[0] / terms[1] : rescaled_ray_time(weights, depths, direction);
+    // A finite numerator divided by an overflowed denominator gives zero.
+    // Preserve finite denominators and turn either infinity into NaN so
+    // denominator overflow also reaches the final finiteness test.
+    const float denominator = fmaf(0.f, terms[1], terms[1]);
+    const float time = terms[0] / denominator;
+    return wp::isfinite(time) ? time : rescaled_ray_time(weights, depths, direction);
 }
 
 template <unsigned D>
