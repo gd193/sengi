@@ -135,9 +135,9 @@ def main(argv=None, *, deadline=None):
             records = write_report(args.runs, path, fp32_only=args.fp32_only)
             print(f"{len(records)} executions: {path}")
             return 0
-        from benchmarks.gpu import LAB, cache_defaults
+        from benchmarks.gpu import cache_defaults
 
-        if args.command == "run" and LAB.is_dir():
+        if args.command == "run":
             cache_defaults()
         os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
         from benchmarks import assets, cases, runner, workloads

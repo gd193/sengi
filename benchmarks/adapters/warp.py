@@ -7,7 +7,7 @@ from time import perf_counter
 import numpy as np
 import warp as wp
 
-from ._timing import bind_kernel, dtypes, measure
+from benchmarks.timing import bind_kernel, dtypes, measure
 
 
 def _kernel(function):

@@ -4,6 +4,7 @@ import re
 import shutil
 import subprocess
 import sys
+from struct import Struct
 from pathlib import Path
 
 from benchmarks.results import digest, file_hash, write_json
@@ -19,6 +20,72 @@ def cuobjdump():
     if not Path(path).is_file():
         raise ValueError("cuobjdump is required to inspect Warp cubins")
     return str(path)
+
+
+# CUDA cubins emitted by Warp on the supported Linux hosts are ELF64 LE.
+_ELF_HEADER = Struct("<16sHHIQQQIHHHHHH")
+_ELF_SECTION = Struct("<IIQQQQIIQQ")
+_ELF_SYMBOL = Struct("<IBBHQQ")
+_ELF_REL = Struct("<QQ")
+_ELF_RELA = Struct("<QQq")
+
+
+def _runtime_data(path, functions):
+    binary = path.read_bytes()
+    header = _ELF_HEADER.unpack_from(binary)
+    if not header[0].startswith(b"\x7fELF\x02\x01") or header[2] != 190:
+        raise ValueError(f"expected a little-endian ELF64 CUDA cubin: {path}")
+    section_offset, section_size, count, string_index = header[6], *header[11:14]
+    if section_size != _ELF_SECTION.size or not count:
+        raise ValueError(f"unsupported cubin section table: {path}")
+    sections = [
+        _ELF_SECTION.unpack_from(binary, section_offset + i * section_size)
+        for i in range(count)
+    ]
+
+    def contents(index):
+        _, _, _, _, offset, size, *_ = sections[index]
+        return binary[offset:offset + size]
+
+    def string(table, offset):
+        end = table.index(0, offset)
+        return table[offset:end].decode()
+
+    names = [string(contents(string_index), section[0]) for section in sections]
+
+    def section_identity(index):
+        name = names[index]
+        prefix, separator, suffix = name.rpartition(".")
+        if separator and suffix in functions:
+            return [prefix, functions[suffix]]
+        return [name]
+
+    data = []
+    relocations = []
+    for index, name in enumerate(names):
+        _, kind, flags, _, _, size, link, target, alignment, _ = sections[index]
+        if name.startswith((".nv.constant", ".nv.global", ".nv.rel.")):
+            # Include whole loaded banks conservatively, including indirect reads
+            # whose offsets cannot be inferred from individual instructions.
+            data.append([section_identity(index), size, alignment,
+                         contents(index).hex() if kind != 8 else None])
+        if kind not in {4, 9} or not sections[target][2] & 2:
+            continue  # Exclude relocations for debug and other non-loaded sections.
+        strings = contents(sections[link][6])
+        symbols = contents(link)
+        records = _ELF_RELA if kind == 4 else _ELF_REL
+        for offset, info, *addend in records.iter_unpack(contents(index)):
+            symbol_name, _, _, section, value, _ = _ELF_SYMBOL.unpack_from(
+                symbols, (info >> 32) * _ELF_SYMBOL.size
+            )
+            # Resolve internal symbols by section and offset. A changed build can
+            # rename a Warp function or renumber the ELF symbol table.
+            if 0 < section < count:
+                symbol = [section_identity(section), value - sections[section][3]]
+            else:
+                symbol = [section, string(strings, symbol_name), value]
+            relocations.append([section_identity(target), offset, info & 0xFFFFFFFF, addend, symbol])
+    return digest([sorted(data), sorted(relocations, key=digest)])
 
 
 def inspect_cubin(path):
@@ -67,7 +134,11 @@ def inspect_cubin(path):
     # Unique Warp modules contain one array entry and any out-of-line helpers.
     # Include helpers in the fingerprint and resource report if the compiler
     # emits them.
-    return sorted(kernels, key=lambda kernel: kernel["sass"])
+    runtime_data = _runtime_data(path, {name: digest(code[name][1]) for name in resources})
+    return sorted(
+        [dict(kernel, runtime_data=runtime_data) for kernel in kernels],
+        key=lambda kernel: kernel["sass"],
+    )
 
 
 def load_kernels(calls, device):
@@ -109,6 +180,7 @@ def fingerprints(jobs, options):
     load_kernels(calls.values(), device)
     kernels = {}
     inspected = {}
+    inspector = [file_hash(Path(__file__)), file_hash(Path(cuobjdump()))]
     for label, call in calls.items():
         module = call.kernel.module
         identifier = module.get_module_identifier(block_dim=call.block_dim)
@@ -118,7 +190,7 @@ def fingerprints(jobs, options):
             if len(paths) != 1:
                 raise ValueError(f"expected one Warp cubin for {label} in {folder}, found {paths}")
             cubin = paths[0]
-            key = digest([file_hash(cubin), file_hash(Path(__file__)), cuobjdump()])
+            key = digest([file_hash(cubin), inspector])
             cached = Path(wp.config.kernel_cache_dir).parent / "sass" / f"{key}.json"
             if cached.is_file():
                 inspection = json.loads(cached.read_text())

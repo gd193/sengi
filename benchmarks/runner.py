@@ -436,10 +436,10 @@ def run(args, jobs):
         "provenance": provenance(options, native_pairs),
         "plan": rows,
     }
-    from benchmarks.gpu import LAB, gpu_environment, timing_queue
+    from benchmarks.gpu import gpu_environment, timing_queue
 
     uuid = hw.get("uuid")
-    gpu0 = LAB.is_dir() and uuid and (
+    gpu0 = uuid and (
         str(uuid).removeprefix("GPU-") == gpu_environment(0)["uuid"].removeprefix("GPU-")
     )
     queue = timing_queue() if gpu0 else nullcontext()

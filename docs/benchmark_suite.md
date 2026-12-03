@@ -31,55 +31,72 @@ python -m benchmarks changed --runs 3 --output /path/to/report
 ```
 
 The default base is the merge base with local `main`. Baselines live under
-`/local00/bioinf/volkmann/sengi-baselines/<commit>/` and include the GPU 0
-UUID, driver, CUDA toolkit and package versions. For each new main commit,
-recording finds the latest first-parent baseline from the same environment. It checks the GPU 0 controls before timing.
-A control more than 1% from the previous baseline triggers a full Sengi
-recording. Otherwise only new cases and cases with changed kernels or
-inputs are timed. The record identifies the baseline that supplied each
-carried Sengi measurement and each carried reference measurement. Reference
-timings and outputs are refreshed when their binaries or inputs change.
+`$SENGI_WORK_ROOT/sengi-baselines/<commit>/` and identify the GPU 0 UUID,
+driver, CUDA toolkit and package versions. Recording a new main commit looks
+for the latest first-parent baseline in the same environment. It carries a
+Sengi measurement forward when the cubin, workload and prepared index match.
+Reference measurements require matching inputs, adapter and settings, and
+matching native binaries and dependencies where applicable. Each carried row
+records its source baseline. Recording refreshes measurements with missing
+provenance and validates every new Sengi output against the suite contracts
+and available GPU references before admitting its digest.
 
-The GPU 1 codegen pass loads each full-suite Sengi kernel with its normal launch block size. It uses
-`cuobjdump` on Warp's resident cubins and compares machine instructions and
-resource usage. The codegen report includes registers, stack bytes, local
-load/store instruction counts and the instruction count. Spill bytes are
-marked unavailable when the cubin cannot distinguish spills from explicitly
-allocated local arrays.
+Recording checks the GPU 0 controls before reusing a previous baseline.
+Preflight drift over 1% causes a full refresh of Sengi and the references.
+Each incremental timing process checks its controls against the same
+baseline. If a worker drifts, the recorder retries once after a short GPU
+warm-up, then refreshes both sides in a full record if drift persists.
+Run `--record-baseline` in a main worktree to refresh a baseline for the same
+commit. Baselines from before the fingerprint and validation format change
+require a fresh record.
 
-Only cases mapped to changed or new kernels enter timing. Each run is a
-separate process on GPU 0 under the shared timing lock. It takes five samples
-after three launches and steady-state graph warmup. The stored baseline
-median selects one launch per sample at 1 ms or above, four at 0.25 ms or
-above, and 32 below that. Three run medians over the baseline by more than
-the larger of 3% and twice the baseline MAD confirm a regression. If a
-control drifts by over 1%, the command re-times the affected cases on the base
-commit and uses those medians and MADs. The JSON includes GPU SM clocks
-around the samples. A case whose answers differ from the stored digests is
-checked against stored GPU reference outputs using the suite's validation
-and reviewed mismatch list. A changed output without usable reference
-arrays is reported as unverified. A regression, a new mismatch, or an
-unverified output change produces a nonzero exit status.
+The GPU 1 codegen pass loads each full-suite Sengi kernel with its normal
+launch block size. It uses `cuobjdump` on Warp's resident cubins and compares
+machine instructions, resource usage, initialized device data and
+relocations. The report includes registers, stack bytes, local load/store
+counts and instruction count. Spill bytes are marked unavailable when the
+cubin cannot distinguish spills from explicitly allocated local arrays.
 
-The lab CLI defaults to the shared Warp, JAX and asset caches under
-`/local00/bioinf/volkmann/sengi-cache/` and to the SAH cache shared by the
-repository's `asset/sah` link. The existing cache environment variables can
-override these paths. Baseline recording keeps outputs and reference outputs
-within 20 GB. If estimated output storage exceeds the budget, it keeps full
-arrays for Bunny and Armadillo and digests for other cases.
+Only cases mapped to changed or new kernels enter candidate timing. Each run
+is a separate process on GPU 0 under the shared timing lock. It takes five
+samples after three launches and 300 ms of steady graph warm-up. New cases
+select a launch tier with a single-launch probe. The tiers are one launch per
+sample at 1 ms or above, four at 0.25 ms or above, and 32 below that. The
+baseline stores the tier and all later baseline and candidate runs use it.
+Three run medians over the baseline by more than the larger of 3% and twice
+the baseline MAD confirm a regression. The JSON includes GPU SM clocks
+around the samples.
 
-The ledger uses a temporary Git index to hash tracked and unignored untracked
-files. Benchmark JSON and CSV live under
-`/local00/bioinf/volkmann/sengi-ledger/<tree>/<environment>/`. The timing
-command reuses an existing report for the same source, environment, base and
-run count. Use `--output` to copy the report to another directory.
+If any timing process's controls drift by over 1%, the candidate timing
+retries once after a short GPU warm-up. Persistent drift reports
+`INCONCLUSIVE` with exit status 3 and asks for a fresh recording in a main
+worktree. Each attempt records its controls. An output that differs from the
+baseline digests must validate against stored GPU reference outputs. A
+regression, mismatch, strict unexpected pass, or unverified output change
+fails the gate. An unexpected pass identifies the expected-mismatch entry
+to remove.
+
+Set `SENGI_WORK_ROOT` to share baselines, ledger records, caches and the
+GPU 0 timing lock between worktrees. It defaults to
+`output/benchmark-work/` in the repository. Benchmark commands that time
+or compile kernels default their caches under `$SENGI_WORK_ROOT/sengi-cache/`.
+Set `WARP_CACHE_PATH`, `JAX_COMPILATION_CACHE_DIR`, `SENGI_ASSET_CACHE`,
+`SENGI_SAH_CACHE` and `TMPDIR` to override the individual paths. Baseline
+recording keeps committed output and reference arrays within 20 GB. If the
+estimated output storage exceeds the budget, it keeps full arrays for Bunny
+and Armadillo and digests for other cases.
+
+The ledger uses a temporary Git index to hash the actual contents of tracked
+and unignored untracked files. Records live under
+`$SENGI_WORK_ROOT/sengi-ledger/<tree>/<environment>/`. Benchmark comparisons
+are keyed by source, environment (including CUDA toolkit and disassembler),
+baseline revision and record, and run count. Use `--output` to copy a report
+to another directory. Test records include the effective JAX backend and
+visible CUDA devices. If the source tree changes during pytest, the ledger
+skips publication.
 
 ```sh
 export CUDA_VISIBLE_DEVICES=1 XLA_PYTHON_CLIENT_PREALLOCATE=false
-export WARP_CACHE_PATH=/local00/bioinf/volkmann/sengi-cache/warp
-export JAX_COMPILATION_CACHE_DIR=/local00/bioinf/volkmann/sengi-cache/jax
-export SENGI_ASSET_CACHE=/local00/bioinf/volkmann/sengi-cache/assets
-export SENGI_SAH_CACHE=/system/user/publicwork/volkmann/sengi-sah-cache
 SENGI_TEST_LEDGER=full python -m pytest
 ```
 

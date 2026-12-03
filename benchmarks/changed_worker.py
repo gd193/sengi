@@ -5,15 +5,14 @@ import sys
 from pathlib import Path
 from collections import defaultdict
 from statistics import median
-from time import monotonic
 
 import numpy as np
 
 from benchmarks import runner
 from benchmarks.adapters import native, sengi, warp
 from benchmarks.controls import measure_controls, preload
-from benchmarks.execution import Timing
-from benchmarks.results import array_digest, store_arrays, write_json
+from benchmarks.execution import FIXTURE_KEYS, INDEX_KEYS, INVALID_OUTPUTS, Timing, control_drift
+from benchmarks.results import array_digest, load_arrays, store_arrays, write_json
 
 
 def sample_record(samples, metadata):
@@ -34,12 +33,23 @@ def grouped_fixtures(plan):
         yield fixture, geometry, geometry_sha, jobs
 
 
-def fixture_digests(plan):
-    return {
-        job.key: {"geometry_sha256": geometry_sha, "input_sha256": array_digest(job.inputs)}
-        for _, _, geometry_sha, jobs in grouped_fixtures(plan)
-        for job in jobs
-    }
+def fixture_digests(plan, options):
+    import jax
+    import warp as wp
+
+    result = {}
+    device = wp.get_device(options.device)
+    with wp.ScopedDevice(device), jax.default_device(wp.device_to_jax(device)):
+        for _, geometry, geometry_sha, jobs in grouped_fixtures(plan):
+            index, _ = sengi.prepare(geometry, builder=options.builder, leaf_size=options.leaf_size)
+            index_sha = sengi.index_digest(index)
+            for job in jobs:
+                result[job.key] = {
+                    "geometry_sha256": geometry_sha,
+                    "input_sha256": array_digest(job.inputs),
+                    "index_sha256": index_sha,
+                }
+    return result
 
 
 def controls_run(options):
@@ -54,50 +64,35 @@ def controls_run(options):
 
 
 def execute(config, options):
-    started = monotonic()
+    if config["warm_retry"]:
+        for _ in range(4):
+            measure_controls(options)
     controls = controls_run(options)["controls"]
-    plan = config["cases"]
-    reference_cases = config["reference_cases"]
-    sengi_cases = config["sengi_cases"]
-    result = {}
-    ref_errors = {}
-    for fixture, geometry, geometry_sha, jobs in grouped_fixtures(plan):
-        sengi_jobs = []
-        by_reference = defaultdict(list)
+    issues = control_drift(controls, config["control_anchor"]) if config["control_anchor"] else []
+    result = {"cases": {}, "controls": controls, "drift": issues, "reference_errors": {}}
+    if issues:
+        return result
+
+    recording = config["recording"]
+    reference_root = Path(config["reference_root"]) if recording else None
+    references = config["references"]
+    for fixture, geometry, geometry_sha, jobs in grouped_fixtures(config["cases"]):
+        refresh = defaultdict(list)
         fixtures = {}
         for job in jobs:
             cid = job.key
-            identity = {"geometry_sha256": geometry_sha, "input_sha256": array_digest(job.inputs)}
-            if cid in config["expected_inputs"] and identity != config["expected_inputs"][cid]:
-                raise ValueError(f"baseline workload changed while recording case {cid}")
-            fixtures[cid] = identity
-            if sengi_cases is None or cid in sengi_cases:
-                sengi_jobs.append(job)
-            for name in reference_cases.get(cid, ()):
-                by_reference[name].append(job)
-        print(f"{fixture[0]}/{fixture[1]}: {len(sengi_jobs)} Sengi cases, "
-              f"{sum(map(len, by_reference.values()))} reference cases", flush=True)
-        keep = config["array_geometries"] is None or fixture[0] in config["array_geometries"]
-        for job, outputs, samples, metadata in sengi.execute(
-            geometry, sengi_jobs, options, launches=config["launches"], record_clocks=True,
-        ):
-            row = sample_record(samples, metadata)
-            row.update(fixtures[job.key], output_sha256=array_digest(outputs))
-            if config["reference_root"]:
-                row["validation"], _, _ = runner.check_answers(job, geometry, outputs, None, "sengi", None)
-                if keep:
-                    row["outputs"] = store_arrays(config["reference_root"], outputs)
-            elif config["baseline_root"]:
-                row.update(validate_candidate(config, geometry, job, outputs, row))
-            result[job.key] = row
-        for cid in reference_cases.keys() & fixtures.keys():
-            result.setdefault(cid, fixtures[cid])["references"] = {}
-        for name, pending in by_reference.items():
+            fixtures[cid] = {"geometry_sha256": geometry_sha, "input_sha256": array_digest(job.inputs)}
+            for name in config["refresh_references"].get(cid, ()):
+                refresh[name].append(job)
+        print(f"{fixture[0]}/{fixture[1]}: {len(jobs)} Sengi cases, "
+              f"{sum(map(len, refresh.values()))} reference cases", flush=True)
+        measured = {}
+        for name, pending in refresh.items():
             ready = []
             for job in pending:
                 missing = native.available(name, job.case, geometry.primitive, options) if name != "warp" else None
                 if missing:
-                    result[job.key]["references"][name] = {"status": "missing", "reason": missing}
+                    measured.setdefault(job.key, {})[name] = {"status": "missing", "reason": missing}
                 else:
                     ready.append(job)
             if not ready:
@@ -106,44 +101,72 @@ def execute(config, options):
                 stream = (warp.execute(geometry, ready, options) if name == "warp"
                           else native.execute(name, geometry, ready, options))
                 for job, outputs, samples, metadata in stream:
+                    status, detail, _ = runner.check_answers(job, geometry, outputs, None, name, None)
+                    if status in INVALID_OUTPUTS:
+                        raise ValueError(f"{name} contract fails for {job.key}: {detail}")
                     row = sample_record(samples, metadata)
-                    row["output_sha256"] = array_digest(outputs)
-                    if keep:
-                        row["outputs"] = store_arrays(config["reference_root"], outputs)
-                    result[job.key]["references"][name] = row
+                    row["outputs"] = store_arrays(reference_root, outputs)
+                    row["output_sha256"] = row["outputs"]
+                    row["array_root"] = str(reference_root)
+                    measured.setdefault(job.key, {})[name] = row
             except (OSError, RuntimeError, ValueError, KeyError) as exc:
                 print(f"{fixture[:2]} {name}: {exc}", flush=True)
-                ref_errors[name] = str(exc)
-    return {"cases": result, "controls": controls, "reference_errors": ref_errors,
-            "seconds": monotonic() - started}
+                result["reference_errors"][name] = str(exc)
+        if result["reference_errors"]:
+            return result
+
+        for job, outputs, samples, metadata in sengi.execute(
+            geometry, jobs, options, launches=config["launches"], record_clocks=True,
+            record_index=recording,
+        ):
+            cid = job.key
+            row = sample_record(samples, metadata)
+            row.update(fixtures[cid], output_sha256=array_digest(outputs))
+            refs = references.get(cid, {}) | measured.get(cid, {})
+            if recording:
+                row["index_sha256"] = metadata["index_sha256"]
+                expected = config["expected_inputs"].get(cid)
+                if expected and any(row[key] != expected[key] for key in INDEX_KEYS):
+                    raise ValueError(f"baseline prepared fixture changed while recording case {cid}")
+                row.update(validate_outputs(config, geometry, job, outputs, row, refs))
+                if row["validation"] in INVALID_OUTPUTS:
+                    raise ValueError(f"baseline answer fails validation for case {cid}: {row}")
+                if config["save_outputs"]:
+                    row["outputs"] = store_arrays(reference_root, outputs)
+                    row["references"] = measured.get(cid, {})
+            else:
+                row.update(validate_outputs(config, geometry, job, outputs, row, refs))
+            result["cases"][cid] = row
+    return result
 
 
-def validate_candidate(config, geometry, job, outputs, row):
-    from benchmarks.results import load_arrays
-
+def validate_outputs(config, geometry, job, outputs, row, references):
     base = config["baseline_cases"].get(job.key)
-    if base is None:
-        status, detail, _ = runner.check_answers(job, geometry, outputs, None, "sengi", None)
-        return {"validation": status if status != "unchecked" else "new case", "detail": detail}
-    if any(row[key] != base[key] for key in ("geometry_sha256", "input_sha256")):
+    if base and any(row[key] != base[key] for key in FIXTURE_KEYS):
         return {"validation": "fixture changed"}
-    if row["output_sha256"] in base["output_sha256"]:
-        return {"validation": "identical"}
     checks = {}
-    for name, ref in base["references"].items():
+    for name, ref in references.items():
         if "outputs" not in ref:
             continue
-        expected = load_arrays(config["baseline_root"], ref["outputs"])
+        expected = load_arrays(Path(ref["array_root"]), ref["outputs"])
         status, detail, reason = runner.check_answers(job, geometry, expected, outputs, name, "sengi")
+        if status == "xpass":
+            reason = f"Remove expected-mismatch entry ({job.key}, {name}): {reason}"
         checks[name] = {"status": status, "detail": detail, "reason": reason}
     status, detail, _ = runner.check_answers(job, geometry, outputs, None, "sengi", None)
     statuses = {check["status"] for check in checks.values()}
-    if status in {"mismatch", "failed"} or statuses & {"mismatch", "failed"}:
+    if not statuses.isdisjoint({"mismatch", "failed"}) or status in INVALID_OUTPUTS:
         status = "mismatch"
-    elif statuses & {"pass", "xfail", "xpass", "sample support"}:
+    elif "xpass" in statuses:
+        status = "xpass"
+    elif base and row["output_sha256"] in base["output_sha256"]:
+        status = "identical"
+    elif statuses & {"pass", "xfail", "sample support"}:
         status = "reference validated"
-    else:
+    elif base:
         status = "unverified change"
+    elif not config["recording"] and status == "unchecked":
+        status = "new case"
     return {"validation": status, "detail": detail, "checks": checks}
 
 
@@ -172,14 +195,10 @@ def main():
         }
         result["hardware"] = runner.hardware(options.device)
     elif mode == "fixtures":
-        result = {"cases": fixture_digests(config["cases"])}
+        result = {"cases": fixture_digests(config["cases"], options)}
     elif mode == "controls":
         result = {"runs": [controls_run(options) for _ in range(config["runs"])]}
     else:
-        if config["reference_root"]:
-            config["reference_root"] = Path(config["reference_root"])
-        if config["baseline_root"]:
-            config["baseline_root"] = Path(config["baseline_root"])
         result = execute(config, options)
     write_json(Path(raw_output), result)
 

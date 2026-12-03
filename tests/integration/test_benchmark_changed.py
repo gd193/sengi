@@ -1,4 +1,10 @@
+import sys
+from pathlib import Path
+from shutil import which
 from subprocess import run
+
+import pytest
+import warp as wp
 
 from benchmarks import changed, ledger
 
@@ -31,6 +37,7 @@ def test_ledger_hashes_worktree_without_changing_user_index(tmp_path):
     _git(tmp_path, "add", ".")
     _git(tmp_path, "commit", "-m", "fixture")
     before = ledger.tree_hash(tmp_path)
+    _git(tmp_path, "update-index", "--assume-unchanged", "tracked")
     index = (tmp_path / ".git/index").read_bytes()
     _write(tmp_path, "ignored", "ignored")
     assert ledger.tree_hash(tmp_path) == before
@@ -42,42 +49,91 @@ def test_ledger_hashes_worktree_without_changing_user_index(tmp_path):
     assert (tmp_path / ".git/index").read_bytes() == index
 
 
+def test_ledger_hashes_skip_worktree_file(tmp_path):
+    _git(tmp_path, "init")
+    _write(tmp_path, "tracked", "a")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-m", "fixture")
+    before = ledger.tree_hash(tmp_path)
+    _git(tmp_path, "update-index", "--skip-worktree", "tracked")
+    _write(tmp_path, "tracked", "b")
+    assert ledger.tree_hash(tmp_path) != before
+
+
+def test_cubin_fingerprint_includes_initialized_constant(tmp_path):
+    from benchmarks.codegen import cuobjdump, inspect_cubin
+
+    ptxas = which("ptxas") or Path(sys.executable).with_name("ptxas")
+    if not Path(ptxas).is_file() or not wp.is_cuda_available():
+        pytest.skip("CUDA and ptxas are required to assemble a cubin")
+    try:
+        cuobjdump()
+    except ValueError:
+        pytest.skip("cuobjdump is required to inspect a cubin")
+    arch = wp.get_device("cuda:0").get_cuda_compile_arch()
+    source = tmp_path / "coefficient.ptx"
+    cubin = source.with_suffix(".cubin")
+
+    def fingerprint(coefficient):
+        source.write_text(f"""
+.version 7.5
+.target sm_{arch}
+.address_size 64
+
+.visible .const .align 4 .f32 coefficient = {coefficient};
+.visible .entry scale(.param .u64 input, .param .u64 output)
+{{
+    .reg .u64 %addr_in, %addr_out;
+    .reg .f32 %value, %coefficient;
+    ld.param.u64 %addr_in, [input];
+    ld.param.u64 %addr_out, [output];
+    ld.global.f32 %value, [%addr_in];
+    ld.const.f32 %coefficient, [coefficient];
+    mul.f32 %value, %value, %coefficient;
+    st.global.f32 [%addr_out], %value;
+    ret;
+}}
+""")
+        run([ptxas, "-arch", f"sm_{arch}", source, "-o", cubin], check=True)
+        return inspect_cubin(cubin)[0]
+
+    old, new = fingerprint("0f3f800000"), fingerprint("0f40000000")
+    assert old.pop("runtime_data") != new.pop("runtime_data")
+    assert old == new
+
+
 def test_incremental_scope_uses_kernel_and_fixture_identity():
     previous = {
-        "cases": {cid: {"input_sha256": "same"} for cid in ("same", "inputs", "kernel")},
+        "cases": {cid: {"geometry_sha256": "same", "input_sha256": "same", "index_sha256": "same"} for cid in ("same", "inputs", "index", "kernel")},
         "codegen": {
-            "cases": {"same": "original", "inputs": "original", "kernel": "original"},
+            "cases": {"same": "original", "inputs": "original", "index": "original", "kernel": "original"},
             "kernels": {"original": ["original instructions"]},
         },
     }
     candidate = {
-        "cases": {"same": "renamed", "inputs": "renamed", "kernel": "changed", "new": "renamed"},
+        "cases": {"same": "renamed", "inputs": "renamed", "index": "renamed", "kernel": "changed", "new": "renamed"},
         "kernels": {"renamed": ["original instructions"], "changed": ["new instructions"]},
-        "plan": dict.fromkeys(("same", "inputs", "kernel", "new"), {}),
+        "plan": dict.fromkeys(("same", "inputs", "index", "kernel", "new"), {}),
     }
-    inputs = {cid: {"input_sha256": "same"} for cid in candidate["plan"]}
+    inputs = {cid: {"geometry_sha256": "same", "input_sha256": "same", "index_sha256": "same"} for cid in candidate["plan"]}
     inputs["inputs"]["input_sha256"] = "changed"
+    inputs["index"]["index_sha256"] = "changed"
     retime, same_inputs = changed._case_scope(previous, candidate, inputs)
-    assert retime.keys() == {"inputs", "kernel", "new"}
-    assert same_inputs == {"same", "kernel"}
+    assert retime.keys() == {"inputs", "index", "kernel", "new"}
+    assert same_inputs == {"same", "index", "kernel"}
 
 
-def test_incremental_reuses_only_matching_reference_binaries(monkeypatch, tmp_path):
-    from benchmarks.adapters import native
-
-    def execution_identity(name, primitive, binaries):
-        binary = "same" if name == "cubql" else "new"
-        return {"binary_sha256": binary}
-
-    monkeypatch.setattr(native, "execution_identity", execution_identity)
-    old = {"metadata": {"binary_sha256": "same"}, "median_ms": 1.0, "outputs": "hash"}
-    previous = {"cases": {"case": {"references": {"cubql": old, "fcpw": old}}}}
-    plan = {"case": {"primitive": "triangles", "references": ["cubql", "fcpw"]}}
-    refresh, inherited, _ = changed._reference_scope(plan, previous, {"case"}, tmp_path, "")
-    assert refresh == {"case": ["fcpw"]}
+def test_incremental_requires_positive_reference_identity():
+    old = {"identity": "same", "median_ms": 1.0, "outputs": "hash"}
+    unattested = {"median_ms": 1.0, "outputs": "hash"}
+    previous = {"cases": {"case": {"references": {"cubql": old, "fcpw": old, "warp": unattested}}}}
+    plan = {"case": {"primitive": "triangles", "references": ["cubql", "fcpw", "warp"]}}
+    identities = {("cubql", "triangles"): "same", ("fcpw", "triangles"): "new", ("warp", "triangles"): "new"}
+    refresh, inherited = changed._reference_scope(plan, previous, {"case"}, identities)
+    assert refresh == {"case": ["fcpw", "warp"]}
     assert inherited == {"case": {"cubql": old}}
-    refresh, inherited, _ = changed._reference_scope(plan, previous, set(), tmp_path, "")
-    assert refresh == {"case": ["cubql", "fcpw"]}
+    refresh, inherited = changed._reference_scope(plan, previous, set(), identities)
+    assert refresh == {"case": ["cubql", "fcpw", "warp"]}
     assert inherited == {}
 
 
@@ -89,3 +145,23 @@ def test_carried_output_survives_removal_of_the_source_baseline(tmp_path):
     original.unlink()
     assert row["source_baseline"] == "origin"
     assert (target / "arrays" / "hash.npz").read_text() == "output"
+
+
+def test_timing_workers_freeze_probe_tier_and_reject_drift(monkeypatch, tmp_path):
+    requests = []
+
+    def worker(mode, request, source, staging, gpu, *, lock_fd):
+        requests.append(request["launches"].copy())
+        if len(requests) == 1:
+            return {"cases": {"case": {"metadata": {"launches": 32}}},
+                    "drift": [], "reference_errors": {}}
+        return {"cases": {}, "drift": [{"control": "memory_copy", "change_pct": 5.0}]}
+
+    monkeypatch.setattr(changed, "_worker", worker)
+    results, issues = changed._timings(
+        tmp_path, tmp_path, {"case": {}}, tmp_path, 3,
+        lock_fd=None, anchor={"memory_copy": {"median_ms": 1.0}},
+    )
+    assert requests == [{}, {"case": 32}]
+    assert len(results) == 2
+    assert issues == [{"run": 2, "control": "memory_copy", "change_pct": 5.0}]

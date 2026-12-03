@@ -46,7 +46,7 @@ from sengi.queries.results import ResultPolicy
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query, struct_arrays
 
 from . import sah_cache
-from ._timing import bind_kernel, dtypes, measure
+from benchmarks.timing import bind_kernel, dtypes, measure
 
 @wp.func
 def _squared_units(value: float):
@@ -139,6 +139,15 @@ def prepare(geometry, *, builder="sah", leaf_size=4, metadata=None):
         if cache_status:
             metadata["sah_cache"] = cache_status
     return index, source
+
+
+def index_digest(index):
+    """Fingerprint the resident tree and packed primitive data used by queries."""
+    from benchmarks.results import array_digest
+
+    return array_digest({
+        str(slot): array for slot, array in enumerate(jax.tree.leaves(index.data))
+    })
 
 
 def prepare_boundary(index, source, modes):
@@ -396,7 +405,7 @@ def _query_precision(case, primitive):
     return "float32"
 
 
-def execute(geometry, jobs, options, *, launches=None, record_clocks=False):
+def execute(geometry, jobs, options, *, launches=None, record_clocks=False, record_index=False):
     if not jobs:
         return
     device = wp.get_device(options.device)
@@ -406,6 +415,8 @@ def execute(geometry, jobs, options, *, launches=None, record_clocks=False):
         index, source = prepare(
             geometry, builder=options.builder, leaf_size=options.leaf_size, metadata=preparation
         )
+        if record_index:
+            preparation["index_sha256"] = index_digest(index)
         modes = {job.case.query for job in jobs}
         start = perf_counter()
         boundary = prepare_boundary(index, source, modes)

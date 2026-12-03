@@ -1,4 +1,4 @@
-"""Lab GPU identity, clock telemetry and the timing queue."""
+"""GPU identity, clock telemetry and the timing queue."""
 
 import ctypes
 import fcntl
@@ -9,19 +9,26 @@ from functools import lru_cache
 from pathlib import Path
 from time import monotonic
 
-LAB = Path("/local00/bioinf/volkmann")
+def work_root():
+    default = Path(__file__).resolve().parents[1] / "output" / "benchmark-work"
+    return Path(os.environ.get("SENGI_WORK_ROOT", default)).expanduser().resolve()
+
+
+def cache_root():
+    return work_root() / "sengi-cache"
 
 
 def cache_defaults():
-    cache = LAB / "sengi-cache"
+    cache = cache_root()
     for name, path in {
         "WARP_CACHE_PATH": cache / "warp",
         "JAX_COMPILATION_CACHE_DIR": cache / "jax",
         "SENGI_ASSET_CACHE": cache / "assets",
-        "SENGI_SAH_CACHE": Path("/system/user/publicwork/volkmann/sengi-sah-cache"),
+        "SENGI_SAH_CACHE": cache / "sah",
         "TMPDIR": cache,
     }.items():
         os.environ.setdefault(name, str(path))
+    cache.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
 
 
@@ -65,8 +72,9 @@ def sm_clock(uuid):
 
 @contextmanager
 def timing_queue():
-    LAB.mkdir(parents=True, exist_ok=True)
-    with (LAB / "sengi-gpu0.lock").open("a") as lock:
+    root = work_root()
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / "sengi-gpu0.lock").open("a") as lock:
         started = monotonic()
         print("Waiting for GPU 0 timing lock", flush=True)
         fcntl.flock(lock, fcntl.LOCK_EX)

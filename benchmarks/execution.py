@@ -57,3 +57,20 @@ def launches_for(median_ms):
     if median_ms >= 0.25:
         return 4
     return 32
+
+
+def control_drift(controls, anchor):
+    """Return all controls more than 1% from the stored GPU timing anchor."""
+    from statistics import median
+
+    return [
+        {"control": name, "change_pct": (value / anchor[name]["median_ms"] - 1) * 100}
+        for name, row in controls.items()
+        for value in (median(row["samples_ms"]),)
+        if abs(value / anchor[name]["median_ms"] - 1) > 0.01
+    ]
+
+
+INVALID_OUTPUTS = {"mismatch", "failed", "xpass", "fixture changed", "unverified change"}
+FIXTURE_KEYS = ("geometry_sha256", "input_sha256")
+INDEX_KEYS = (*FIXTURE_KEYS, "index_sha256")

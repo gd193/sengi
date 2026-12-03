@@ -16,7 +16,7 @@ wp = pytest.importorskip("warp")
 from benchmarks.adapters.sengi import (  # noqa: E402
     METRICS, PRIMITIVES, RAY_MODES, bound_query, kernel_inputs, prepare, prepare_boundary,
 )
-from benchmarks.adapters._timing import bind_kernel  # noqa: E402
+from benchmarks.timing import bind_kernel  # noqa: E402
 from benchmarks.cases import BOUNDARIES, Case  # noqa: E402
 from benchmarks.workloads import BUILTIN_MODES, builtin_geometry, make_inputs  # noqa: E402
 from sengi.boundary.robin import prepare_robin  # noqa: E402

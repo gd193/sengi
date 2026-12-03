@@ -2,7 +2,7 @@
 
 import warp as wp
 
-from benchmarks.adapters._timing import Launch, measure
+from benchmarks.timing import Launch, measure
 
 
 @wp.kernel

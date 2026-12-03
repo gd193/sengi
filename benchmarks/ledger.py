@@ -4,12 +4,11 @@ import importlib.metadata
 import json
 import os
 import platform
-import shutil
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from benchmarks.gpu import LAB, gpu_environment
+from benchmarks.gpu import gpu_environment, work_root
 from benchmarks.results import digest
 
 TOOL_ROOT = Path(__file__).resolve().parents[1]
@@ -25,12 +24,15 @@ def tree_hash(root=ROOT):
     with TemporaryDirectory() as temporary:
         index = Path(temporary) / "index"
         env = os.environ | {"GIT_INDEX_FILE": str(index)}
-        original = Path(git("rev-parse", "--path-format=absolute", "--git-path", "index", root=root))
-        if original.is_file():
-            shutil.copyfile(original, index)
-        else:
-            git("read-tree", "HEAD", root=root, env=env)
-        git("add", "-A", root=root, env=env)
+        # Import paths, modes and staged blobs, without stat data or index flags.
+        tracked = subprocess.check_output(
+            ["git", "-C", str(root), "ls-files", "--stage", "-z"]
+        )
+        subprocess.run(
+            ["git", "-C", str(root), "update-index", "-z", "--index-info"],
+            input=tracked, env=env, check=True,
+        )
+        git("-c", "core.ignoreStat=false", "add", "--sparse", "-A", root=root, env=env)
         return git("write-tree", root=root, env=env)
 
 
@@ -45,12 +47,29 @@ def environment():
     }
 
 
-def record_path(root=ROOT, *, suite_env=None):
-    return LAB / "sengi-ledger" / tree_hash(root) / digest(suite_env or environment())
+def test_environment():
+    import jax
+    import warp as wp
+
+    return {
+        "host": platform.node(),
+        "platform": platform.platform(),
+        "python": platform.python_version(),
+        "packages": {package: importlib.metadata.version(package) for package in PACKAGES},
+        "jax_backend": jax.default_backend(),
+        "jax_devices": [str(device) for device in jax.devices()],
+        "visible_cuda_devices": [device.uuid for device in wp.get_cuda_devices()],
+        "cuda_driver": wp.get_cuda_driver_version(),
+        "cuda_toolkit": wp.get_cuda_toolkit_version(),
+    }
+
+
+def record_path(root=ROOT, *, suite_env):
+    return work_root() / "sengi-ledger" / tree_hash(root) / digest(suite_env)
 
 
 def lookup():
-    path = record_path()
+    path = work_root() / "sengi-ledger" / tree_hash()
     print(path)
     for record in sorted(path.rglob("*.json")):
         print(record.relative_to(path))
