@@ -54,7 +54,10 @@ def test_segment_shared_endpoint_fan(reverse):
             np.testing.assert_array_equal(result[0], 1)
 
 
-@wp.func_native("return bvh::cross2(a[0], a[1], b[0], b[1]);")
+@wp.func_native("""
+    const float e = bvh::cross2(a[0], a[1], b[0], b[1]);
+    return e == 0.f ? bvh::projected_edge_remainder(a[0], a[1], b[0], b[1]) : e;
+""")
 def _edge(a: wp.vec2, b: wp.vec2) -> float: ...
 
 
@@ -69,6 +72,9 @@ def test_triangle_projected_edge_antisymmetry():
     a = rng.normal(size=(4096, 2)).astype(np.float32)
     b = a * np.float32(0.73)
     b[::2, 0] = np.nextafter(b[::2, 0], np.float32(np.inf))
+    k = 2.**-23
+    a[:2] = [[1+k, 1], [1+k, 1]]
+    b[:2] = [[.25*(1+2*k), .25*(1+k)], [1+k, 1]]
     query = bind(bvh.IndexSpec(Triangles3()), "first")
     configure_query_kernel(evaluate, query)
     device = "cuda:0" if wp.is_cuda_available() else "cpu"
@@ -77,7 +83,7 @@ def test_triangle_projected_edge_antisymmetry():
         wp.launch(evaluate, len(a), inputs=[wp.array(a, dtype=wp.vec2), wp.array(b, dtype=wp.vec2)],
                   outputs=[output])
         e, reversed_e = output.numpy().T
-    assert np.any(e) and np.any(e == 0)
+    np.testing.assert_array_equal(e[:2], [k*k/4, 0.])
     np.testing.assert_array_equal(e, -reversed_e)
 
 
@@ -268,32 +274,33 @@ def test_grazing_triangle_time_clamps_to_primitive_slabs(builder):
             np.testing.assert_array_equal(missed[-1], 0)
 
 
-def test_rounded_edge_hit_with_empty_primitive_slabs():
-    # Two rounded zero edges pass top-left ownership, but the entire
-    # primitive lies on the other side of a parallel x slab.
+def test_computed_hit_with_empty_primitive_slabs():
+    # The x/z shear is 2**-160 and rounds to zero. The computed projection
+    # contains the ray strictly inside the first triangle, but its exact
+    # x slab ends at t=0.5 while its z slab begins at t=1.
     primitive = Triangles3()
+    s, z = 2.**-61, 2.**100
+    direction = np.float32([2*s, 0, z])
     vertices = np.float32([
-        [1.8633641, -3.1166627, 1],
-        [0.15259409, -0.25522888, 1],
-        [1.1889945, -1.9887122, 1],
-        [-2, 1, 1], [-1, 1, 1], [-2, 2, 1],
+        [-s, -1, z], [s, -1, z], [0, 1, z],
+        [2*s, 2, z], [4*s, 2, z], [2*s, 3, z],
     ])
-    # The second triangle misses but expands the shared leaf's box to
-    # contain the ray. The root slab test cannot mask a missing veto.
+    # The decoy expands the shared leaf's box to admit the ray. The root
+    # slab test cannot mask a missing primitive veto.
     index = bvh.build(
         primitive, primitive.indexed(vertices, [[0, 1, 2], [3, 4, 5]]),
         config=bvh.Config(leaf_size_threshold=2),
     )
     np.testing.assert_array_equal(index.data.tree.node_leaf_count, [2])
-    for mode in ("first", "any", "count", "all"):
+    for mode in _RAY_MODES:
         args = {"max_hits": 1} if mode == "all" else {}
         result = bind(index.spec, mode)(
-            index.data, np.zeros(3, np.float32), np.float32([0, 0, 1]), 2., **args
+            index.data, np.zeros(3, np.float32), direction, 2., **args,
         )
         np.testing.assert_array_equal(result[-1], 0)
 
 
-def test_release_wrong_quotient_fixture_has_zero_computed_determinant():
+def test_release_wrong_quotient_fixture_recovers_the_edge_weight():
     # The real vertex event is at t=3. The old independent FP64 plane
     # determinants returned 1/3 here. The two products of the opposite
     # edge round to the same FP32 value in the sheared frame.
@@ -304,10 +311,12 @@ def test_release_wrong_quotient_fixture_has_zero_computed_determinant():
     c = a + 2 * direction + [m + 1, m + 1, 2 * m + 1]
     primitive = Triangles3()
     index = bvh.build(primitive, primitive.indexed([a, b, c], [[0, 1, 2]]))
-    for mode in ("first", "any", "count", "all"):
+    _assert_isolated_hit(index, [0, 0, 0], direction, 3., modes=("first", "any"))
+    # This open triangle's vertex is excluded by half-open ownership.
+    for mode in ("count", "all"):
         args = {"max_hits": 1} if mode == "all" else {}
         result = bind(index.spec, mode)(
-            index.data, np.zeros(3, np.float32), direction.astype(np.float32), **args
+            index.data, np.zeros(3, np.float32), direction.astype(np.float32), 3., min_t=3., **args,
         )
         np.testing.assert_array_equal(result[-1], 0)
 
@@ -356,12 +365,54 @@ def test_segment_depth_interpolation_overflow(scale_power):
     _assert_isolated_hit(index, [0, 0], np.float32([1, 0]) * scale, 1.)
 
 
-def _assert_isolated_hit(index, origin, direction, time):
+@_CUDA_REQUIRED
+@pytest.mark.parametrize("dimension", [2, 3])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_interpolation_overflow_preserves_a_small_weight(dimension, reverse):
+    # The small weight is the sole contributor to the depth numerator.
+    # In 3D the weight sum overflows. In 2D only its product with the
+    # dominant direction overflows. The broad primitive slabs include zero.
+    huge = 2.**127
+    if dimension == 3:
+        primitive = Triangles3()
+        vertices = np.float32([[2.**-30, -1, 0], [2.**-30, 1, 0], [-huge, 0, huge]])
+        data = primitive.indexed(vertices, [[2, 1, 0] if reverse else [0, 1, 2]])
+        direction, time = [0, 0, 2.**-30], 1.
+    else:
+        primitive = Segments2()
+        vertices = np.float32([[0, -2.**-25], [huge, huge]])
+        if reverse:
+            vertices = vertices[::-1]
+        data = primitive.data(vertices[:1], vertices[1:])
+        direction, time = [2, 0], 2.**-26
+    _assert_isolated_hit(bvh.build(primitive, data), np.zeros(dimension), direction, time)
+
+
+@_CUDA_REQUIRED
+@pytest.mark.parametrize("scale_power", [126, 127])
+def test_segment_interpolation_at_large_weight_exponents(scale_power):
+    primitive = Segments2()
+    scale = 2.**scale_power
+    # The slab spans [0.5, 1]. Its clamp cannot turn a zero quotient into
+    # the expected time. The previous weight-only scale was subnormal.
+    index = bvh.build(primitive, primitive.data([[1, -scale]], [[2, scale]]))
+    _assert_isolated_hit(index, [0, 0], [2, 0], .75)
+
+
+@_CUDA_REQUIRED
+def test_interpolation_overflow_on_a_tiny_signed_direction():
+    primitive = Segments2()
+    scale = 2.**126
+    index = bvh.build(primitive, primitive.data([[-15, -scale]], [[17, scale]]))
+    _assert_isolated_hit(index, [0, 0], [2.**-125, 0], 2.**125, modes=("count", "all"))
+
+
+def _assert_isolated_hit(index, origin, direction, time, modes=_RAY_MODES):
     origin, direction = np.float32(origin), np.float32(direction)
-    for mode in _RAY_MODES:
+    for mode in modes:
         query = bind(index.spec, mode)
         args = {"max_hits": 1} if mode == "all" else {}
-        for lower, upper in [(time - .25, time + .25), (time, time)]:
+        for lower, upper in [(.75 * time, 1.25 * time), (time, time)]:
             result = query(index.data, origin, direction, upper, min_t=lower, **args)
             np.testing.assert_array_equal(result[-1], 1)
             if mode in ("first", "all"):
@@ -401,34 +452,89 @@ def test_well_conditioned_near_parallel_crossing_reports_three(dimension, revers
 
 @_CUDA_REQUIRED
 @pytest.mark.parametrize("reverse", [False, True])
-def test_closed_triangle_mesh_with_computed_zero_determinant_face(reverse):
-    # Subdivide one side of the projected shared edge with C. Applying a
-    # power-of-two scale to the review's C leaves all three computed edge
-    # values of ABC zero while putting C between A and B in projection.
-    k = 2.**-23
-    vertices = np.float32([
-        [1+k, 1, 3], [-1-k, -1, 3], [.25*(1+2*k), .25*(1+k), 3],
-        [0, -1, 2], [0, 1, 2],
-    ])
-    faces = np.array([[0, 1, 2], [1, 4, 2], [4, 0, 2],
-                      [1, 0, 3], [4, 1, 3], [0, 4, 3]])
+@pytest.mark.parametrize("feature", ["edge", "vertex"])
+def test_unfolded_tetrahedron_has_one_signed_owner(reverse, feature):
+    if feature == "edge":
+        k = 2.**-23
+        # The two rounded products of edge AC agree. Their exact difference
+        # k²/4 determines ABC's orientation and makes it the only owner.
+        vertices = [[1+k, 1, 3], [-1-k, -1, 3], [.25*(1+2*k), .25*(1+k), 2], [0, -1, 2]]
+        faces = [[0, 1, 2], [1, 0, 3], [2, 1, 3], [0, 2, 3]]
+    else:
+        # Keep the opposite edge in range for the FMA remainders. The
+        # perturbation selects ABC from the three sectors at A.
+        scale = 2.**-38
+        vertices = [[0, 0, 3], [-scale, scale, 2], [-scale, -scale, 2], [1, 0, 2]]
+        faces = [[0, 1, 2], [0, 2, 3], [0, 3, 1], [1, 3, 2]]
+    faces = np.array(faces)
     if reverse:
         faces = faces[:, ::-1]
+    _assert_triangle_owners(
+        np.float32(vertices), faces, [0, 0, 0], [0, 0, 1], (2.75, 3.25),
+        3., [0], (-1 if reverse else 1) * (1 if feature == "edge" else -1),
+    )
+
+
+@_CUDA_REQUIRED
+@pytest.mark.parametrize("reverse", [False, True])
+def test_vertex_fan_below_projected_product_range(reverse):
+    # This fan has the same topology as the in-range vertex fixture, but
+    # ABC's opposite edge is 2**-159 and rounds to zero even with the EFT.
+    scale = 2.**-80
     primitive = Triangles3()
-    data = primitive.indexed(vertices, faces)
-    index = bvh.build(primitive, data, config=bvh.Config(leaf_size_threshold=1))
-    origin, direction = np.zeros(3, np.float32), np.float32([0, 0, 1])
-    for mode in _RAY_MODES:
-        query = bind(index.spec, mode)
+    vertices = [[0, 0, 3], [-scale, scale, 2], [-scale, -scale, 2], [1, 0, 2]]
+    faces = np.array([[0, 1, 2], [0, 2, 3], [0, 3, 1], [1, 3, 2]])
+    index = bvh.build(primitive, primitive.indexed(vertices, faces[:, ::-1] if reverse else faces))
+    _assert_range_limit(index, [0, 0, 1], 2.75, 3.25)
+
+
+@_CUDA_REQUIRED
+def test_triangle_above_projected_product_range():
+    primitive = Triangles3()
+    vertices = np.float32([[-1, -1, 1], [1, -1, 1], [0, 1, 1]])
+    for power in (63, 64):
+        scale = np.float32(2.**power)
+        index = bvh.build(primitive, primitive.indexed(vertices * scale, [[0, 1, 2]]))
+        if power == 63:
+            _assert_isolated_hit(index, [0, 0, 0], [0, 0, scale], 1.)
+        else:
+            _assert_range_limit(index, [0, 0, scale], .75, 1.25)
+
+
+@_CUDA_REQUIRED
+@pytest.mark.parametrize("case", ["subnormal-denominator", "underflowed-numerator", "both"])
+def test_segment_below_time_arithmetic_range(case):
+    primitive = Segments2()
+    if case == "subnormal-denominator":
+        scale, direction, time = 2.**-49, 2.**-101, (5/3)*2.**101
+        a, b = [1, -scale], [3, 2*scale]
+    else:
+        scale = 2.**-149
+        direction = 2.**-123 if case == "both" else 1.
+        time = .34375 / direction
+        a, b = [.25, -scale], [.4375, scale]
+    index = bvh.build(primitive, primitive.data([a], [b]))
+    modes = ("count", "all") if direction != 1. else _RAY_MODES
+    _assert_range_limit(index, [direction, 0], .5*time, 1.5*time, modes=modes)
+    if case == "both":
+        # The denominator vanishes and selects normalized interpolation,
+        # which also recovers the small weighted terms in this fixture.
+        _assert_isolated_hit(index, [0, 0], [direction, 0], time, modes=modes)
+
+
+def _assert_range_limit(index, direction, minimum, maximum, modes=_RAY_MODES):
+    # Outside the arithmetic range a miss or an inaccurate time is legal.
+    # Successful queries still report a non-NaN time inside the closed cap.
+    direction = np.float32(direction)
+    for mode in modes:
         args = {"max_hits": 1} if mode == "all" else {}
-        hits = query(index.data, origin, direction, 3.25, min_t=2.75, **args)
-        np.testing.assert_array_equal(hits[-1], 1)
-        if mode in ("first", "all"):
-            time = np.asarray(hits[0]).item()
-            assert abs(time - 3.) <= 2.**-22
-            assert np.asarray(hits[1]).item() in (1, 3)
-            replayed = query(index.data, origin, direction, time, min_t=time, **args)
-            np.testing.assert_array_equal(replayed[-1], 1)
+        result = bind(index.spec, mode)(
+            index.data, np.zeros_like(direction), direction, maximum, min_t=minimum, **args,
+        )
+        assert int(result[-1]) in (0, 1)
+        if int(result[-1]) == 1 and mode in ("first", "all"):
+            time = np.asarray(result[0]).item()
+            assert np.float32(minimum) <= time <= np.float32(maximum)
 
 
 @_CUDA_REQUIRED
@@ -489,8 +595,7 @@ def _assert_oblique_parity(index, direction, transverse, max_hits):
                     np.testing.assert_array_equal(np.asarray(result[0])[:count], t)
 
 
-def _assert_folded_triangle_owners(vertices, faces, origin, direction, interval,
-                                  time, owners, signed_change):
+def _assert_triangle_owners(vertices, faces, origin, direction, interval, time, owners, signed_change):
     primitive = Triangles3()
     index = bvh.build(primitive, primitive.indexed(vertices, faces),
                       config=bvh.Config(leaf_size_threshold=1))
@@ -516,7 +621,7 @@ def _assert_folded_triangle_owners(vertices, faces, origin, direction, interval,
             np.testing.assert_array_equal(times, time)
             ids = np.asarray(ids)
             np.testing.assert_array_equal(np.sort(ids), owners)
-            a, b, c = vertices[faces[ids]].transpose(1, 0, 2)
+            a, b, c = vertices[faces[ids]].astype(np.float64).transpose(1, 0, 2)
             facing = np.cross(b - a, c - a) @ direction
             assert np.count_nonzero(facing < 0) - np.count_nonzero(facing > 0) == signed_change
 
@@ -540,7 +645,7 @@ def test_folded_triangle_vertex_has_three_owners(reverse):
     # The upper surface has height x near the apex along the ray.
     # The ray enters the mesh once, with two front owners and one back
     # owner in the outward winding.
-    _assert_folded_triangle_owners(
+    _assert_triangle_owners(
         vertices, faces, [-1, 0, 0], [1, 0, 0], (.75, 1.25), 1., [3, 4, 5],
         -1 if reverse else 1,
     )
@@ -555,7 +660,7 @@ def test_folded_tetrahedron_edge_has_two_cancelling_owners(reverse, sign):
     if reverse:
         faces = faces[:, ::-1]
     # The ray touches the edge at t=3 and stays outside on both sides.
-    _assert_folded_triangle_owners(
+    _assert_triangle_owners(
         vertices, faces, [0, 0, 3 - 3 * sign], [0, 0, sign], (3., 3.), 3., [0, 1], 0,
     )
 
@@ -591,11 +696,75 @@ def _ray_test_indexes(primitive, data, builder, count):
     return index, flat
 
 
+def _segment_slot_hits(primitive, a, b, origins, directions, minimum, maximum):
+    """Evaluate every slot, skipping tree traversal and keeping the primitive clamp."""
+    Data = primitive.data_type
+    prepare = primitive.space.prepare_ray
+    intersect = primitive.ray.intersect
+
+    @wp.kernel(module="unique", enable_backward=False)
+    def evaluate(data: Data, origins: wp.array(dtype=wp.vec2), directions: wp.array(dtype=wp.vec2),
+                 minimum: wp.array(dtype=float), maximum: wp.array(dtype=float),
+                 hits: wp.array3d(dtype=wp.vec2)):
+        half_open, row, slot = wp.tid()
+        frame = wp.static(prepare)(origins[row], directions[row])
+        hits[half_open, row, slot] = wp.static(intersect)(
+            frame, minimum[row], maximum[row], data, slot, half_open != 0, True,
+        )
+
+    configure_query_kernel(evaluate, bind(bvh.IndexSpec(primitive), "first"))
+    with wp.ScopedDevice("cuda:0"):
+        geometry = Data()
+        geometry.a = wp.array(a, dtype=wp.vec2)
+        geometry.b = wp.array(b, dtype=wp.vec2)
+        bounds = [wp.array(np.broadcast_to(x, (len(origins),)), dtype=wp.float32)
+                  for x in (minimum, maximum)]
+        inputs = [geometry, wp.array(origins, dtype=wp.vec2), wp.array(directions, dtype=wp.vec2),
+                  *bounds]
+        shape = (2, len(origins), len(a))
+        output = wp.empty(shape, dtype=wp.vec2)
+        wp.launch(evaluate, shape, inputs=inputs, outputs=[output])
+        observed = output.numpy()
+    assert np.all(observed[..., 1] >= 0)
+    return observed[..., 0], observed[..., 1] == 1
+
+
+def _assert_segment_queries_match_slots(index, origins, directions, minimum, maximum, times, hits):
+    for mode in _RAY_MODES:
+        ownership = int(mode in ("count", "all"))
+        eligible, slot_times = hits[ownership], times[ownership]
+        count = eligible.sum(axis=-1)
+        args = {"max_hits": eligible.shape[-1]} if mode == "all" else {}
+        result = tuple(map(np.asarray, bind(index.spec, mode)(
+            index.data, origins, directions, maximum, min_t=minimum, **args,
+        )))
+        np.testing.assert_array_equal(result[-1], count > 0)
+        if mode in ("first", "any"):
+            np.testing.assert_array_equal(result[-2], count > 0)
+        else:
+            np.testing.assert_array_equal(result[-2], count)
+        if mode == "first":
+            rows = np.flatnonzero(count)
+            ids = result[1][rows]
+            assert np.all(ids >= 0)
+            assert np.all(eligible[rows, ids])
+            nearest = np.where(eligible, slot_times, np.inf).min(axis=-1)
+            np.testing.assert_array_equal(result[0][rows], nearest[rows])
+            np.testing.assert_array_equal(result[0][rows], slot_times[rows, ids])
+        elif mode == "all":
+            for row, size in enumerate(count):
+                ids = result[1][row, :size]
+                order = np.argsort(ids)
+                np.testing.assert_array_equal(ids[order], np.flatnonzero(eligible[row]))
+                np.testing.assert_array_equal(result[0][row, :size][order],
+                                              slot_times[row, eligible[row]])
+
+
 @_CUDA_REQUIRED
 @pytest.mark.parametrize("transpose", [False, True])
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("builder", ["sah", "lbvh"])
-def test_near_parallel_segment_endpoints_match_flat_gpu_query(builder, reverse, transpose):
+def test_near_parallel_segment_endpoints_match_brute_force(builder, reverse, transpose):
     # A compact slice of the old endpoint sweep. The far side differs
     # from the ray by 1/n, below the rounding uncertainty from translation
     # and shear. Some events move far from the exact endpoint time.
@@ -620,20 +789,31 @@ def test_near_parallel_segment_endpoints_match_flat_gpu_query(builder, reverse, 
     count = len(a_with_decoy)
     data = primitive.data(a_with_decoy, b_with_decoy)
     index, flat = _ray_test_indexes(primitive, data, builder, count)
-    _compare_with_flat_query(index, flat, origins, directions, 0., 3., count)
-    result = bind(flat.spec, "first")(flat.data, origins, directions, 3.)
-    times, ids, _, status = map(np.asarray, result)
-    hits = status == 1
-    assert np.any(hits)
-    assert np.all(ids[hits] == np.flatnonzero(hits))
-    ray_endpoints = ((np.stack([a, b], axis=1).astype(np.float64) - origins[:, None, :])
-                     / directions[:, None, :])
+    times, hits = _segment_slot_hits(
+        primitive, a_with_decoy, b_with_decoy, origins, directions, 0., 3.,
+    )
+    assert np.any(hits, axis=(1, 2)).all()
+    for tree in (index, flat):
+        _assert_segment_queries_match_slots(tree, origins, directions, 0., 3., times, hits)
+
+    ownership, rows, slots = np.nonzero(hits)
+    ray_endpoints = (
+        (np.stack([a_with_decoy, b_with_decoy], axis=1)[slots].astype(np.float64)
+         - origins[rows, None, :]) / directions[rows, None, :]
+    )
     slab_enter = ray_endpoints.min(axis=1).max(axis=-1)
     slab_leave = ray_endpoints.max(axis=1).min(axis=-1)
-    assert np.all(times[hits] >= slab_enter[hits] * (1 - 2.**-20))
-    assert np.all(times[hits] <= slab_leave[hits] * (1 + 2.**-20))
-    _compare_with_flat_query(index, flat, origins[hits], directions[hits],
-                             times[hits], times[hits], count)
+    caps = times[ownership, rows, slots]
+    assert np.all(caps >= slab_enter * (1 - 2.**-20))
+    assert np.all(caps <= slab_leave * (1 + 2.**-20))
+    replay_times, replay_hits = _segment_slot_hits(
+        primitive, a_with_decoy, b_with_decoy, origins[rows], directions[rows], caps, caps,
+    )
+    assert np.all(replay_hits[ownership, np.arange(len(caps)), slots])
+    for tree in (index, flat):
+        _assert_segment_queries_match_slots(
+            tree, origins[rows], directions[rows], caps, caps, replay_times, replay_hits,
+        )
 
 
 @_CUDA_REQUIRED

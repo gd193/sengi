@@ -95,18 +95,20 @@ Every incident primitive transforms a bit-identical shared vertex to the
 same coordinates.
 
 - A triangle edge value is `x_p*y_q - y_p*x_q`, computed with two separately
-  rounded products and a rounded subtraction. Reversing the edge negates
-  its value. Mixed strict signs give a miss. For count and all, a zero
-  edge uses the top-left rule on the projected edge vector, mirrored by
-  the triangle's orientation. First and any include zero edges.
-- At a shared edge or vertex of a closed, consistently oriented triangle
-  mesh, signed ownership is exact in the computed frame. The number of
-  front-facing owners minus the number of back-facing owners equals the
-  inside/outside change for that orientation, so parity and winding are
-  exact. Each event in an unfolded projected fan has exactly one owner.
-  In a folded fan, count and all can report the same edge or vertex
-  event more than once while preserving parity. The previous
-  implementation on main and Embree also allow multiple reports at folds.
+  rounded products and a rounded subtraction. When the rounded products
+  agree, their common part cancels. Two fused multiply-add operations recover
+  the product remainders, and their difference supplies the edge value.
+  Reversing the edge negates the value. Mixed strict signs give a miss.
+  For count and all, a zero edge uses the top-left rule on the projected
+  edge vector, mirrored by the triangle's orientation. First and any
+  include zero edges.
+- Within the arithmetic range below, the edge signs are exact for the
+  computed projected vertices. At a shared edge or vertex of a closed,
+  consistently oriented triangle mesh, front-facing owners minus
+  back-facing owners equals the inside/outside change in that projected
+  geometry. Each event in an unfolded projected fan has exactly one owner.
+  In a folded fan, count and all can report the same edge or vertex event
+  more than once while preserving parity, as in Embree's watertight test.
 - A segment uses the two projected endpoint sides. Strict opposite signs
   give an interior crossing. For count and all, a zero side belongs to
   the segment whose other side is positive.
@@ -117,8 +119,9 @@ same coordinates.
   Interpolate the depths with the same edge values or endpoint sides.
   In the normal range, divide the weighted depth by the determinant times
   the dominant direction.
-  If either term overflows, rescale the weights by a common power of two
-  and recompute in float32. Clamp this time to the independently padded
+  If the quotient is nonfinite or a weighted sum overflows, recompute in
+  float32 with separate powers of two for weights and depths. Restore the
+  depth scale in the final quotient. Clamp this time to the independently padded
   entry and exit of the primitive's own AABB. A crossing is eligible at both ends of
   `lo <= t <= hi` for the clamped time `t`. An empty padded slab interval
   vetoes a computed event, including one accepted by the top-left rule.
@@ -127,6 +130,31 @@ same coordinates.
 
 PlanarQuads3 and Discs2 use their existing ray predicates and closed
 intervals. See their primitive capability descriptions below.
+
+**Arithmetic range.** Let `R` be the largest absolute coordinate after
+subtracting the ray origin and `d` the dominant direction component.
+The shear magnitude is at most 1, so projected coordinates are bounded
+by `2R`. For triangles, `R <= 2^62` suffices to keep both products and
+their difference finite. The sign of a tied product pair is exact when
+both FMA remainders are representable. For normal nonzero factors with
+unbiased exponents `e_a` and `e_b`, `e_a + e_b >= -103` suffices:
+the product's lowest possible bit is `2^(e_a + e_b - 46) >= 2^-149`.
+Products with a zero factor have zero remainder. At smaller scales a
+remainder can round to zero even when the exact edge is nonzero.
+
+For unscaled interpolation, each triangle weight is bounded by `8R²`
+and each segment weight by `2R`. Thus `24R² max(R, |d|) < FLT_MAX`
+for triangles or `4R max(R, |d|) < FLT_MAX` for segments suffices to bound
+the exact weighted sums and denominator in magnitude. The time bound
+below requires the nonzero interpolation intermediates, including the
+denominator, to be normal. There is no lower bound in terms of just
+`R` and `|d|`, since shear, edge products and weighted sums can cancel.
+The overflow recovery extends the upper range when its scaled terms
+remain informative. A scaled factor of magnitude at most `2^-150` can
+round to zero, and near-cancelling depth terms can expose that loss.
+Outside this arithmetic range, a crossing may be missed or have an
+inaccurate time. A successful result with a stored time always reports
+a time inside the closed interval.
 
 **Time error.** Let `u = 2^-24` and `gamma(k) = ku/(1-ku)`. The bound below
 assumes round-to-nearest, normal nonzero intermediates and finite results.

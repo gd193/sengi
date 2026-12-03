@@ -2,6 +2,11 @@
 #include "builtin.h"
 #include "scalars.h"
 
+#if defined(WP_NO_CRT) && !defined(__CUDACC__)
+// Warp's CPU JIT declares ldexpf but omits frexpf from its math declarations.
+extern "C" float frexpf(float, int *);
+#endif
+
 namespace bvh {
 
 // Expand each end separately to preserve closed slab eligibility after float32
@@ -81,6 +86,40 @@ CUDA_CALLABLE inline wp::vec2 ray_depth_terms(const wp::vec_t<N, float> &weights
     return wp::vec2(depth, determinant * direction);
 }
 
+// Keep scaling and division in separate cold functions to limit the
+// register allocation of the ray kernels.
+template <unsigned N>
+#if defined(__CUDA_ARCH__)
+__device__ __noinline__
+#else
+inline
+#endif
+wp::vec3 scaled_ray_depth_terms(wp::vec_t<N, float> weights, wp::vec_t<N, float> depths) {
+    float largest_weight = 0.f, largest_depth = 0.f;
+    for (unsigned i = 0; i < N; ++i) {
+        largest_weight = wp::max(largest_weight, wp::abs(weights[i]));
+        largest_depth = wp::max(largest_depth, wp::abs(depths[i]));
+    }
+    // Bound the magnitudes by 2^exponent from the biased FP32 exponent.
+    const int w_exponent = wp::max(0, int(float_bits(largest_weight) >> 23) - 126);
+    const int z_exponent = wp::max(0, int(float_bits(largest_depth) >> 23) - 126);
+
+    // Keep the determinant and at most three weighted products below
+    // 3 * 2^126. Split only the required downscaling between the factors,
+    // leaving more exponent range for small weights or depths. An input
+    // factor rounds to zero only if its original magnitude is at most
+    // 2^(shift - 150) for its own right shift.
+    // Bring very small weights into range when a zero denominator triggered
+    // recovery. The scale factors themselves are normal powers of two.
+    const int w_shift = largest_weight < 0x1p-66f
+        ? -64 : wp::max(0, w_exponent + wp::min(z_exponent, 63) - 126);
+    const int z_shift = wp::max(0, w_exponent + z_exponent - 126 - wp::max(0, w_shift));
+    weights = weights * float_from_bits(uint32_t(127 - w_shift) << 23);
+    depths = depths * float_from_bits(uint32_t(127 - z_shift) << 23);
+    const auto terms = ray_depth_terms(weights, depths, 1.f);
+    return wp::vec3(terms[0], terms[1], float(z_shift));
+}
+
 template <unsigned N>
 #if defined(__CUDA_ARCH__)
 __device__ __noinline__
@@ -88,28 +127,18 @@ __device__ __noinline__
 inline
 #endif
 float rescaled_ray_time(wp::vec_t<N, float> weights, wp::vec_t<N, float> depths, float direction) {
-    float largest = 0.f;
-    for (unsigned i = 0; i < N; ++i)
-        largest = wp::max(largest, wp::abs(weights[i]));
-    if (!wp::isfinite(largest))
+    const auto terms = scaled_ray_depth_terms(weights, depths);
+    if (!wp::isfinite(terms[0]) || !wp::isfinite(terms[1]))
         return quiet_nan();
-    // Scale the largest weight below 1/4, so the sum of at most three
-    // weighted terms stays finite. For a biased exponent E the required
-    // factor is 2^(124-E). Encode the power directly, including subnormals.
-    const int exponent = wp::min(0, 124 - int(float_bits(largest) >> 23));
-    const uint32_t scale_bits = exponent >= -126
-        ? uint32_t(exponent + 127) << 23 : 1u << (exponent + 149);
-    weights = weights * float_from_bits(scale_bits);
-    const auto terms = ray_depth_terms(weights, depths, direction);
-    // A very small dominant component is possible on signed lines.
-    // Divide in two steps to keep it out of the scaled product.
-    if (wp::abs(direction) < 0x1p-122f) {
-        float determinant = weights[0];
-        for (unsigned i = 1; i < N; ++i)
-            determinant += weights[i];
-        return (terms[0] / determinant) / direction;
-    }
-    return terms[0] / terms[1];
+
+    // The scaled determinant is bounded by the like-signed weights.
+    // Normalize the direction and depth before dividing. Multiplying the
+    // normalized depth by four keeps the quotient normal even at the
+    // determinant's upper limit of 3 * 2^126.
+    int n_exponent, direction_exponent;
+    const float n = 4.f * frexpf(terms[0], &n_exponent);
+    const float ray_direction = frexpf(direction, &direction_exponent);
+    return ldexpf(n / (terms[1] * ray_direction), n_exponent - direction_exponent + int(terms[2]) - 2);
 }
 
 template <unsigned N>
