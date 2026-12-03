@@ -50,7 +50,7 @@ wp::vec2 refine_planar_quad_crossing(PlanarQuad face, wp::vec3 origin, wp::vec3 
         return wp::vec2(0.f);
     if (!store_times)
         return wp::vec2(0.f, 1.f);
-    const float rounded = rounded_plane_parameter(plane, velocity, compare);
+    const float rounded = rounded_plane_parameter(plane.value, velocity.value, compare);
     return wp::isfinite(rounded) ? wp::vec2(rounded, 1.f) : wp::vec2(0.f, -1.f);
 }
 

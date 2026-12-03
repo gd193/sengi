@@ -29,19 +29,6 @@ CUDA_CALLABLE inline double segment_side(wp::vec2 a, wp::vec3 o, wp::vec3 d) {
     return sum.head + (sum.tail + upper.tail + lower.tail);
 }
 
-CUDA_CALLABLE inline int segment_dyadic_digit(double term, int bit) {
-    if (term == 0.0)
-        return 0;
-    uint64_t bits;
-    memcpy(&bits, &term, sizeof(bits));
-    const int offset = int((bits >> 52) & 0x7ff) - 1023 - 52 - bit;
-    if (offset >= 16 || offset <= -53)
-        return 0;
-    const uint64_t mantissa = (bits & 0xfffffffffffffull) | 0x10000000000000ull;
-    const int digit = int(uint16_t(offset >= 0 ? mantissa << offset : mantissa >> -offset));
-    return bits >> 63 ? -digit : digit;
-}
-
 template <bool Estimate>
 #if defined(__CUDA_ARCH__)
 __device__ __noinline__
@@ -54,37 +41,19 @@ double segment_parameter_residual(wp::vec2 a, wp::vec2 b, wp::vec3 origin,
     const int end = !velocity && limit == 0.0 ? 3 : 5;
     if (velocity)
         limit = -1.0;
-    int carry = 0;
-    double result = 0.0, place = 0x1p-464;
-    #pragma unroll 1
-    for (int bit = -464; bit < 400; bit += 16) {
-        int sum = carry;
-        #pragma unroll 1
-        for (int group = first; group < end; ++group) {
-            // N = b-a. Expand (a-origin-limit*direction) × N in raw FP32 products.
-            const wp::vec2 u = group == 0 ? a : group < 3 ? wp::vec2(origin[0], origin[1])
-                                                                             : wp::vec2(direction[0], direction[1]);
-            const wp::vec2 v = group == 2 || group == 4 ? a : b;
-            const double scale = group == 1 ? -1.0 : group < 3 ? 1.0 : group == 3 ? -limit : limit;
-            const double x = double(u[0]) * v[1], y = -double(u[1]) * v[0];
-#if defined(__CUDA_ARCH__)
-            const double p = __dmul_rn(x, scale), q = __dmul_rn(y, scale);
-#else
-            const double p = x * scale, q = y * scale;
-#endif
-            sum += segment_dyadic_digit(p, bit) + segment_dyadic_digit(fma(x, scale, -p), bit);
-            sum += segment_dyadic_digit(q, bit) + segment_dyadic_digit(fma(y, scale, -q), bit);
-        }
-        const int word = int(int16_t(uint16_t(sum)));
-        carry = (sum + 32768) >> 16;
-        if constexpr (Estimate) {
-            result += double(word) * place;
-            place *= 0x1p16;
-        } else if (word != 0) {
-            result = word > 0 ? 1.0 : -1.0;
-        }
+    DeterminantAccumulator<false> expansion;
+    for (int group = first; group < end; ++group) {
+        // Expand (a - origin - limit * direction) × (b - a) in raw FP32 products.
+        const wp::vec2 u = group == 0 ? a : group < 3 ? wp::vec2(origin[0], origin[1])
+                                                     : wp::vec2(direction[0], direction[1]);
+        const wp::vec2 v = group == 2 || group == 4 ? a : b;
+        const double scale = group == 1 ? -1.0 : group < 3 ? 1.0 : group == 3 ? -limit : limit;
+        expansion.add_product(double(u[0]) * v[1], scale);
+        expansion.add_product(-double(u[1]) * v[0], scale);
     }
-    return result;
+    if constexpr (Estimate)
+        return expansion.estimate();
+    return expansion.sign();
 }
 
 template <bool StoreTimes>
@@ -105,10 +74,8 @@ wp::vec2 segment_exact_crossing(wp::vec2 a, wp::vec2 b, wp::vec3 origin,
         return wp::vec2(0.f);
     if constexpr (!StoreTimes)
         return wp::vec2(0.f, 1.f);
-    const DeterminantEstimate<double> plane{
-        segment_parameter_residual<true>(a, b, origin, direction, 0.0, false), 0.0};
-    const DeterminantEstimate<double> slope{
-        segment_parameter_residual<true>(a, b, origin, direction, 0.0, true), 0.0};
+    const double plane = segment_parameter_residual<true>(a, b, origin, direction, 0.0, false);
+    const double slope = segment_parameter_residual<true>(a, b, origin, direction, 0.0, true);
     const float t = rounded_plane_parameter(plane, slope, side);
     return wp::vec2(t, wp::isfinite(t) ? 1.f : -1.f);
 }
@@ -168,6 +135,22 @@ wp::vec2 segment_ambiguous_crossing(wp::vec2 a, wp::vec2 b, wp::vec3 origin,
     return segment_exact_crossing<StoreTimes>(a, b, origin, direction, positive, lo, hi);
 }
 
+#if defined(__CUDA_ARCH__)
+__device__ __noinline__
+#else
+inline
+#endif
+wp::vec2 segment_wide_axis_time(float coordinate, float origin, float direction) {
+    const double time = (double(coordinate) - origin) / direction;
+    // Differences of FP32 coordinates and the quotient are normal in FP64.
+    const double allowance = 0x1p-50 * wp::abs(time);
+    const float lower = float(time - allowance);
+    const float upper = float(time + allowance);
+    if (lower != upper)
+        return wp::vec2(0.f);
+    return wp::vec2(lower, wp::isfinite(lower) ? 1.f : -1.f);
+}
+
 template <bool HalfOpen, bool StoreTimes, typename Ray, typename Data>
 CUDA_CALLABLE inline wp::vec2 segment_intersection(const Ray &ray, float minimum, float maximum,
                                                    const Data &data, int slot) {
@@ -223,23 +206,27 @@ CUDA_CALLABLE inline wp::vec2 segment_intersection(const Ray &ray, float minimum
     if (certified && StoreTimes) {
         const bool vertical = a[0] == b[0], horizontal = a[1] == b[1];
         if (vertical || horizontal) {
-            const double edge = double(vertical ? b[1] : b[0]) - double(vertical ? a[1] : a[0]);
-            // Only exact FP64 power-of-two factors cancel without rounding.
-            uint64_t bits;
-            memcpy(&bits, &edge, 8);
-            if ((bits & 0x7fffffffffffffffull) != 0 && (bits & 0x000fffffffffffffull) == 0) {
-                const double offset =
-                    double(vertical ? a[0] : a[1]) - double(vertical ? origin[0] : origin[1]);
-                const float component = vertical ? direction[0] : direction[1];
+            const float coordinate = vertical ? a[0] : a[1];
+            const float start = vertical ? origin[0] : origin[1];
+            const float component = vertical ? direction[0] : direction[1];
+            const float smaller = wp::min(wp::abs(coordinate), wp::abs(start));
+            const float larger = wp::max(wp::abs(coordinate), wp::abs(start));
+            // Similar coordinate magnitudes keep the exact displacement
+            // within 46 significant bits, including a possible carry.
+            // A time midpoint times a binary32 direction has at most 49.
+            // Unless equal, their gap exceeds the binary64 division error.
+            if (smaller == 0.f || smaller >= 0x1p-20f * larger) {
+                const double offset = double(coordinate) - double(start);
                 const float offset32 = static_cast<float>(offset);
-                const float result =
-                    double(offset32) == offset && wp::abs(component) >= 1.1754943508222875e-38f
-                        ? offset32 / component
-                        : static_cast<float>(offset / double(component));
-                if (wp::isfinite(result) && wp::abs(result) >= 1.1754943508222875e-38f)
-                    return wp::vec2(result, 1.f);
+                const float time =
+                    double(offset32) == offset && wp::abs(component) >= 0x1p-126f
+                        ? offset32 / component : float(offset / double(component));
+                return wp::vec2(time, wp::isfinite(time) ? 1.f : -1.f);
             }
-            // Other axis-aligned times need an explicit rounding decision.
+            const auto wide = segment_wide_axis_time(coordinate, start, component);
+            if (wide[1] != 0.f)
+                return wide;
+            // The common exact residual decides an unresolved midpoint.
             certified = false;
         }
     }

@@ -90,15 +90,14 @@ are closed. A first-hit ray may return any face tied for the earliest
 computed hit time. Reported times use float32.
 
 Triangle crossings interpolate the vertex depths using the same projected
-edge values that decide containment. The FP32 filter checks interval
-endpoints using the signed residual of the scaled time. For a computed
-numerator `N` and positive denominator `D` with error allowances `E_N`
-and `E_D`, the residual `N - endpoint * D` has an error allowance of
-`E_N + abs(endpoint)*E_D`, plus arithmetic rounding. Ambiguous
-containment or interval checks recompute the projected edges and weighted
-depth in FP64. The fallback rounds the quotient to FP32 before comparing
-it inclusively with the FP32 endpoints. A crossing up to half an adjacent
-FP32 spacing outside an endpoint can round to that endpoint and be accepted.
+edge values that decide containment. The FP32 filter certifies interval
+membership with the signed residual of the scaled time and an allowance for
+the rounding boundaries. Ambiguous containment uses FP64 projected edges.
+The refinement certifies nonzero plane velocity and compares the FP32-rounded
+time inclusively with the endpoints. It resolves uncertain plane determinants
+and rounding midpoints exactly from the original coordinates, with ties rounded
+to even. A crossing up to half an adjacent FP32 spacing outside an endpoint
+can round to that endpoint and be accepted.
 
 On the `917e350` Gaussian workloads with 1,048,576 rays on 1.3M-triangle
 Bunny and Armadillo, accepted FP32 crossing times had median error about
@@ -108,8 +107,10 @@ interval eligibility, and its width depends on the projected geometry.
 
 Segments2 filters containment and interval eligibility in FP32, then
 recomputes ambiguous determinants from the input coordinates in FP64.
-Compensated endpoint signs and exact determinant residuals resolve
-uncertain containment, interval and time-rounding decisions.
+Compensated endpoint signs and exact determinant residuals resolve uncertain
+containment and interval decisions. Midpoint refinement covers axis-aligned
+and ambiguous crossings. Certified oblique crossings report the FP32
+conversion of the FP64 quotient.
 
 Ray origins and directions must have matching batch shapes. Ray interval
 bounds and excluded face IDs broadcast over that shape.

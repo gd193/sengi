@@ -185,13 +185,16 @@ int exact_plane_parameter(const CoordinateDifference &a, const CoordinateDiffere
     return expansion.sign();
 }
 
-template <typename T>
+template <bool RoundedEndpoint = false, typename T>
 CUDA_CALLABLE int compare_plane_parameter(DeterminantEstimate<T> plane,
                                           DeterminantEstimate<T> velocity, T limit) {
     const T residual = fma(-limit, velocity.value, plane.value);
     const T relative_error = sizeof(T) == sizeof(float) ? T(0x1p-21) : T(0x1p-50);
     const T floor = sizeof(T) == sizeof(float) ? T(0x1p-120) : T(0);
-    const T uncertainty = (plane.error + wp::abs(limit) * velocity.error) *
+    // A caller enclosing a rounding boundary includes the half-ulp term
+    // in velocity.error. At subnormal endpoints the ulp is constant.
+    const T magnitude = RoundedEndpoint ? wp::max(wp::abs(limit), T(0x1p-126)) : wp::abs(limit);
+    const T uncertainty = (plane.error + magnitude * velocity.error) *
                           (T(1) + relative_error) + relative_error * wp::abs(residual) + floor;
     return wp::abs(residual) > uncertainty ? (residual > 0 ? 1 : -1) : 0;
 }
@@ -211,13 +214,10 @@ CUDA_CALLABLE inline int plane_parameter_side(const CoordinateDifference &a,
 // Each wide determinant has relative error at most 2^-40. The rounded
 // binary64 quotient has relative error less than 2^-38.
 template <typename Compare>
-CUDA_CALLABLE float rounded_plane_parameter(DeterminantEstimate<double> plane,
-                                            DeterminantEstimate<double> velocity,
-                                            const Compare &compare) {
-    const double time = plane.value / velocity.value;
+CUDA_CALLABLE float rounded_plane_parameter(double plane, double velocity, const Compare &compare) {
+    const double time = plane / velocity;
     const double error = 0x1p-38 * wp::abs(time);
     const float lower = float(time - error), upper = float(time + error);
-    float rounded = float(time);
     if (lower != upper) {
         // The enclosure spans two adjacent binary32 results. Their midpoint
         // is exactly representable in binary64, including at overflow.
@@ -226,9 +226,9 @@ CUDA_CALLABLE float rounded_plane_parameter(DeterminantEstimate<double> plane,
                                 upper == INFINITY ? overflow :
                                 0.5 * (double(lower) + double(upper));
         const int side = compare(midpoint);
-        rounded = side < 0 ? lower : side > 0 ? upper : float(midpoint);
+        return side < 0 ? lower : side > 0 ? upper : float(midpoint);
     }
-    return rounded;
+    return lower;
 }
 
 struct PlaneNormalEstimate {

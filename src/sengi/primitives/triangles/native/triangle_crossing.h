@@ -1,7 +1,17 @@
 #pragma once
-#include "../../../geometry/native/determinant.h"
+#include "../../../geometry/native/filtered_determinant.h"
 
 namespace bvh {
+
+#if defined(__CUDA_ARCH__)
+__device__ __noinline__
+#else
+inline
+#endif
+double triangle_plane_determinant(const CoordinateDifference &a, const CoordinateDifference &b,
+                                  const CoordinateDifference &c) {
+    return wide_det3<false>(a, b, c).value;
+}
 
 template <class Ray>
 CUDA_CALLABLE inline wp::vec2 triangle_crossing(const Ray &ray, float min_t, float max_t,
@@ -13,7 +23,7 @@ CUDA_CALLABLE inline wp::vec2 triangle_crossing(const Ray &ray, float min_t, flo
         // Reuse one predicate at both precisions. -1 asks for the double path.
         const auto solve = [&](auto zero) {
             using S = decltype(zero);
-            S x[3], y[3], z[3], uncertainty[3];
+            S x[3], y[3], z[3], uncertainty[3], extent[3];
             const S sx = sizeof(S) == sizeof(float) ? static_cast<S>(ray.shear[0])
                                                     : static_cast<S>(ray.frame_direction[0]) /
                                                           static_cast<S>(ray.frame_direction[2]);
@@ -33,24 +43,26 @@ CUDA_CALLABLE inline wp::vec2 triangle_crossing(const Ray &ray, float min_t, flo
                     uncertainty[i] = rounding * wp::max(wp::abs(a) + wp::abs(sx * z[i]),
                                                         wp::abs(b) + wp::abs(sy * z[i])) +
                                      static_cast<S>(1.e-37f);
+                    extent[i] = wp::abs(x[i]) + wp::abs(y[i]) + uncertainty[i];
                 }
             }
-            S e[3], error[3];
+            S e[3], edge_error = 0;
             bool positive = false, negative = false, uncertain = false;
             for (int i = 0; i < 3; ++i) {
                 const int a = (i + 1) % 3, b = (i + 2) % 3;
+                S error = 0;
                 if constexpr (sizeof(S) == sizeof(float)) {
-                    e[i] = x[a] * y[b] - y[a] * x[b];
-                    error[i] =
-                        rounding * (wp::abs(x[a] * y[b]) + wp::abs(y[a] * x[b])) +
-                        uncertainty[a] * (wp::abs(x[b]) + wp::abs(y[b]) + 2 * uncertainty[b]) +
-                        uncertainty[b] * (wp::abs(x[a]) + wp::abs(y[a]));
+                    const S p = x[a] * y[b], q = y[a] * x[b];
+                    e[i] = p - q;
+                    // The absolute floor covers subnormal edge products and their sum.
+                    error = rounding * (wp::abs(p) + wp::abs(q)) +
+                            uncertainty[a] * extent[b] + uncertainty[b] * extent[a] + S(0x1p-126);
+                    edge_error += error;
                 } else {
                     e[i] = cross2(x[a], y[a], x[b], y[b]);
-                    error[i] = 0;
                 }
-                const bool edge_positive = e[i] > error[i];
-                const bool edge_negative = e[i] < -error[i];
+                const bool edge_positive = e[i] > error;
+                const bool edge_negative = e[i] < -error;
                 positive |= edge_positive;
                 negative |= edge_negative;
                 if constexpr (sizeof(S) == sizeof(float))
@@ -70,25 +82,21 @@ CUDA_CALLABLE inline wp::vec2 triangle_crossing(const Ray &ray, float min_t, flo
                 const S num_error =
                     rounding *
                         (wp::abs(e[0] * z[0]) + wp::abs(e[1] * z[1]) + wp::abs(e[2] * z[2])) +
-                    error[0] * wp::abs(z[0]) + error[1] * wp::abs(z[1]) + error[2] * wp::abs(z[2]);
-                const S den_error =
-                    wp::abs(ray.frame_direction[2]) * (error[0] + error[1] + error[2]) +
-                    rounding * wp::abs(denominator);
+                    edge_error * wp::max(wp::abs(z[0]), wp::max(wp::abs(z[1]), wp::abs(z[2])));
                 const S scale = wp::abs(denominator);
+                // The extra ulp of scale encloses the time rounding boundaries.
+                const S den_error =
+                    wp::abs(ray.frame_direction[2]) * edge_error +
+                    (rounding + 0x1p-23f) * scale;
                 if (!(scale > wp::max(den_error, S(0x1p-126f))) || !wp::isfinite(num_error))
                     return -1;
-                const S plane = denominator > 0 ? numerator : -numerator;
-                const auto compare = [&](S endpoint) {
-                    const S residual = fma(-endpoint, scale, plane);
-                    // The FMA rounds only the residual. Allow for the
-                    // error sum and for absolute error near underflow.
-                    const S error = (num_error + wp::abs(endpoint) * den_error) *
-                                        (S(1) + rounding) +
-                                    rounding * wp::abs(residual) + S(1.e-37f);
-                    return residual > error ? 1 : residual < -error ? -1 : 0;
-                };
-                const int lower = lo_t == -INFINITY ? 1 : compare(lo_t);
-                const int upper = hi_t == INFINITY ? -1 : compare(hi_t);
+                const DeterminantEstimate<float> plane{
+                    denominator > 0 ? numerator : -numerator, num_error};
+                const DeterminantEstimate<float> velocity{scale, den_error};
+                const int lower = lo_t == -INFINITY ? 1 :
+                    compare_plane_parameter<true>(plane, velocity, lo_t);
+                const int upper = hi_t == INFINITY ? -1 :
+                    compare_plane_parameter<true>(plane, velocity, hi_t);
                 if (lower < 0 || upper > 0)
                     return 0;
                 if (lower == 0 || upper == 0)
@@ -114,12 +122,18 @@ CUDA_CALLABLE inline wp::vec2 triangle_crossing(const Ray &ray, float min_t, flo
                             return 0;
                     }
                 }
-                // Combine the scaled depths with the same sheared edges.
-                const S det = e[0] + e[1] + e[2];
-                const S numerator = e[0] * z[0] + e[1] * z[1] + e[2] * z[2];
-                t = numerator / (det * static_cast<S>(ray.frame_direction[2]));
-                // The closed interval applies to the reported FP32 time.
-                const float rounded = static_cast<float>(t);
+                const CoordinateDifference ab{b0, a0}, ac{c0, a0};
+                const CoordinateDifference offset{a0, ray.origin}, direction{ray.direction, {}};
+                const double velocity = triangle_plane_determinant(ab, ac, direction);
+                if (velocity == 0.0)
+                    return 0; // Rounded projection can give a coplanar face a nonzero area.
+                const double plane = triangle_plane_determinant(ab, ac, offset);
+                const auto side = [&](double midpoint) {
+                    const int sign = exact_plane_parameter(ab, ac, offset, direction, midpoint);
+                    return velocity > 0.0 ? sign : -sign;
+                };
+                const float rounded = rounded_plane_parameter(plane, velocity, side);
+                t = rounded;
                 if (rounded < lo_t || rounded > hi_t)
                     return 0;
             }

@@ -115,3 +115,124 @@ def test_segment_endpoint_time_sweep():
     endpoints = point.numpy()
     np.testing.assert_array_equal(endpoints[:, 1], exact_point)
     np.testing.assert_array_equal(endpoints[exact_point, 0], np.asarray(times)[exact_point])
+
+
+_RAY_MODES = ["first", "any", "count", "all"]
+
+
+def _check_bound_crossing(index, mode, origin, direction, lo, hi, time):
+    kwargs = {"max_hits": 1} if mode == "all" else {}
+    result = bind(index.spec, mode)(
+        index.data, np.asarray(origin, dtype=np.float32), np.asarray(direction, dtype=np.float32),
+        np.float32(hi), min_t=np.float32(lo), **kwargs,
+    )
+    hit = int(time is not None)
+    np.testing.assert_array_equal(result[-1], hit)
+    if mode in ("first", "all"):
+        np.testing.assert_array_equal(result[2], hit)
+        np.testing.assert_array_equal(result[1], 0 if hit else -1)
+        if hit:
+            np.testing.assert_array_equal(result[0], np.float32(time))
+    else:
+        np.testing.assert_array_equal(result[0], hit)
+
+
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="requires CUDA")
+@pytest.mark.parametrize("mode", _RAY_MODES)
+@pytest.mark.parametrize(
+    ("vertices", "origin", "direction", "lo", "hi", "time"),
+    [
+        pytest.param([(0, 0, 0), (-2, -2, 7), (-1, 5, 13)], (0, 0, 0), (1, 7, 6), 0, 10, None,
+                     id="coplanar"),
+        pytest.param([(0, 0, 0), (6, 2, 4), (18, 6, 12)], (0, 0, 0), (9, 4, 2), 0, 10, None,
+                     id="zero-area"),
+        pytest.param([(171277, 1, 7673488), (1, 171277, -7673465), (-171278, -171278, -23)],
+                     (0, 0, 0), (0, 0, 1), 0, 0, 0, id="zero-time-cancellation"),
+        pytest.param([(-2.0**-40, -1, 1), (-2.0**-40, 1, 1), (1, 0, 1 + 2.0**-23)],
+                     (0, 0, -2.0**-24), (0, 0, 1), 1, 1, None, id="strictly-above-midpoint"),
+        pytest.param([(-1, -1, 1), (-1, 1, 1), (1, 0, 1)],
+                     (0, 0, -2.0**-24), (0, 0, 1), 1, 1, 1, id="midpoint-even-endpoint"),
+        pytest.param([(-1, -1, 1), (-1, 1, 1), (1, 0, 1)],
+                     (0, 0, -2.0**-24), (0, 0, 1), 1 + 2.0**-23, 1 + 2.0**-23, None,
+                     id="midpoint-odd-endpoint"),
+        pytest.param([(0, 0, 1), (2, 0, 1), (0, 2, 1)], (0.5, 0.5, -2.0**-25),
+                     (0, 0, 1), 1, 1, 1, id="within-rounding-interval"),
+        *[
+            pytest.param([(3 * 2.0**-75, 0, 2.0**64), (0, 3 * 2.0**-75, 2.0**64),
+                          (-2.0**-75, -2.0**-75, 6 * 2.0**64)],
+                         (0, 0, 0), (0, 0, 2.0**64), lo, hi, 4, id=f"subnormal-edges-{lo}-{hi}")
+            for lo, hi in ((4, 4), (0, 10))
+        ],
+        pytest.param([(2.0**-75, 0, 2.0**50), (0, 2.0**-74, 0),
+                      (-1.5 * 2.0**-75, -1.5 * 2.0**-75, 0)],
+                     (0, 0, 0), (0, 0, 2.0**50), 0, 0.48, 6 / 13, id="subnormal-edges-at-cap"),
+        *[
+            pytest.param([(s, 0, 2.0**-149), (0, s, 2.0**-149), (-s, -s, 2.0**-149)],
+                         (0, 0, 0), (0, 0, 2**20), 0, 0, 0, id=f"rounds-to-zero-{s}")
+            for s in (1, 2**16)
+        ],
+    ],
+)
+def test_triangle_ambiguous_closed_crossing(mode, vertices, origin, direction, lo, hi, time):
+    primitive = Triangles3()
+    index = bvh.build(primitive, primitive.indexed(vertices, [[0, 1, 2]]))
+    _check_bound_crossing(index, mode, origin, direction, lo, hi, time)
+
+
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="requires CUDA")
+@pytest.mark.parametrize("mode", _RAY_MODES)
+@pytest.mark.parametrize("height", [1, 2])
+@pytest.mark.parametrize(
+    ("x", "origin", "direction", "time"),
+    [
+        (2, 2.0**-47 - 2.0**-71, 2 - 2.0**-23, 1 + 2.0**-23),
+        (11184813 * 2.0**-23, -2.0**-47 + 2.0**-71, 11184811 * 2.0**-23, 1 + 2.0**-23),
+    ],
+    ids=["above-midpoint", "below-midpoint"],
+)
+def test_axis_aligned_segment_midpoint(mode, height, x, origin, direction, time):
+    primitive = Segments2()
+    index = bvh.build(primitive, primitive.data([[x, -1]], [[x, height]]))
+    _check_bound_crossing(index, mode, (origin, 0), (direction, 0), 0, 8, time)
+
+
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="requires CUDA")
+@pytest.mark.parametrize("mode", _RAY_MODES)
+def test_segment_subnormal_rounding_midpoint(mode):
+    primitive = Segments2()
+    x = 2.0**-120
+    index = bvh.build(primitive, primitive.data([[x, -1]], [[x, 1]]))
+    # The displacement has 24 bits of exponent separation, forcing
+    # midpoint refinement for (2^-120 - 2^-144) / (2^30 - 2^6) = 2^-150.
+    origin = (2.0**-144, 0)
+    d = np.float32(2**30 - 2**6)
+    for dx, time in (
+        (np.nextafter(d, np.float32(0)), 2.0**-149),
+        (d, 0),
+        (np.nextafter(d, np.float32(np.inf)), 0),
+    ):
+        _check_bound_crossing(index, mode, origin, (dx, 0), 0, np.inf, time)
+
+
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="requires CUDA")
+@pytest.mark.parametrize(("sign", "mode"), [(1, mode) for mode in _RAY_MODES] +
+                         [(-1, "count"), (-1, "all")])
+def test_segment_overflow_rounding_midpoint(sign, mode):
+    primitive = Segments2()
+    x = sign * 2.0**120
+    index = bvh.build(primitive, primitive.data([[x, -1]], [[x, 1]]))
+    # With d = 2^-8 the displacement gives the midpoint ±(2^128 - 2^103).
+    start = np.float32(sign * 2**95)
+    direction = (2.0**-8, 0)
+    lo, hi = (0, np.inf) if sign > 0 else (-np.inf, 0)
+    _check_bound_crossing(index, mode, (np.nextafter(start, np.float32(sign * np.inf)), 0),
+                          direction, lo, hi, sign * np.finfo(np.float32).max)
+    if mode in ("first", "all"):
+        kwargs = {"max_hits": 1} if mode == "all" else {}
+        result = bind(index.spec, mode)(
+            index.data, np.array([start, 0], np.float32), np.array(direction, np.float32),
+            hi, min_t=lo, **kwargs,
+        )
+        np.testing.assert_array_equal(result[-1], -1)
+    else:
+        _check_bound_crossing(index, mode, (start, 0), direction, lo, hi, np.inf)
