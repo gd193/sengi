@@ -17,11 +17,15 @@ class ExpectedMismatch:
     fields: tuple[FieldMismatch, ...]
 
 
+_ARMADILLO_MEDIUM_REASON = (
+    "Sengi, Warp and OptiX agree on face 396 at t ≈ 2.472296 and count 2. "
+    "The references add near-edge crossings on faces 4442 and 563."
+)
+
+
 # Keys contain the digest of the complete Case and the reference adapter.
 # Witness values are ordered by query row. Complete all_hits distances are
-# sorted and exclude padding. The original FP64 geometry audit established
-# the missed or spurious faces. The OptiX witnesses also agree with the
-# recorded Warp omissions, and cuBQL independently confirms the Sengi hits.
+# sorted and exclude padding.
 EXPECTED_MISMATCHES = {
     # sphere/large first_hit
     ("6554ea3b805b9ffd42f448733a9552a215d8c07b9ce77a979f5eeac13b567f66", "cubql"): ExpectedMismatch(
@@ -192,6 +196,36 @@ EXPECTED_MISMATCHES = {
                 "distance",
                 ((1.8212821, 2.8565359, 2.8565361), (3.2523501, 3.2523501, 3.96718)),
                 ((1.8212821, 2.8565361), (3.2523501, 3.9671805)),
+            ),
+        ),
+    ),
+    # armadillo/medium first_hit, seed 404
+    ("067970a942ab965d9e1162147f8c63b0540049f37800040953b0c0a80616b196", "cubql"): ExpectedMismatch(
+        _ARMADILLO_MEDIUM_REASON,
+        (2386,),
+        (FieldMismatch("distance", (2.39857244,), (2.47229600,)),),
+    ),
+    ("067970a942ab965d9e1162147f8c63b0540049f37800040953b0c0a80616b196", "fcpw"): ExpectedMismatch(
+        _ARMADILLO_MEDIUM_REASON,
+        (2386,),
+        (FieldMismatch("distance", (2.39857364,), (2.47229600,)),),
+    ),
+    # armadillo/medium count_hits, seed 404
+    ("11e9073153f45ae891a89cf36b3c54900a1ee185fbe752d30b29e6742658412d", "cubql"): ExpectedMismatch(
+        _ARMADILLO_MEDIUM_REASON,
+        (2386,),
+        (FieldMismatch("value", (4,), (2,)),),
+    ),
+    # armadillo/medium all_hits, seed 404
+    ("a1e4d6cbc7d6ff922e5ce50659124d756f40417f9cef9cbb80cae4ec00a4009d", "cubql"): ExpectedMismatch(
+        _ARMADILLO_MEDIUM_REASON,
+        (2386,),
+        (
+            FieldMismatch("count", (4,), (2,)),
+            FieldMismatch(
+                "distance",
+                ((2.39857244, 2.39857292, 2.47229624, 2.51258826),),
+                ((2.47229600, 2.51258850),),
             ),
         ),
     ),

@@ -99,6 +99,14 @@ same coordinates.
   its value. Mixed strict signs give a miss. For count and all, a zero
   edge uses the top-left rule on the projected edge vector, mirrored by
   the triangle's orientation. First and any include zero edges.
+- At a shared edge or vertex of a closed, consistently oriented triangle
+  mesh, signed ownership is exact in the computed frame. The number of
+  front-facing owners minus the number of back-facing owners equals the
+  inside/outside change for that orientation, so parity and winding are
+  exact. Each event in an unfolded projected fan has exactly one owner.
+  In a folded fan, count and all can report the same edge or vertex
+  event more than once while preserving parity. The previous
+  implementation on main and Embree also allow multiple reports at folds.
 - A segment uses the two projected endpoint sides. Strict opposite signs
   give an interior crossing. For count and all, a zero side belongs to
   the segment whose other side is positive.
@@ -112,9 +120,10 @@ same coordinates.
   If either term overflows, rescale the weights by a common power of two
   and recompute in float32. Clamp this time to the independently padded
   entry and exit of the primitive's own AABB. A crossing is eligible at both ends of
-  `lo <= t <= hi` for the clamped time `t`. An empty padded interval
-  gives a miss. For example, rounded zero edges can pass the edge test
-  even when the ray is parallel to an axis outside the primitive's AABB.
+  `lo <= t <= hi` for the clamped time `t`. An empty padded slab interval
+  vetoes a computed event, including one accepted by the top-left rule.
+  A real crossing lies inside the primitive's exact box interval, so this
+  veto drops only rounding-induced events.
 
 PlanarQuads3 and Discs2 use their existing ray predicates and closed
 intervals. See their primitive capability descriptions below.

@@ -13,7 +13,7 @@ from sengi.warp.device import configure_query_kernel
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_triangle_shared_vertex_fan(reverse):
+def test_unfolded_triangle_fan_has_one_owner(reverse):
     primitive = Triangles3()
     vertices = [[0, 0, 3], [1, 0, 3], [0, 1, 3], [-1, 0, 3], [0, -1, 3]]
     faces = np.array([[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 1]])
@@ -276,8 +276,15 @@ def test_rounded_edge_hit_with_empty_primitive_slabs():
         [1.8633641, -3.1166627, 1],
         [0.15259409, -0.25522888, 1],
         [1.1889945, -1.9887122, 1],
+        [-2, 1, 1], [-1, 1, 1], [-2, 2, 1],
     ])
-    index = bvh.build(primitive, primitive.indexed(vertices, [[0, 1, 2]]))
+    # The second triangle misses but expands the shared leaf's box to
+    # contain the ray. The root slab test cannot mask a missing veto.
+    index = bvh.build(
+        primitive, primitive.indexed(vertices, [[0, 1, 2], [3, 4, 5]]),
+        config=bvh.Config(leaf_size_threshold=2),
+    )
+    np.testing.assert_array_equal(index.data.tree.node_leaf_count, [2])
     for mode in ("first", "any", "count", "all"):
         args = {"max_hits": 1} if mode == "all" else {}
         result = bind(index.spec, mode)(
@@ -480,6 +487,77 @@ def _assert_oblique_parity(index, direction, transverse, max_hits):
                 assert count % 2 == transverse
                 if mode == "all":
                     np.testing.assert_array_equal(np.asarray(result[0])[:count], t)
+
+
+def _assert_folded_triangle_owners(vertices, faces, origin, direction, interval,
+                                  time, owners, signed_change):
+    primitive = Triangles3()
+    index = bvh.build(primitive, primitive.indexed(vertices, faces),
+                      config=bvh.Config(leaf_size_threshold=1))
+    origin, direction = np.float32(origin), np.float32(direction)
+    lower, upper = interval
+    for mode in _RAY_MODES:
+        args = {"max_hits": len(owners)} if mode == "all" else {}
+        result = bind(index.spec, mode)(
+            index.data, origin, direction, upper, min_t=lower, **args,
+        )
+        np.testing.assert_array_equal(result[-1], 1)
+        if mode == "first":
+            np.testing.assert_array_equal(result[0], time)
+            np.testing.assert_array_equal(result[2], 1)
+        elif mode == "any":
+            np.testing.assert_array_equal(result[0], 1)
+        elif mode == "count":
+            np.testing.assert_array_equal(result[0], len(owners))
+            assert int(result[0]) % 2 == signed_change % 2
+        else:
+            times, ids, count, _ = result
+            np.testing.assert_array_equal(count, len(owners))
+            np.testing.assert_array_equal(times, time)
+            ids = np.asarray(ids)
+            np.testing.assert_array_equal(np.sort(ids), owners)
+            a, b, c = vertices[faces[ids]].transpose(1, 0, 2)
+            facing = np.cross(b - a, c - a) @ direction
+            assert np.count_nonzero(facing < 0) - np.count_nonzero(facing > 0) == signed_change
+
+
+@_CUDA_REQUIRED
+@pytest.mark.parametrize("reverse", [False, True])
+def test_folded_triangle_vertex_has_three_owners(reverse):
+    vertices = np.float32([
+        [0, 0, 0], [0, 0, -4],
+        [1, 0, 1], [1, 1, 1], [-1, 1, -1], [-1, 0, -1],
+        [-1, -1, 1], [0, -1, -1], [1, -1, 1],
+    ])
+    ring = np.arange(2, len(vertices))
+    successors = np.roll(ring, -1)
+    faces = np.array(
+        [(0, a, b) for a, b in zip(ring, successors, strict=True)]
+        + [(1, b, a) for a, b in zip(ring, successors, strict=True)]
+    )
+    if reverse:
+        faces = faces[:, ::-1]
+    # The upper surface has height x near the apex along the ray.
+    # The ray enters the mesh once, with two front owners and one back
+    # owner in the outward winding.
+    _assert_folded_triangle_owners(
+        vertices, faces, [-1, 0, 0], [1, 0, 0], (.75, 1.25), 1., [3, 4, 5],
+        -1 if reverse else 1,
+    )
+
+
+@_CUDA_REQUIRED
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_folded_tetrahedron_edge_has_two_cancelling_owners(reverse, sign):
+    vertices = np.float32([[-1, 0, 3], [1, 0, 3], [0, -1, 2], [0, -1, 4]])
+    faces = np.array([[0, 1, 2], [1, 0, 3], [2, 1, 3], [0, 2, 3]])
+    if reverse:
+        faces = faces[:, ::-1]
+    # The ray touches the edge at t=3 and stays outside on both sides.
+    _assert_folded_triangle_owners(
+        vertices, faces, [0, 0, 3 - 3 * sign], [0, 0, sign], (3., 3.), 3., [0, 1], 0,
+    )
 
 
 def _compare_with_flat_query(index, flat, origin, direction, minimum, maximum, max_hits):
