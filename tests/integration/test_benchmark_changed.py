@@ -165,3 +165,12 @@ def test_timing_workers_freeze_probe_tier_and_reject_drift(monkeypatch, tmp_path
     assert requests == [{}, {"case": 32}]
     assert len(results) == 2
     assert issues == [{"run": 2, "control": "memory_copy", "change_pct": 5.0}]
+
+
+def test_control_samples_resolve_the_drift_threshold():
+    from benchmarks.controls import control_record
+
+    metadata = {"launches": 100, "sm_clock_mhz": [2010, 2010]}
+    with pytest.raises(ValueError, match="at least 1 ms"):
+        control_record([0.011, 0.009], metadata)
+    assert control_record([0.011, 0.01], metadata)["launches"] == 100

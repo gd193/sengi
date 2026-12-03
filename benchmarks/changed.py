@@ -163,6 +163,12 @@ def _timings(source, staging, cases, binaries, runs, *, lock_fd, anchor,
     return results, []
 
 
+def _control_launches():
+    from benchmarks.controls import CONTROL_LAUNCHES
+
+    return CONTROL_LAUNCHES
+
+
 def _previous_baseline(path, commit, env):
     ancestors = git("rev-list", "--first-parent", commit).splitlines()[1:]
     for ancestor in ancestors:
@@ -170,7 +176,8 @@ def _previous_baseline(path, commit, env):
         if manifest.is_file():
             previous = json.loads(manifest.read_text())
             if (previous["schema"] == SCHEMA and previous["commit"] == ancestor
-                    and previous["environment"] == env):
+                    and previous["environment"] == env
+                    and previous.get("control_launches") == _control_launches()):
                 return previous
     return None
 
@@ -396,6 +403,7 @@ def _record(path, commit, env, binaries, staging, *, stored):
     write_json(path / "baseline.json", {
         "schema": SCHEMA, "commit": commit, "environment": env, "codegen": codegen,
         "cases": table, "controls": controls, "control_runs": [run["controls"] for run in runs],
+        "control_launches": _control_launches(),
         "control_check": preflight, "drift_attempts": drift_attempts,
         "timing_wall_seconds": phases["timing"], "wall_seconds": phases, "array_bytes": size,
         "array_directory": array_directory, "validation_identity": validation_identity,
@@ -549,6 +557,8 @@ def main(args):
             raise ValueError(f"baseline format changed; re-record {commit} from a main worktree")
         if base["commit"] != commit or base["environment"] != baseline_env:
             raise ValueError(f"baseline does not match the commit, GPU UUID and environment: {manifest}")
+        if not args.codegen_only and base.get("control_launches") != _control_launches():
+            raise ValueError(f"baseline GPU controls use an old graph size; re-record {commit} from a main worktree")
         suffix = "codegen" if args.codegen_only else f"runs-{args.runs}"
         if args.force_drift:
             suffix += "-forced-drift"

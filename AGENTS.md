@@ -536,11 +536,90 @@ its enabling condition, and its benchmark evidence in the final summary, so
 the owner is notified. Compiler options generally require real-mesh GPU
 benchmark evidence under "Speed benchmarks".
 
+# Kernel optimization workflow
+
+Kernels run in microseconds to milliseconds, so one implement–measure iteration
+should take minutes. The roles (implementer, reviewers, orchestrator) share one
+machine, compiler and set of GPUs. Never repeat a measurement or test that is
+already recorded for the same source tree.
+
+## Before coding
+
+The orchestrator writes a one-page contract for each optimization task, and
+the owner approves it. The contract states:
+
+- the precision rule the kernels must meet;
+- the target cases;
+- the register and stack budget;
+- the acceptance thresholds.
+
+The contract and the measurement protocol stay frozen until the task is
+merged. A change to either needs the owner's approval and applies only to new
+evidence.
+
+## The loop
+
+1. Edit the kernel.
+2. Check code generation with `python -m benchmarks changed --codegen-only`.
+   It binds every suite kernel on GPU 1 and reports fingerprint differences.
+3. Run the test files that cover the change, on GPU 1.
+4. Time with `python -m benchmarks changed --runs 3` on GPU 0. It times only
+   cases whose kernels changed, against the stored baseline of the main
+   commit, and checks their outputs.
+5. Repeat until the contract's targets are met. Then commit, run
+   `CUDA_VISIBLE_DEVICES=1 SENGI_TEST_LEDGER=full python -m pytest` once, and
+   request review.
+
+Never re-time main or the reference libraries during the loop. Their numbers
+come from the stored baseline. A baseline is recorded once per main commit,
+incrementally. Profile (ncu, SASS ablations) only to explain a specific
+result, not as a routine step.
+
+## Results record
+
+`python -m benchmarks ledger` shows what is recorded for the current source
+tree. Check it before running anything. If a test run, codegen report or
+timing is recorded for the exact tree and environment, reuse it. This
+applies to implementers, reviewers and the orchestrator alike. A merge
+requires a full pytest record for the merged tree.
+
+## GPUs and caches
+
+- GPU 0 runs timing jobs only. `changed` queues for it.
+- GPU 1 runs tests, compiles and focused reviewer checks.
+- Use the shared Warp, JAX, asset and SAH caches described in
+  `docs/benchmark_suite.md`. Never create a fresh cache directory per run.
+- Don't write one-off harness scripts outside the repo. Extend the benchmark
+  commands instead.
+
+## Review
+
+There is one review round per change, against the contract and AGENTS.md.
+
+- Reviewers read the diff, the contract and the results record. They don't
+  re-run recorded tests or timings.
+- A reviewer may run a small focused script on GPU 1 only to demonstrate a
+  specific defect.
+- A finding must show a wrong result, a contract violation or an AGENTS.md
+  violation, with concrete inputs. The orchestrator triages findings against
+  the contract and sends questions outside it to the owner. The implementer
+  fixes accepted findings, and the change merges without another review round.
+
+## Merge
+
+Run the full GPU speed suite once per merge, for the 20-minute budget and to
+check for crashes and mismatches. After the merge, record the new main
+baseline incrementally with `python -m benchmarks changed --record-baseline --base main --binaries REFERENCE_BINARIES`.
+
 # Speed benchmarks
 
 Ship a performance optimization only when GPU benchmarks demonstrate a speedup
 on representative real meshes, such as the Stanford Bunny and Armadillo.
-Keep optimizations supported only by synthetic-mesh speedups experimental.
+Use `python -m benchmarks changed --runs 3` against the stored main baseline
+for performance evidence. A regression is an increase larger than
+max(2 × MAD, 3%) of the recorded baseline median in three independent timing
+runs. Repeated samples within one process count as one run. Keep optimizations
+supported only by synthetic-mesh speedups experimental.
 
 The benchmark suite compares GPU acceleration structures. Every timed query and
 every reference query must execute on a GPU. CPU reference implementations,
@@ -555,4 +634,5 @@ Apply this rule to benchmark implementation and review, including delegated work
 The full GPU speed suite must finish within 20 minutes end to end on a lab RTX
 3090 with prepared assets and reference binaries. Preserve all mesh tiers,
 including every 1,310,720-triangle mesh. Measure the complete run through
-`python -m benchmarks run --suite full`. A timeout is a failed budget check.
+`python -m benchmarks run --suite full --output RUN_DIRECTORY --binaries REFERENCE_BINARIES`.
+A timeout is a failed budget check.
