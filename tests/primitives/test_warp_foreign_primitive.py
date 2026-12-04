@@ -109,8 +109,9 @@ def test_external_quad_boundary_sampling():
     assert (float(pdf), int(face), int(status)) == (.25, 0, 1)
 
 
-@pytest.mark.parametrize("device_name", ["cpu", "cuda:0"])
-def test_external_native_quads_and_helper_edit(tmp_path, monkeypatch, device_name):
+@pytest.mark.parametrize("device_name,builder", [("cpu", "sah"), ("cuda:0", "lbvh")],
+                         ids=["cpu", "cuda:0"])
+def test_external_native_quads_and_helper_edit(tmp_path, monkeypatch, device_name, builder):
     if device_name == "cuda:0" and not wp.is_cuda_available():
         pytest.skip("CUDA device required")
     from importlib import import_module
@@ -127,8 +128,8 @@ def test_external_native_quads_and_helper_edit(tmp_path, monkeypatch, device_nam
     with jax.default_device(jax_device):
         vertices = jnp.array([[0, 0, 0], [3, 0, 0], [2, 2, 0], [0, 2, 0]], dtype=jnp.float32)
         raw = QuadArrays(vertices, jnp.arange(4, dtype=jnp.int32).reshape(1, 4))
-        index = bvh.build(primitive, raw, builder="lbvh")
-        explicit_index = bvh.build(foreign.PlanarQuads(), raw, builder="lbvh")
+        index = bvh.build(primitive, raw, builder=builder)
+        explicit_index = bvh.build(foreign.PlanarQuads(), raw, builder=builder)
     tree, data = index.data
     args = [device_payload(DeviceTree, tree, device), device_payload(QuadData, data, device)]
     nearest = bind_nearest(index.spec)
