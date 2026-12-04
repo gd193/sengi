@@ -483,7 +483,7 @@ headers directly.
 ```python
 from pathlib import Path
 
-from sengi.warp.native import NativeHeaders
+from sengi.util.headers import NativeHeaders
 
 include = Path(__file__).resolve().parent / "native"
 quad_headers = NativeHeaders(
@@ -516,6 +516,18 @@ Rebind affected queries after changing a header. Retrace their JAX functions or
 call `configure_query_kernel` again with the rebound queries and existing
 traversal policies before launching a caller-owned Warp kernel. The module
 refreshes its compiled code and registers each shared native dependency once.
+
+CUDA callbacks can declare `sengi.util.precision.HEADERS` for the shared
+binary32 operations. A native template can default its precision parameter to
+`bvh::Fp32` and specialize it with `bvh::Cfp32` to carry compensated pairs.
+`round_value` rounds the stored result. Use the enclosure functions with a
+proven arithmetic error bound to enclose the mathematical result.
+
+The sign predicates are independent of the arithmetic policy. They preserve
+the exact sign through per-axis scaling when each axis fits the supported
+exponent span. A wider axis has its smallest coordinates set to zero before
+sign evaluation. The cutoff is 95 binades in 2D and 54 in 3D. A cutoff can
+change the sign of the original determinant.
 
 ### Query policies
 

@@ -17,7 +17,7 @@ import warp as wp
 from warp.types import type_is_struct, type_size_in_bytes
 from warp.types import types_equal  # pyright: ignore[reportUnknownVariableType]
 
-from sengi.warp.native import NativeHeaderProvider, NativeHeaders
+from sengi.util.headers import NativeHeaderProvider, NativeHeaders
 
 P = ParamSpec("P")
 R = TypeVar("R", covariant=True)

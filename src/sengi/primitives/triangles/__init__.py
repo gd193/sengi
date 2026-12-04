@@ -20,7 +20,7 @@ from sengi.metrics.nearest import EuclideanOps, point_finalizer
 from sengi.primitives.triangles.types import TriangleItem3, TrianglesArrays3, TrianglesData3
 from sengi.warp.arrays import array_reader
 from sengi.warp.contracts import TraversalHints, Ray, as_warp_function
-from sengi.warp.native import package_headers
+from sengi.util.headers import package_headers
 
 @wp.func
 def _separated(axis: wp.vec3d, a: wp.vec3d, b: wp.vec3d, c: wp.vec3d,

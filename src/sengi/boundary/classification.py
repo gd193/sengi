@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import Any, Generic, Protocol, TypeVar, runtime_checkable
 
 from sengi.warp.contracts import Capability, DevicePrimitiveSpec, PrimitiveSpec, WarpFunction, WarpType, as_warp_function
-from sengi.warp.native import NativeHeaders, resolve_native_headers
+from sengi.util.headers import NativeHeaders, resolve_native_headers
 
 
 H = TypeVar("H")

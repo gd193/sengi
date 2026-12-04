@@ -6,7 +6,7 @@ import warp as wp
 
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.warp.launch import TraversalABI
-from sengi.warp.native import native_options, package_headers
+from sengi.util.headers import native_options, package_headers
 
 
 _TRAVERSAL_HEADERS = package_headers("bvh/traversal", "traversal.h")

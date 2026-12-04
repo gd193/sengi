@@ -7,7 +7,7 @@ import warp as wp
 from sengi.geometry.space import Space3
 from sengi.metrics.nearest import Euclidean, MetricOps, projected_euclidean
 from sengi.warp.contracts import PrimitiveSpec, warp_func
-from sengi.warp.native import NativeHeaderProvider, NativeHeaders, resolve_native_headers
+from sengi.util.headers import NativeHeaderProvider, NativeHeaders, resolve_native_headers
 from sengi.queries.nearest import bind as bind_nearest
 from tests.typing.warp_api.valid import Device, Host, Item, callbacks
 from tests.typing.warp_api.real_extension import ExternalPoints, external_load

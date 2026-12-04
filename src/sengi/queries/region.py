@@ -5,7 +5,7 @@ from typing import Any, Generic, Protocol, TypeVar, runtime_checkable
 
 import warp as wp
 
-from sengi.warp.native import NativeHeaders, resolve_native_headers
+from sengi.util.headers import NativeHeaders, resolve_native_headers
 from sengi.warp.contracts import Capability, DevicePrimitiveSpec, PrimitiveSpec, WarpFunction, make_struct, resolve_capability
 from sengi.jax.ffi import flatten_vector_queries
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query

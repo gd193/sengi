@@ -6,7 +6,7 @@ from weakref import WeakKeyDictionary
 
 import warp as wp
 
-from sengi.warp.native import merge_native_options
+from sengi.util.headers import merge_native_options
 
 
 _registrations = WeakKeyDictionary()

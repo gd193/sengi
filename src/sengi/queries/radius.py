@@ -7,7 +7,7 @@ import warp as wp
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 from sengi.warp.contracts import make_struct, validate_scalar_fields
-from sengi.warp.native import NativeHeaders
+from sengi.util.headers import NativeHeaders
 from sengi.warp.arrays import array_reader
 from sengi.warp.launch import ArrayQuery, BoundQuery, bind_device_query, bind_query, cache_query
 from sengi.bvh.traversal.policy import make_traversal, make_traversal_state

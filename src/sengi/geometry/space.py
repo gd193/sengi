@@ -9,7 +9,7 @@ from sengi.geometry.surface import sah_measure2, sah_measure3
 from sengi.warp.contracts import (
     DirectRayBox, PointPair, PreparedRayBox, Ray, WarpType, as_warp_function, warp_func,
 )
-from sengi.warp.native import NativeHeaders, package_headers
+from sengi.util.headers import NativeHeaders, package_headers
 
 
 _SPACE_HEADERS = package_headers(

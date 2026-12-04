@@ -10,7 +10,7 @@ import warp as wp
 from sengi.geometry.space import Space3
 from sengi.metrics.nearest import projected_euclidean
 from sengi.warp.contracts import warp_struct
-from sengi.warp.native import NativeHeaders
+from sengi.util.headers import NativeHeaders
 
 
 @warp_struct

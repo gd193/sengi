@@ -12,7 +12,7 @@ from sengi.warp.contracts import (
     Capability, DevicePrimitiveSpec, PrimitiveSpec, WarpFunction, WarpType,
     as_warp_function, warp_struct,
 )
-from sengi.warp.native import (
+from sengi.util.headers import (
     NativeHeaderProvider, NativeHeaders, merge_native_headers, package_headers, resolve_native_headers,
 )
 

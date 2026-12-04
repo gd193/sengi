@@ -11,7 +11,7 @@ from sengi.warp.contracts import (
     Capability, DevicePrimitiveSpec, PrimitiveSpec, TraversalHints, WarpFunction, WarpType,
     as_warp_function, resolve_capability, resolve_traversal_hints,
 )
-from sengi.warp.native import (
+from sengi.util.headers import (
     NativeHeaderProvider, NativeHeaders, merge_native_headers, package_headers, resolve_native_headers,
 )
 

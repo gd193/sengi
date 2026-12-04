@@ -7,7 +7,7 @@ import warp as wp
 from sengi.warp.contracts import (
     Capability, DevicePrimitiveSpec, PrimitiveSpec, Ray, WarpFunction, WarpType,
 )
-from sengi.warp.native import NativeHeaders
+from sengi.util.headers import NativeHeaders
 
 H = TypeVar("H")
 D = TypeVar("D")

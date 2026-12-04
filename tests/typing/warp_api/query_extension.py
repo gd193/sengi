@@ -26,7 +26,7 @@ from tests.typing.warp_api.real_extension import (
 )
 from sengi.primitives.points.types import PointsData3
 from sengi.primitives.segments import Segments2
-from sengi.warp.native import NativeHeaders
+from sengi.util.headers import NativeHeaders
 
 @warp_struct
 class Cursor:

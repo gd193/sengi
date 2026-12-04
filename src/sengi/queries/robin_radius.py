@@ -11,7 +11,7 @@ from sengi.metrics.robin import (
     CoarseNode, CoefficientMeta, ConvertedScores, DataFeature, DataNode, FusedNode, RangeLeaf,
     ResumableFusedNode, RobinOps, bind_robin_metric,
 )
-from sengi.warp.native import native_record_providers
+from sengi.util.headers import native_record_providers
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 from sengi.bvh.traversal.scheduling import make_walk

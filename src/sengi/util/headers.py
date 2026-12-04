@@ -10,7 +10,7 @@ import warp as wp
 
 @dataclass(frozen=True)
 class NativeHeaders:
-    """CPU and CUDA headers owned by a primitive or static query policy.
+    """CPU and CUDA headers owned by a package, primitive or static policy.
 
     Header names are relative to the absolute include directories. Declare
     transitive package-local files in dependencies so Warp hashes their contents.

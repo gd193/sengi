@@ -21,7 +21,7 @@ from sengi.bvh.index import IndexSpec
 from sengi.boundary.sampling import MeasureOps
 from sengi.metrics.nearest import Silhouette
 from sengi.boundary.classification import ClassificationOps
-from sengi.warp.native import package_headers
+from sengi.util.headers import package_headers
 
 
 _read_normal = array_reader(wp.vec3)

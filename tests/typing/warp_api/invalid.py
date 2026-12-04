@@ -9,7 +9,7 @@ from sengi.jax.ffi import flatten_vector_queries
 from sengi.primitives.points import Points3
 from sengi.primitives.segments.types import SegmentsArrays3
 from sengi.warp.contracts import DevicePrimitiveSpec, PrimitiveSpec, TraversalHints, warp_func
-from sengi.warp.native import NativeHeaderProvider, resolve_native_headers
+from sengi.util.headers import NativeHeaderProvider, resolve_native_headers
 from sengi.queries.nearest import bind as bind_nearest
 from sengi.queries.radius import bind as bind_radius
 from tests.typing.warp_api.valid import Device, Host, Item, OtherItem, evaluate, lower_bound

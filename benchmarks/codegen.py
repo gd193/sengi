@@ -88,7 +88,7 @@ def _runtime_data(path, functions):
     return digest([sorted(data), sorted(relocations, key=digest)])
 
 
-def inspect_cubin(path):
+def inspect_cubin(path, *, include_operations=False):
     tool = cuobjdump()
     output = subprocess.check_output(
         [tool, "--dump-resource-usage", "--dump-sass", str(path)], text=True
@@ -131,6 +131,9 @@ def inspect_cubin(path):
             "local_stores": sum(op.split(".")[0] == "STL" for op in operations),
             "instructions": len(instructions),
         })
+        if include_operations:
+            kernels[-1]["name"] = name
+            kernels[-1]["operations"] = sorted(set(operations))
     # Unique Warp modules contain one array entry and any out-of-line helpers.
     # Include helpers in the fingerprint and resource report if the compiler
     # emits them.
@@ -150,6 +153,17 @@ def load_kernels(calls, device):
         if key not in loaded:
             wp.load_module(call.kernel.module, device=device, block_dim=call.block_dim)
             loaded.add(key)
+
+
+def kernel_cubin(kernel, device, block_dim):
+    import warp as wp
+
+    identifier = kernel.module.get_module_identifier(block_dim=block_dim)
+    folder = Path(wp.config.kernel_cache_dir) / identifier
+    paths = list(folder.glob(f"{identifier}.sm{device.get_cuda_compile_arch()}*.cubin"))
+    if len(paths) != 1:
+        raise ValueError(f"expected one Warp cubin for {kernel.key} in {folder}, found {paths}")
+    return paths[0]
 
 
 def fingerprints(jobs, options):
@@ -185,11 +199,7 @@ def fingerprints(jobs, options):
         module = call.kernel.module
         identifier = module.get_module_identifier(block_dim=call.block_dim)
         if identifier not in inspected:
-            folder = Path(wp.config.kernel_cache_dir) / identifier
-            paths = list(folder.glob(f"{identifier}.sm{device.get_cuda_compile_arch()}*.cubin"))
-            if len(paths) != 1:
-                raise ValueError(f"expected one Warp cubin for {label} in {folder}, found {paths}")
-            cubin = paths[0]
+            cubin = kernel_cubin(call.kernel, device, call.block_dim)
             key = digest([file_hash(cubin), inspector])
             cached = Path(wp.config.kernel_cache_dir).parent / "sass" / f"{key}.json"
             if cached.is_file():

@@ -147,3 +147,26 @@ Sengi stores validated SAH triangle and point-cloud trees in `asset/sah/` on the
 **A query** needs a catalog entry specifying the primitive requirements, parameters, named inputs and outputs. Add its workload fields and validation rule, bind it in the Sengi adapter and add an implementation to each applicable reference. Include a small fixture with a known answer. Select the mode by name immediately or add it to a preset. The weighted radius case exercises this path through an application-provided accumulation policy. [Catalog](../benchmarks/cases.py) · [Workloads and presets](../benchmarks/workloads.py) · [Answer validation](../benchmarks/queries/validation.py) · [Adapters](../benchmarks/adapters/)
 
 **A native reference** declares its supported cases, build command, named fixture inputs and output decoder. Keep library-specific kernels and shaders with that library under `benchmarks/references/`. The shared harness handles timing and fixture exchange. All adapters emit the same case answer fields so reporting and correctness rules stay independent of library choice.
+
+## Native precision operations
+
+The standalone microbenchmark exercises the CUDA headers in
+`sengi.util.precision.HEADERS`. It compiles each specialization on physical
+GPU 1 into the shared Warp cache and measures it on physical GPU 0 under the
+same timing lock as `benchmarks changed`.
+
+```bash
+CUDA_VISIBLE_DEVICES=1 python -m benchmarks ops --codegen-only --output /work/ops-build
+CUDA_VISIBLE_DEVICES=0 python -m benchmarks ops --output /work/ops
+```
+
+Use `--select` with comma-separated operation names for focused measurements.
+The CSV reports per-operation resources, median and MAD, single-thread
+dependent-chain latency in ns, and four-chain throughput in billions of
+operations per second. Chain timing includes the dependent input loads and
+loop bookkeeping. The `empty` operation measures that control overhead.
+The JSON also records raw CUDA event samples, clock telemetry, the resource
+counts of the timing kernels, and stage rates from a separate GPU pass.
+The timed predicate kernels use the same policy-independent implementation
+for both arithmetic policies. Their fixtures put 0, 1, 4 or 16 hard lanes
+in each warp. Median timings are resident kernel measurements.

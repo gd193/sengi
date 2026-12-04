@@ -19,7 +19,7 @@ from sengi.primitives.segments.types import (
 from sengi.queries.region import RegionIntersectionPolicy
 from sengi.warp.arrays import array_reader
 from sengi.warp.contracts import Ray, SpaceSpec, WarpFunction, WarpType, as_warp_function
-from sengi.warp.native import package_headers
+from sengi.util.headers import package_headers
 from sengi.queries.domain import SingleRayOps
 from sengi.primitives.segments import boundary
 

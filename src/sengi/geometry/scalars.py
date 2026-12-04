@@ -1,7 +1,7 @@
 """Device helpers for scalar geometry values."""
 import warp as wp
 
-from sengi.warp.native import package_headers
+from sengi.util.headers import package_headers
 
 
 @wp.func_native("return bvh::quiet_nan();")

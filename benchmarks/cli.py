@@ -90,6 +90,13 @@ def main(argv=None, *, deadline=None):
     changed.add_argument("--binaries", type=Path, default=Path("output/benchmarks/bin"))
     changed.add_argument("--output", type=Path)
     changed.add_argument("--force-drift", action="store_true", help=argparse.SUPPRESS)
+    ops = commands.add_parser("ops", help="measure native FP32 and compensated FP32 operations")
+    ops.add_argument("--output", type=Path, required=True)
+    ops.add_argument("--select", type=words, help="comma-separated operation names")
+    ops.add_argument("--codegen-only", action="store_true")
+    ops.add_argument("--launches", type=positive, default=3)
+    ops.add_argument("--repeats", type=positive, default=9)
+    ops.add_argument("--warmups", type=positive, default=2)
     commands.add_parser("ledger", help="look up work recorded for the current tree")
     args = parser.parse_args(argv)
     if (
@@ -124,6 +131,13 @@ def main(argv=None, *, deadline=None):
             from benchmarks.ledger import lookup
 
             return lookup()
+        if args.command == "ops":
+            from benchmarks.gpu import cache_defaults
+
+            cache_defaults()
+            from benchmarks.ops import run as run_ops
+
+            return run_ops(args)
         if args.command == "report":
             if len(args.runs) > 2:
                 parser.error("report takes one or two run directories")

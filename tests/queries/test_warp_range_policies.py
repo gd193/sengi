@@ -27,7 +27,7 @@ from sengi.queries.candidates import candidate_functions
 from sengi.queries.results import ResultPolicy
 from sengi.bvh.traversal.policy import make_traversal, make_traversal_state
 from sengi.warp.contracts import TraversalHints, make_struct, struct_fields, warp_struct
-from sengi.warp.native import native_options
+from sengi.util.headers import native_options
 from tests.support._warp_device import device_payload, run_kernel
 
 

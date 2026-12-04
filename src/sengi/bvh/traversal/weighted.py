@@ -9,7 +9,7 @@ from sengi.bvh.device_tree import DeviceTree
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 from sengi.bvh.traversal.nodes import node_functions
 from sengi.warp.contracts import DeviceArray, WarpFunction, WarpType, as_warp_function
-from sengi.warp.native import NativeHeaders, merge_native_headers, merge_native_options
+from sengi.util.headers import NativeHeaders, merge_native_headers, merge_native_options
 
 Q = TypeVar("Q")
 

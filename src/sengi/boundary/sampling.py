@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 import warp as wp
 
-from sengi.warp.native import NativeHeaders, resolve_native_headers
+from sengi.util.headers import NativeHeaders, resolve_native_headers
 from sengi.bvh.index import IndexData
 from sengi.boundary.metadata import _reduce_nodes
 from sengi.warp.contracts import Capability, DevicePrimitiveSpec, PrimitiveSpec, WarpFunction, as_warp_function, resolve_capability, warp_struct

@@ -6,7 +6,7 @@ import numpy as np
 import warp as wp
 
 from sengi.warp.contracts import BoxMeasure, DirectRayBox, PointPair, PreparedRayBox, Ray, WarpFunction, WarpType
-from sengi.warp.native import NativeHeaders
+from sengi.util.headers import NativeHeaders
 
 
 @dataclass(frozen=True, init=False)

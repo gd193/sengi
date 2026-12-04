@@ -9,7 +9,7 @@ import warp as wp
 from sengi.warp.contracts import Capability, DeviceArray, DevicePrimitiveSpec, PrimitiveSpec, WarpFunction, as_warp_function, warp_struct
 from sengi.bvh.index import DeviceIndexSpec, IndexData
 from sengi.metrics.nearest import PredicateContext
-from sengi.warp.native import NativeHeaderProvider, NativeHeaders, package_headers, resolve_native_headers
+from sengi.util.headers import NativeHeaderProvider, NativeHeaders, package_headers, resolve_native_headers
 from sengi.bvh.device_tree import DeviceTree, TreeData
 
 

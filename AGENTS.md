@@ -51,7 +51,7 @@ before editing it.
 - **Contracts and infrastructure** define shared types and machinery.
   Examples are `warp/contracts.py` (`PrimitiveSpec`, `warp_func`,
   `make_struct`), `warp/launch.py` (`bind_query`, `cache_query`),
-  `warp/native.py` (`NativeHeaders`), `warp/device.py`
+  `util/headers.py` (`NativeHeaders`), `warp/device.py`
   (`configure_query_kernel`), `warp/arrays.py`, `jax/`, the BVH layout in
   `bvh/index.py` and `bvh/device_tree.py`, and query domain types in
   `queries/domain.py`. Shared geometry infrastructure lives in `geometry/`.
@@ -59,6 +59,8 @@ before editing it.
   `geometry/packing.py`, SAH surface measures in `geometry/surface.py`, the
   `Space2` and `Space3` records in `geometry/space.py`, and shared math
   headers in `geometry/native/`.
+  The lowest layer is `util/`. It owns native header declarations and shared
+  FP32 arithmetic and does not depend on other Sengi packages.
   `primitives/` contains concrete primitives and their operations. Each primitive
   owns its device data, item, and host array types and declares its own device
   load and bounds operations.
@@ -229,14 +231,15 @@ module first.
 6. **Native code belongs to its owning package.** A C++ header lives in the
    `native/` directory of the package that owns it. That is a primitive for
    geometry, or `bvh/traversal/`, `metrics/`, `queries/`, or `boundary/` for
-   generic code, or `geometry/native/` for shared math used by more than one
+   generic code, or `geometry/native/` for shared geometric math used by more than one
    package or more than one primitive. `#include` paths follow the same
    package dependency rules as Python imports. A generic header never
    includes a primitive's header. Headers in Sengi use the `bvh` namespace. Primitives in other
    packages use their own namespace. Headers are safe to include more than once and
    are declared through `NativeHeaders` (`package_headers` internally) with
    all transitive dependencies. Shared math, such as rounding, determinants,
-   and box distance, lives in one header and is included. Do not copy it.
+   and box distance, lives in one header and is included. Shared FP32 arithmetic
+   lives in `util/native/` and is available to every package. Do not copy it.
 7. **Every metric is fused.** A metric binds to one fused interface. It is
    the same for every metric, and Euclidean is one implementation like any
    other. The interface contains at least these operations:
@@ -300,6 +303,7 @@ Before editing, decide where the change belongs:
 | Faster primitive geometry | That primitive's capability implementation and native header | Add a primitive check to a generic path, or keep the slower implementation beside it |
 | Dimension-specific math | The space record in `geometry/` | Branch on `dimension` in generic code |
 | Helpers shared by several primitives | `geometry/`, as a public interface | Put shared helpers in `primitives/`, or select behavior by a primitive-name string |
+| Shared FP32 arithmetic | `util/native/`, with its header declaration in `util/` | Depend on another Sengi package |
 | New boundary data | A boundary capability that is generic in the metric, plus generic preparation in `boundary/` | Add triangle-only branches in boundary queries, or require a specific metric |
 
 If the change spans several rows, make each part in its owner. If no row fits,

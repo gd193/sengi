@@ -9,7 +9,7 @@ import warp as wp
 from sengi.metrics.nearest import Euclidean, Metric, MetricOps, NearestCallbacks, Predicate, PredicateContext
 from sengi.bvh.device_tree import DeviceTree
 from sengi.warp.contracts import TraversalHints
-from sengi.warp.native import (
+from sengi.util.headers import (
     NativeHeaderProvider, NativeHeaders, merge_native_headers, native_record_providers, resolve_native_headers,
 )
 

@@ -5,7 +5,7 @@ from typing import Any, Callable, Generic, Protocol, TypeVar, overload, runtime_
 import warp as wp
 from jax.typing import ArrayLike
 
-from sengi.warp.native import NativeHeaders
+from sengi.util.headers import NativeHeaders
 from sengi.boundary.data import BoundaryData
 from sengi.bvh.index import IndexData, IndexSpec
 from sengi.warp.contracts import Capability, DeviceArray, DevicePrimitiveSpec, PrimitiveSpec, WarpFunction

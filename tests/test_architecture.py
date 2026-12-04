@@ -155,7 +155,7 @@ def _string_operand(node: ast.expr) -> bool:
 _SPACE_PROPERTIES = {"dimension", "point_shape", "point_pair_shape"}
 _GENERIC_PACKAGES = {"bvh", "queries", "metrics", "boundary", "warp", "jax"}
 _SPACE_IMPORTS = {"sengi.geometry.space", "sengi.geometry.Space2", "sengi.geometry.Space3"}
-_PRIVATE_ACCESS_PACKAGES = _GENERIC_PACKAGES | {"geometry", PROVIDER_PACKAGE}
+_PRIVATE_ACCESS_PACKAGES = _GENERIC_PACKAGES | {"geometry", "util", PROVIDER_PACKAGE}
 _NAMED_TUPLE_API = {"_replace", "_fields", "_asdict", "_make", "_field_defaults"}
 
 
@@ -670,6 +670,23 @@ def test_native_header_dependencies_follow_package_rules():
     assert not forbidden, "generic headers include primitive headers:\n" + _format(forbidden)
     cycles = cycle_edges(_native_package_edges(dependencies))
     assert not cycles, "native includes close a package cycle:\n" + _format(cycles)
+
+
+def test_util_is_the_lowest_package():
+    outgoing = []
+    for path, tree in _sources(SOURCE / "util"):
+        for module, name, _ in _imports(path, tree):
+            if module is None:
+                continue
+            imported = f"{module}.{name}" if name else module
+            if (imported == "sengi" or imported.startswith("sengi.")) and not (
+                imported == "sengi.util" or imported.startswith("sengi.util.")
+            ):
+                outgoing.append((path.relative_to(SOURCE), imported))
+    for source, target in _native_dependencies():
+        if _package(source) == "util" and _package(target) != "util":
+            outgoing.append((source.relative_to(SOURCE), target.relative_to(SOURCE)))
+    assert not outgoing, "util depends on another Sengi package:\n" + _format(outgoing)
 
 
 def test_rules_detect_known_patterns():

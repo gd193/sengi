@@ -6,7 +6,7 @@ from typing import Generic, Protocol, TypeVar
 import warp as wp
 from warp.types import type_is_struct
 
-from sengi.warp.native import NativeHeaders
+from sengi.util.headers import NativeHeaders
 from sengi.warp.contracts import WarpFunction, WarpType, make_struct
 
 

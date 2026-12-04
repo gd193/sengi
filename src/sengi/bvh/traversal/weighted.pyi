@@ -5,7 +5,7 @@ import warp as wp
 
 from sengi.bvh.device_tree import DeviceTree
 from sengi.warp.contracts import DeviceArray, WarpFunction, WarpType
-from sengi.warp.native import NativeHeaders
+from sengi.util.headers import NativeHeaders
 
 Q = TypeVar("Q")
 

@@ -6,7 +6,7 @@ from sengi.warp.contracts import Capability, DevicePrimitiveSpec, DeviceArray, P
 from sengi.bvh.index import DeviceIndexSpec, IndexData
 from sengi.bvh.device_tree import DeviceTree, TreeData
 from sengi.metrics.nearest import PredicateContext
-from sengi.warp.native import NativeHeaderProvider, NativeHeaders
+from sengi.util.headers import NativeHeaderProvider, NativeHeaders
 H = TypeVar("H")
 D = TypeVar("D")
 P = TypeVar("P")

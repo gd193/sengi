@@ -21,7 +21,7 @@ from sengi.metrics.nearest import Silhouette
 from sengi.metrics.robin import FlatSurface, FlatSurfaceAssembly, RobinGeometryOps
 from sengi.primitives.planar_quads.types import PlanarQuadItem3, PlanarQuadsArrays3, PlanarQuadsData3
 from sengi.warp.contracts import as_warp_function
-from sengi.warp.native import package_headers
+from sengi.util.headers import package_headers
 
 
 def prepare(data: PlanarQuadsArrays3) -> BoundaryCoreData:

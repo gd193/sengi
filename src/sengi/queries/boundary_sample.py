@@ -13,7 +13,7 @@ from sengi.bvh.traversal.weighted import make_weighted_descent
 from sengi.queries.nearest import prepare_nearest
 from sengi.warp.contracts import make_struct, resolve_capability, validate_warp_callbacks
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query
-from sengi.warp.native import NativeHeaders, resolve_native_headers
+from sengi.util.headers import NativeHeaders, resolve_native_headers
 
 H = TypeVar("H")
 D = TypeVar("D")

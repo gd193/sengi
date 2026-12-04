@@ -4,7 +4,7 @@ import jax
 from jax.typing import ArrayLike
 import warp as wp
 from sengi.bvh.device_tree import DeviceTree
-from sengi.warp.native import NativeHeaders
+from sengi.util.headers import NativeHeaders
 from sengi.warp.contracts import DevicePrimitiveSpec, WarpFunction, WarpRef, WarpType
 from sengi.warp.launch import ArrayQuery, BoundQuery
 from sengi.metrics.nearest import (

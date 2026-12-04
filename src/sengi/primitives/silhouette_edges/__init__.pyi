@@ -7,7 +7,7 @@ from jax.typing import ArrayLike
 from numpy.typing import NDArray
 from sengi.metrics.nearest import EuclideanOps
 from sengi.warp.contracts import WarpFunction, WarpType
-from sengi.warp.native import NativeHeaders
+from sengi.util.headers import NativeHeaders
 from sengi.primitives.silhouette_edges.types import SilhouetteEdgesArrays3, SilhouetteEdgesData3, SilhouetteItem3
 from sengi.geometry.space import Space3
 from sengi.metrics.nearest import AdjacentNormalOps

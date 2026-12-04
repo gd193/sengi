@@ -6,7 +6,7 @@ import jax
 import warp as wp
 from jax.typing import ArrayLike
 
-from sengi.warp.native import NativeHeaders
+from sengi.util.headers import NativeHeaders
 from sengi.boundary.sampling import MeasureOps, SamplingData, SamplingMeta, SamplingPrimitive, SamplingDevicePrimitive
 from sengi.bvh.device_tree import DeviceTree
 from sengi.bvh.index import IndexSpec

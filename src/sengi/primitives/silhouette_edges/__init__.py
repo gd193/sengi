@@ -16,7 +16,7 @@ from sengi.primitives.silhouette_edges.types import (
 )
 from sengi.warp.arrays import array_reader
 from sengi.warp.contracts import as_warp_function
-from sengi.warp.native import package_headers
+from sengi.util.headers import package_headers
 
 
 _read_point = array_reader(wp.vec3)

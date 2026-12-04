@@ -7,7 +7,7 @@ from jax.typing import ArrayLike
 from numpy.typing import NDArray
 from sengi.metrics.nearest import EuclideanOps
 from sengi.warp.contracts import WarpFunction, WarpType
-from sengi.warp.native import NativeHeaders
+from sengi.util.headers import NativeHeaders
 from sengi.primitives.segments.types import SegmentsArrays2, SegmentsData2, SegmentItem2
 from sengi.geometry.space import Space2
 from sengi.primitives.segments.types import SegmentsArrays3, SegmentsData3, SegmentItem3

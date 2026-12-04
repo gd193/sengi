@@ -8,7 +8,7 @@ from sengi.warp.contracts import (
     Capability, DevicePrimitiveSpec, PrimitiveSpec, TraversalHints, WarpFunction, WarpType, PointPair, SpaceSpec,
 )
 from sengi.metrics.robin import RobinGeometryDevicePrimitive, RobinGeometryOps, RobinOps
-from sengi.warp.native import NativeHeaderProvider, NativeHeaders
+from sengi.util.headers import NativeHeaderProvider, NativeHeaders
 
 from sengi.bvh.device_tree import DeviceTree
 

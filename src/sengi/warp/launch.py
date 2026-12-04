@@ -15,7 +15,7 @@ from warp.types import is_array, types_equal
 
 from sengi.jax.ffi import batched_kernel
 from sengi.warp.contracts import DevicePrimitiveSpec, struct_fields
-from sengi.warp.native import NativeHeaderProvider, query_build_options
+from sengi.util.headers import NativeHeaderProvider, query_build_options
 from sengi.warp.arrays import array_reader, store_array, validate_device_array
 
 

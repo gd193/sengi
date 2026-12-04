@@ -35,7 +35,7 @@ from sengi.queries.silhouette import bind as bind_silhouette
 from sengi.queries.star_radius import bind as bind_star_radius
 from sengi.primitives.triangles.types import TrianglesData3
 from sengi.warp.contracts import warp_struct
-from sengi.warp.native import NativeHeaders
+from sengi.util.headers import NativeHeaders
 from tests.support._warp_device import device_payload, run_kernel
 
 

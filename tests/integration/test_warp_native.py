@@ -50,7 +50,7 @@ from sengi.queries.robin_radius import bind as bind_robin_radius
 from sengi.queries.silhouette import bind as bind_silhouette
 from sengi.queries import star_radius
 from sengi.warp.device import configure_query_kernel
-from sengi.warp.native import NativeHeaderProvider, NativeHeaders, merge_native_headers, native_record_providers, resolve_native_headers
+from sengi.util.headers import NativeHeaderProvider, NativeHeaders, merge_native_headers, native_record_providers, resolve_native_headers
 from tests.primitives.foreign_quad import NativeQuads, PlanarQuads, QuadArrays
 from tests.support._warp_device import device_payload, run_kernel
 

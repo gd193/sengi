@@ -12,7 +12,7 @@ from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.bvh.index import IndexSpec
 from sengi.queries.silhouette import bind as bind_silhouette
 from sengi.warp.launch import BoundQuery, cache_query
-from sengi.warp.native import merge_native_options
+from sengi.util.headers import merge_native_options
 
 
 H = TypeVar("H")

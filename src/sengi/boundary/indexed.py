@@ -13,7 +13,7 @@ from sengi.metrics.robin import CoefficientMeta, ConeGeometry, FlatSurfaceAssemb
 from sengi.metrics.nearest import AdjacentNormalOps, EndpointOps, EuclideanOps, projected_euclidean
 from sengi.warp.contracts import SpaceSpec, WarpFunction, WarpType, as_warp_function, warp_struct
 from sengi.warp.arrays import array_reader
-from sengi.warp.native import package_headers, resolve_native_headers
+from sengi.util.headers import package_headers, resolve_native_headers
 from sengi.bvh.device_tree import DeviceTree, TreeData
 
 

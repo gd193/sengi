@@ -19,7 +19,7 @@ from sengi.primitives.segments import Segments2
 from sengi.primitives.triangles import Triangles3
 from sengi.queries.boundary_sample import RegionOps, bind
 from sengi.warp.contracts import warp_struct
-from sengi.warp.native import NativeHeaders
+from sengi.util.headers import NativeHeaders
 from tests.support._warp_device import device_payload, run_kernel
 
 

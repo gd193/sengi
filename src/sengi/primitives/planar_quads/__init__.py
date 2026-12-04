@@ -20,7 +20,7 @@ from sengi.queries.domain import SingleRayOps
 from sengi.queries.region import RegionIntersectionPolicy
 from sengi.warp.arrays import array_reader
 from sengi.warp.contracts import Ray, TraversalHints, as_warp_function
-from sengi.warp.native import package_headers
+from sengi.util.headers import package_headers
 
 
 _read_point = array_reader(wp.vec3)

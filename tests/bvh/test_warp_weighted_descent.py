@@ -7,7 +7,7 @@ from sengi import bvh
 from sengi.bvh.device_tree import DeviceTree, pack_device_tree
 from sengi.bvh.traversal.weighted import make_weighted_descent
 from sengi.primitives.points import Points2
-from sengi.warp.native import NativeHeaders
+from sengi.util.headers import NativeHeaders
 from tests.support._warp_device import device_payload, run_kernel
 
 

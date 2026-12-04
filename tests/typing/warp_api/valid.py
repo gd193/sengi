@@ -7,6 +7,8 @@ from sengi.primitives.points.types import PointItem3, PointsData3
 from sengi.primitives.points import Points3
 from sengi.warp.contracts import DevicePrimitiveSpec, PrimitiveSpec, TraversalHints, WarpFunction, as_warp_function, warp_func
 from sengi.queries.nearest import bind as bind_nearest
+from sengi.util import precision
+from sengi.util.headers import NativeHeaderProvider, NativeHeaders
 
 from tests.typing.warp_api.real_extension import (
     ExternalArrays as Host, ExternalData as Device, ExternalItem as Item,
@@ -24,6 +26,8 @@ def lower_bound(query: wp.vec3, lower: wp.vec3, upper: wp.vec3) -> float:
 
 callbacks: NearestCallbacks[Item, wp.vec3] = NearestCallbacks(evaluate, lower_bound)
 typed_evaluate: WarpFunction[[wp.vec3, Item], tuple[wp.vec3, float]] = evaluate
+precision_provider: NativeHeaderProvider = precision
+assert_type(precision_provider.native, NativeHeaders)
 
 def extension(primitive: PrimitiveSpec[Host, Device, Item, wp.vec3]) -> None:
     assert_type(callbacks.bind(primitive), MetricOps[wp.vec3, Device, Item, wp.vec3, wp.vec3])

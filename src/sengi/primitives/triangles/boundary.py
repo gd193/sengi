@@ -22,7 +22,7 @@ from sengi.bvh.index import IndexSpec
 from sengi.boundary.sampling import MeasureOps, sample_triangle_coordinates
 from sengi.metrics.nearest import Silhouette
 from sengi.boundary.classification import ClassificationOps
-from sengi.warp.native import package_headers
+from sengi.util.headers import package_headers
 
 
 def triangle_metadata(facets):

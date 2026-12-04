@@ -7,7 +7,7 @@ import warp as wp
 from warp.types import type_size_in_bytes
 
 from sengi.warp.contracts import device_type_alignment
-from sengi.warp.native import native_options, package_headers
+from sengi.util.headers import native_options, package_headers
 
 
 REGISTER_LIMIT = 64

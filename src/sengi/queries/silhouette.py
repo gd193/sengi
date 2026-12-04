@@ -13,7 +13,7 @@ from sengi.metrics.specialization import bind_metric, bind_predicate, resolve_me
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY, IndexSchema
 from sengi.bvh.index import IndexData, IndexSpec
 from sengi.warp.launch import BoundQuery, cache_query
-from sengi.warp.native import (
+from sengi.util.headers import (
     NativeHeaders, merge_native_headers, query_build_options, resolve_native_headers,
 )
 
