@@ -6,6 +6,7 @@ import pytest
 
 from benchmarks.adapters import sah_cache, sengi
 from benchmarks.workloads import builtin_geometry
+from sengi.primitives import Points2, Points3
 
 
 @pytest.mark.parametrize("kind", ["triangles", "points2", "points3"])
@@ -43,3 +44,21 @@ def test_sah_cache_round_trip(tmp_path, monkeypatch, kind):
     assert prepare()[1]["sah_cache"] == "miss"
     assert "sah_cache" not in prepare(builder="lbvh")[1]
     assert len(list(tmp_path.glob("*.npz"))) == 3
+
+
+def test_sah_cache_key_ignores_code_outside_the_builder(monkeypatch):
+    hashed = []
+
+    def record(path):
+        hashed.append(path.name)
+        return path.name
+
+    monkeypatch.setattr(sah_cache, "file_hash", record)
+    sah_cache._builder_version.cache_clear()
+    try:
+        versions = {sah_cache._builder_version(type(primitive.space))
+                    for primitive in (Points2(), Points3())}
+    finally:
+        sah_cache._builder_version.cache_clear()
+    assert len(versions) == 2
+    assert {"sah.py", "surface.py", "bounds.py", "tree.py"} == set(hashed)

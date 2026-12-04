@@ -285,8 +285,8 @@ Proposal approved by the owner on 2026-11-29
     `queries/boundary_sample.py`
   - the 2D path, `robin_bounds`, and `len(Vec())` in `boundary/indexed.py`
 - Reading `space.dimension` for host array-shape validation is allowed.
-- Include `geometry/space.py` and `geometry/surface.py` in the SAH cache's
-  builder version.
+- Include the space's point embedding and SAH measure, and
+  `geometry/surface.py`, in the SAH cache's builder version.
 Verification against phase 4:
 
 - The full suite passed 760 tests on CUDA GPU 0. The architecture checker

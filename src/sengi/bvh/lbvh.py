@@ -310,6 +310,11 @@ def _build_payload(prim_lo_np: np.ndarray, prim_hi_np: np.ndarray,
     )
 
 
+def payload_builder(space):
+    """Return the payload builder for bounds embedded in 3D; Morton keys ignore the space."""
+    return _build_payload
+
+
 def build(lower: ArrayLike, upper: ArrayLike, config: Config | None = None) -> BVHPayload:
     """Build a LBVH payload from arrays of primitive bounds with shape (N, 3)."""
     config = config if config is not None else Config()

@@ -20,6 +20,7 @@ from sengi.warp.contracts import struct_fields, warp_struct
 
 
 STACK_CAPACITY = MAX_TREE_DEPTH
+_PAYLOAD_BUILDERS = {"sah": sah.payload_builder, "lbvh": lbvh.payload_builder}
 
 
 @warp_struct
@@ -105,12 +106,9 @@ def build_device_tree(spec, data, config=None, *, builder="sah"):
     """Build a binary SAH or Morton LBVH and pack geometry in leaf order."""
     primitive = spec.primitive
     space = primitive.space
-    if builder == "sah":
-        build = partial(sah._build_payload, sah_measure_for=space.sah_measure_for)
-    elif builder == "lbvh":
-        build = lbvh._build_payload
-    else:
+    if builder not in _PAYLOAD_BUILDERS:
         raise ValueError("builder must be 'sah' or 'lbvh'")
+    build = _PAYLOAD_BUILDERS[builder](space)
     config = Config() if config is None else config
     lo, hi = _validated_bounds(*primitive.bounds(data), dimension=space.dimension)
     if not len(lo):

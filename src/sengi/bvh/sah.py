@@ -5,6 +5,7 @@ host builders and Warp-backed index construction.
 """
 from __future__ import annotations
 
+from functools import partial
 from typing import Tuple
 
 import numpy as np
@@ -268,6 +269,11 @@ def _build_payload(prim_lo_np: np.ndarray, prim_hi_np: np.ndarray,
         prim_ids=jnp.asarray(prim_ids),
         root=jnp.asarray(np.int32(0)),
     )
+
+
+def payload_builder(space):
+    """Bind the payload builder to the space's SAH surface measure."""
+    return partial(_build_payload, sah_measure_for=space.sah_measure_for)
 
 
 def build(lower: ArrayLike, upper: ArrayLike, config: Config | None = None) -> BVHPayload:
