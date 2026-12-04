@@ -93,6 +93,22 @@ def test_scale_rounding_near_top_2d_cells(device):
     np.testing.assert_array_less(np.abs(_unpack(keys, 2, 24) - expected), 2)
 
 
+def test_subnormal_offsets_and_bounds(device):
+    space = Space2()
+    points = np.broadcast_to(np.array([6e-32, 1], np.float32), (259, 2)).copy()
+    points[129] = [-1.1e-38, 0]
+    points[-1] = [1.1e-38, 0]
+    resident = _points(space, points, device)
+    lower, upper = points.min(axis=0), points.max(axis=0)
+    actual_lower, actual_upper = sort.point_bounds_device(space, resident)
+    np.testing.assert_array_equal(actual_lower.numpy(), lower[None])
+    np.testing.assert_array_equal(actual_upper.numpy(), upper[None])
+    keys = sort.morton_keys_device(space, resident).numpy()
+    cells = np.float32(2**24)
+    expected = np.minimum((points - lower) * (cells / (upper - lower)), cells - 1).astype(np.int64)
+    np.testing.assert_array_less(np.abs(_unpack(keys, 2, 24) - expected), 2)
+
+
 @pytest.mark.parametrize("begin_bit,end_bit", [(0, 48), (0, 63), (2, 5), (8, 8), (0, 64)])
 def test_stable_bit_range(begin_bit, end_bit, device):
     values = np.array([3, 5, 5, 1, 21, 21, 2**63 + 5, 2**60 + 1, 0, 2**48 + 1],

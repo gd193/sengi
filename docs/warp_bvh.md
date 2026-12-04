@@ -75,10 +75,11 @@ The corresponding `point_bounds_device`, `morton_keys_device`, and
 are one-dimensional arrays with the space's Warp vector dtype. Bounds
 use the same vector dtype in arrays of length one.
 
-Morton quantization uses float32 with fast math. Centroid sums, scene
-spans, and scales must be finite in float32. Outside that domain, key
-and tree results are unspecified. Float32 rounding can move a coordinate
-by one grid cell compared with a reference using the same quantization.
+Morton quantization uses float32 with fast math and preserves subnormal
+offsets. Centroid sums, scene spans, and scales must be finite in float32.
+Outside that domain, key and tree results are unspecified. Float32 rounding
+can move a coordinate by one grid cell compared with a reference using the
+same quantization.
 
 ## Host binding interfaces
 

@@ -74,6 +74,7 @@ def test_builtin_native_requirements_follow_owners():
         root / "geometry/native/box_distance.h",
         root / "geometry/native/rounding.h",
         root / "geometry/native/scalars.h",
+        root / "util/native/morton.h",
     }
     triangles = bind_nearest(bvh.IndexSpec(Triangles3()))
     triangle_headers = set(map(Path, triangles.build_options.extra_build_dependencies))

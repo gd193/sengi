@@ -33,16 +33,26 @@ def _bind_morton(space):
     build = morton.native.merged(resolve_native_headers(space)).to_build_options()
     options = {**_SORT_OPTIONS, "extra_build_options": build}
 
-    @wp.kernel(module="unique", module_options=_SORT_OPTIONS)
-    def reduce_bounds(points: wp.array[Vec], lower: wp.array[Vec], upper: wp.array[Vec]):
+    @wp.func_native("return bvh::morton_bound<false>(a, b);")
+    def minimum_point(a: Vec, b: Vec) -> Vec: ...
+
+    @wp.func_native("return bvh::morton_bound<true>(a, b);")
+    def maximum_point(a: Vec, b: Vec) -> Vec: ...
+
+    @wp.kernel(module="unique", module_options=options)
+    def reduce_bounds(lower_points: wp.array[Vec], upper_points: wp.array[Vec],
+                      lower: wp.array[Vec], upper: wp.array[Vec]):
         block, lane = wp.tid()
-        point = points[wp.min(block * _BOX_THREADS + lane, points.shape[0] - 1)]
-        tile = wp.tile(point, preserve_type=True)
-        local_lower = wp.tile_extract(wp.tile_reduce(wp.min, tile), 0)
-        local_upper = wp.tile_extract(wp.tile_reduce(wp.max, tile), 0)
+        i = wp.min(block * _BOX_THREADS + lane, lower_points.shape[0] - 1)
+        lower_point = lower_points[i]
+        upper_point = upper_points[i]
+        lower_tile = wp.tile(lower_point, preserve_type=True)
+        upper_tile = wp.tile(upper_point, preserve_type=True)
+        local_lower = wp.tile_extract(wp.tile_reduce(minimum_point, lower_tile), 0)
+        local_upper = wp.tile_extract(wp.tile_reduce(maximum_point, upper_tile), 0)
         if lane == 0:
-            wp.atomic_min(lower, 0, local_lower)
-            wp.atomic_max(upper, 0, local_upper)
+            lower[block] = local_lower
+            upper[block] = local_upper
 
     @wp.func_native("return bvh::morton_scale(lower, upper, bits);")
     def coordinate_scale(lower: Vec, upper: Vec, bits: int) -> Vec: ...
@@ -85,10 +95,15 @@ def _bounds_into(kernels, points, lower, upper):
         lower.zero_()
         upper.zero_()
         return
-    wp.copy(lower, points, count=1)
-    wp.copy(upper, points, count=1)
-    blocks = (points.size + _BOX_THREADS - 1) // _BOX_THREADS
-    wp.launch_tiled(kernels.bounds, dim=blocks, inputs=[points], outputs=[lower, upper],
+    current = (points, points)
+    while current[0].size > _BOX_THREADS:
+        blocks = (current[0].size + _BOX_THREADS - 1) // _BOX_THREADS
+        partial_lower = wp.empty(blocks, dtype=points.dtype, device=points.device)
+        partial = (partial_lower, wp.empty_like(partial_lower))
+        wp.launch_tiled(kernels.bounds, dim=blocks, inputs=current, outputs=partial,
+                        block_dim=_BOX_THREADS, device=points.device)
+        current = partial
+    wp.launch_tiled(kernels.bounds, dim=1, inputs=current, outputs=[lower, upper],
                     block_dim=_BOX_THREADS, device=points.device)
 
 
