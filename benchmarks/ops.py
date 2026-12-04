@@ -116,7 +116,7 @@ def _run(args):
         mixes = (0, 1, 4, 16) if op.group == "D" else (None,)
         for policy in policies:
             expression = op.expression("Fp32" if policy == "both" else policy)
-            caller, cold = resources(operation_kernel(expression))
+            caller, callees = resources(operation_kernel(expression))
             record_kernel = None
             if op.group == "D":
                 record_expression = op.twin.replace("RECORD", "true")
@@ -141,7 +141,7 @@ def _run(args):
                     loop, _ = resources(kernel)
                     row = dict(group=op.group, operation=op.name, policy=policy, workload=workload,
                                registers=caller["registers"], stack_bytes=caller["stack_bytes"],
-                               spill_bytes=caller["spill_bytes"], cold=cold, loop=loop,
+                               spill_bytes=caller["spill_bytes"], callees=callees, loop=loop,
                                hard_lanes=hard_lanes, stage_rates=rates,
                                threads=threads, steps=steps, chains=chains)
                     if not args.codegen_only:

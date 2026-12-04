@@ -527,7 +527,10 @@ The sign predicates are independent of the arithmetic policy. They preserve
 the exact sign through per-axis scaling when each axis fits the supported
 exponent span. A wider axis has its smallest coordinates set to zero before
 sign evaluation. The cutoff is 95 binades in 2D and 54 in 3D. A cutoff can
-change the sign of the original determinant.
+change the sign of the original determinant. This is a documented domain
+limit: the discarded coordinates are smaller than the axis maximum by more
+than the cutoff span, far below binary32 precision of the input scale.
+The refinement stages are inlined into the caller.
 
 ### Query policies
 

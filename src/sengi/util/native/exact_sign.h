@@ -23,7 +23,7 @@ template <int Capacity>
 struct Expansion {
     float words[Capacity];
     // Keep the dynamic length in local storage. This prevents specialization
-    // of the grow loops to transient lengths and keeps cold registers bounded.
+    // of the grow loops to transient lengths and keeps refinement registers bounded.
     volatile int size = 0;
 
     __device__ void grow(float word) {
@@ -213,7 +213,7 @@ __device__ bool check_range(float x) {
         return in_sign_range<-19, 35>(x);
 }
 
-// Array indexing keeps the cold path's live state bounded. The local
+// Array indexing keeps the refinement's live state bounded. The local
 // storage is private to the calling thread and stays in the refinement.
 template <int Dimension, int Rows>
 struct SignRows {
@@ -283,7 +283,7 @@ __device__ void accumulate_terms(Expansion<Capacity>& sum, const volatile float*
 }
 
 template <bool Record, int Dimension, bool Orient>
-__device__ __noinline__ int refine(SignRows<Dimension, Dimension + Orient>& data) {
+__device__ __forceinline__ int refine(SignRows<Dimension, Dimension + Orient>& data) {
     constexpr int Rows = Dimension + static_cast<int>(Orient);
     constexpr int HeadTerms = Dimension == 2 ? 4 : 24;
     constexpr int Capacity = Dimension == 2 ? 12 : Orient ? 192 : HeadTerms;
