@@ -1,5 +1,7 @@
 #pragma once
 
+#if defined(__CUDA_ARCH__)
+
 namespace bvh {
 
 // Binary32 unevaluated sum. Normalized pairs satisfy hi == RN(hi + lo).
@@ -46,3 +48,5 @@ __device__ __forceinline__ FloatPair two_prod(float a, float b) {
 }
 
 }  // namespace bvh
+
+#endif

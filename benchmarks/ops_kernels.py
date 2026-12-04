@@ -17,7 +17,7 @@ class Operation:
     twin: str = ""
 
     def expression(self, policy):
-        return {"Fp32": self.fp32, "Cfp32": self.cfp32, "scalar": self.twin}[policy]
+        return {"Fp32": self.fp32, "Cfp32": self.cfp32}[policy]
 
 
 def _policies(group, name, arguments, twin, *, scalar=None, compensated=None):
@@ -117,13 +117,13 @@ def _scalar_ops():
     for mode in ("nearest", "down", "up"):
         method = f"bvh::round_value<bvh::Round::{mode}>"
         yield Operation("B", f"round_{mode}", f"{method}(v[0])", f"{method}({a})", "v[0]")
-    for name, intrinsic, rounding in (("lower", "fsub_rd", "down"), ("upper", "fadd_ru", "up")):
+    for name, intrinsic in (("lower", "fsub_rd"), ("upper", "fadd_ru")):
         method = f"bvh::{name}_enclosure"
         yield Operation("B", method.split("::")[-1], f"{method}(v[0], v[2])",
                         f"{method}({a}, v[2])", f"__{intrinsic}(v[0], v[2])")
     method = "bvh::relative_error_enclosure"
     yield Operation("B", "relative_error_enclosure", f"{method}(v[0], v[2])", f"{method}({a}, v[2])",
-                    "__fdiv_ru(__fmul_ru(fabsf(v[0]), v[2]), __fsub_rd(1.0f, v[2]))")
+                    "__fmul_ru(fabsf(v[0]), __fdiv_ru(v[2], __fsub_rd(1.0f, v[2])))")
 
 
 def _vector_ops():
@@ -205,7 +205,7 @@ STORE = """
 
 
 @lru_cache(maxsize=None)
-def operation_kernel(expression, *, fast_math=False, preamble=""):
+def operation_kernel(expression, *, fast_math=False):
     """Compile one operation per thread with all result words observable."""
     snippet = PACK + "const auto* v = wp::address(inputs, tid, 0);\n" + STORE.replace("EXPRESSION", expression)
 
@@ -218,7 +218,7 @@ def operation_kernel(expression, *, fast_math=False, preamble=""):
                   output: wp.array2d(dtype=wp.float32)):
         evaluate(inputs, output, wp.tid(), count)
 
-    configure(operation, fast_math=fast_math, preamble=preamble)
+    configure(operation, fast_math=fast_math)
     return operation
 
 
@@ -254,8 +254,6 @@ def chain_kernel(expression, chains):
     return chain
 
 
-def configure(kernel, *, fast_math=False, preamble=""):
-    options = HEADERS.to_build_options()
-    options.extra_cuda_preamble += preamble
+def configure(kernel, *, fast_math=False):
     wp.set_module_options({"cuda_output": "cubin", "fast_math": fast_math,
-                           "extra_build_options": options}, module=kernel.module)
+                           "extra_build_options": HEADERS.to_build_options()}, module=kernel.module)

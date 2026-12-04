@@ -2,6 +2,8 @@
 
 #include "compensated.h"
 
+#if defined(__CUDA_ARCH__)
+
 namespace bvh::precision_detail {
 
 using Vec2 = PrecisionVec2<float>;
@@ -157,8 +159,8 @@ __device__ __forceinline__ float missing_tails(float permanent) {
 // order remainder costs <= (u/(1-u))^2*P_head. Including the center
 // addition and rounding of the permanent, the radius bounds all these
 // contributions. Floors keep the nonzero radius terms normal under FTZ.
-__device__ int certify_first_order(const Expansion<12>& sum,
-                                   float correction, float permanent) {
+__device__ inline int certify_first_order(const Expansion<12>& sum,
+                                          float correction, float permanent) {
     if (permanent < 0x1p-75f)
         return undecided;
     float head = 0.0f;
@@ -183,7 +185,7 @@ __device__ int certify_first_order(const Expansion<12>& sum,
 // larger monomials cancel or a discarded coordinate is decisive.
 // The absolute binary32 encoding is ordered by magnitude. Scan it before
 // decoding so each axis needs only one maximum exponent calculation.
-__device__ int sign_exponent(unsigned int magnitude) {
+__device__ inline int sign_exponent(unsigned int magnitude) {
     const int field = static_cast<int>(magnitude >> 23);
     return field == 0 ? -118 - __clz(magnitude) : field - 127;
 }
@@ -463,3 +465,5 @@ __device__ __forceinline__ int det3_sign(PrecisionVec3<float> a, PrecisionVec3<f
 }
 
 }  // namespace bvh
+
+#endif

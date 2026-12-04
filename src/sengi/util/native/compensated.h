@@ -2,6 +2,8 @@
 
 #include "double_word.h"
 
+#if defined(__CUDA_ARCH__)
+
 namespace bvh {
 
 template <typename Scalar>
@@ -235,3 +237,5 @@ struct Cfp32 {
 };
 
 }  // namespace bvh
+
+#endif

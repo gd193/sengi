@@ -207,7 +207,7 @@ Run the baseline defined above with 3 independent runs.
   `ArrayQuery.launch`. Traversal owns the stack ABI and header options in
   `bvh/traversal/abi.py`, using `STACK_CAPACITY` from `bvh/device_tree.py`.
   Traversal converts its header declaration with `NativeHeaders.to_build_options()`.
-  Array and device-only binders supply those options to `warp.native`.
+  Array and device-only binders use header utilities from `sengi.util.headers`.
   Caller-owned kernels receive them through bound queries and
   `TraversalPolicy.build_options`.
 - `boundary.prepare.prepare_boundary` validates the source and prepares

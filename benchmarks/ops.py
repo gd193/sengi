@@ -2,6 +2,8 @@
 
 import csv
 import io
+import json
+from functools import cache
 from pathlib import Path
 from statistics import median
 
@@ -42,7 +44,7 @@ def _inputs(operation, rng, hard_lanes):
         host[..., 3] *= np.float32(2**-26)
     if operation.name == "relative_error_enclosure":
         host[..., 2] *= np.float32(2**-12)
-    if operation.group == "D":
+    if hard_lanes:
         hard = _predicate_cases(operation.name)
         for warp in range(2):
             for lane in range(hard_lanes):
@@ -51,21 +53,45 @@ def _inputs(operation, rng, hard_lanes):
     return host
 
 
-def _resources(kernel, device, *, compile_on_device):
-    if not compile_on_device:
-        # A cache miss would compile on physical GPU 0. Require that the
-        # exact module was prepared by the GPU 1 command.
-        kernel_cubin(kernel, device, BLOCK_DIM)
-    wp.load_module(kernel.module, device=device, block_dim=BLOCK_DIM)
+def _resources(kernel, device):
     functions = inspect_cubin(kernel_cubin(kernel, device, BLOCK_DIM), include_operations=True)
     caller, = (record for record in functions if record["name"].endswith("_cuda_kernel_forward"))
-    return caller, [record for record in functions if record is not caller]
+    return caller
+
+
+def _stage_rates(kernel, host, device):
+    fixture = host.reshape(-1, host.shape[-1])
+    sample = wp.array(fixture, dtype=wp.float32, device=device)
+    output_words = wp.empty((len(fixture), 6), dtype=wp.float32, device=device)
+    wp.launch(kernel, len(fixture), inputs=[sample, 32], outputs=[output_words],
+              device=device, block_dim=BLOCK_DIM)
+    counts = np.bincount(output_words.numpy()[:, 0].astype(int) // 3, minlength=6)
+    stages = ("A", "B", "C", "full", "scaled", "cutoff")
+    return dict(zip(stages, (count.item() / len(fixture) for count in counts), strict=True))
+
+
+def _measure_row(kernel, host, row, device, args):
+    threads, steps, chains = row["threads"], row["steps"], row["chains"]
+    resident = wp.array(host, dtype=wp.float32, device=device)
+    launch = Launch(kernel, [resident, steps, 32],
+                    [wp.empty((threads, chains), dtype=wp.uint32, device=device)],
+                    threads, device, BLOCK_DIM)
+    _, samples, metadata = measure(launch, args, record_clocks=True)
+    center = median(samples)
+    count = threads * steps * chains
+    row.update(samples_ms=samples, median_ms=center, metadata=metadata,
+               mad_ms=median(abs(x - center) for x in samples))
+    if row["workload"] == "latency":
+        row["latency_ns"] = center * 1e6 / count
+    else:
+        row["throughput_gops"] = count / (center * 1e6)
 
 
 def _write(output, data):
     write_json(output / "ops.json", data)
-    fields = ("group", "operation", "policy", "workload", "registers", "stack_bytes",
-              "spill_bytes", "hard_lanes", "latency_ns", "throughput_gops", "median_ms", "mad_ms")
+    fields = ("group", "operation", "policy", "workload", "input_case", "registers",
+              "stack_bytes", "spill_bytes", "hard_lanes", "timing_status",
+              "latency_ns", "throughput_gops", "median_ms", "mad_ms")
     stream = io.StringIO(newline="")
     writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
     writer.writeheader()
@@ -93,74 +119,71 @@ def _run(args):
                   warmups=args.warmups, codegen_only=args.codegen_only, block_dim=BLOCK_DIM)
     record = record_path(suite_env=environment_data) / "ops" / f"{digest(config)}.json"
     output = Path(args.output)
-    if record.is_file():
-        import json
-
-        _write(output, json.loads(record.read_text()))
+    cached = json.loads(record.read_text()) if record.is_file() else None
+    if cached is not None and not args.codegen_only:
+        _write(output, cached)
         print(f"Reused {record}")
         return 0
     candidates = (Operation("control", "empty", "v[0]", "v[0]"), *OPERATIONS)
     operations = [op for op in candidates if not args.select or op.name in args.select]
     if args.select and {op.name for op in operations} != set(args.select):
         raise ValueError("ops selection contains an unknown operation")
-    inspected = {}
 
+    @cache
+    def prepare(kernel):
+        if not args.codegen_only:
+            # Only GPU 1 may compile a module. GPU 0 requires a prepared cubin.
+            kernel_cubin(kernel, device, BLOCK_DIM)
+        wp.load_module(kernel.module, device=device, block_dim=BLOCK_DIM)
+
+    @cache
     def resources(kernel):
-        if kernel not in inspected:
-            inspected[kernel] = _resources(kernel, device, compile_on_device=args.codegen_only)
-        return inspected[kernel]
+        return _resources(kernel, device)
 
     rows = []
     for op in operations:
-        policies = ("both",) if op.group == "D" else POLICIES
-        mixes = (0, 1, 4, 16) if op.group == "D" else (None,)
+        predicate = op.group == "D"
+        policies = ("both",) if predicate else POLICIES
         for policy in policies:
             expression = op.expression("Fp32" if policy == "both" else policy)
-            caller, callees = resources(operation_kernel(expression))
+            operation = operation_kernel(expression)
+            prepare(operation)
             record_kernel = None
-            if op.group == "D":
+            if predicate:
                 record_expression = op.twin.replace("RECORD", "true")
                 record_kernel = operation_kernel(record_expression)
-                resources(record_kernel)
-            for hard_lanes in mixes:
-                host = _inputs(op, np.random.default_rng(42), hard_lanes)
-                rates = {}
-                if record_kernel is not None and not args.codegen_only:
-                    fixture = host.reshape(-1, host.shape[-1])
-                    sample = wp.array(fixture, dtype=wp.float32, device=device)
-                    output_words = wp.empty((len(fixture), 6), dtype=wp.float32, device=device)
-                    wp.launch(record_kernel, len(fixture), inputs=[sample, 32], outputs=[output_words],
-                              device=device, block_dim=BLOCK_DIM)
-                    counts = np.bincount(output_words.numpy()[:, 0].astype(int) // 3, minlength=6)
-                    stages = ("A", "B", "C", "full", "scaled", "cutoff")
-                    rates = dict(zip(stages, (count.item() / len(fixture) for count in counts), strict=True))
-                if not args.codegen_only:
-                    resident = wp.array(host, dtype=wp.float32, device=device)
-                for workload, (chains, threads, steps) in WORKLOADS.items():
-                    kernel = chain_kernel(expression, chains)
-                    loop, _ = resources(kernel)
+                prepare(record_kernel)
+            for workload, (chains, threads, steps) in WORKLOADS.items():
+                kernel = chain_kernel(expression, chains)
+                prepare(kernel)
+                if cached is not None:
+                    continue
+                caller, loop = resources(operation), resources(kernel)
+                mixes = (0, 1, 4, 16) if predicate and workload == "throughput" else (None,)
+                for hard_lanes in mixes:
                     row = dict(group=op.group, operation=op.name, policy=policy, workload=workload,
                                registers=caller["registers"], stack_bytes=caller["stack_bytes"],
-                               spill_bytes=caller["spill_bytes"], callees=callees, loop=loop,
-                               hard_lanes=hard_lanes, stage_rates=rates,
+                               spill_bytes=caller["spill_bytes"], callees=caller["callees"], loop=loop,
                                threads=threads, steps=steps, chains=chains)
-                    if not args.codegen_only:
-                        launch = Launch(kernel, [resident, steps, 32],
-                                        [wp.empty((threads, chains), dtype=wp.uint32, device=device)],
-                                        threads, device, BLOCK_DIM)
-                        _, samples, metadata = measure(launch, args, record_clocks=True)
-                        center = median(samples)
-                        count = threads * steps * chains
-                        row |= dict(samples_ms=samples, median_ms=center, metadata=metadata,
-                                    mad_ms=median(abs(x - center) for x in samples))
-                        if workload == "latency":
-                            row["latency_ns"] = center * 1e6 / count
-                        else:
-                            row["throughput_gops"] = count / (center * 1e6)
+                    if predicate and workload == "latency":
+                        row["input_case"] = "easy_fixture_row_0"
+                    if hard_lanes is not None:
+                        row["hard_lanes"] = hard_lanes
+                    if op.name == "sum_0":
+                        row["timing_status"] = "not_applicable"
+                    elif not args.codegen_only:
+                        host = _inputs(op, np.random.default_rng(42), hard_lanes)
+                        if hard_lanes is not None:
+                            row["stage_rates"] = _stage_rates(record_kernel, host, device)
+                        _measure_row(kernel, host, row, device, args)
                     rows.append(row)
+    if cached is not None:
+        _write(output, cached)
+        print(f"Reused {record}")
+        return 0
     data = {"config": config, "hardware": hardware, "rows": rows,
             "summary": {"operation_count": len(operations), "row_count": len(rows),
-                        "timed": not args.codegen_only}}
+                        "timed": any("samples_ms" in row for row in rows)}}
     write_json(record, data)
     _write(output, data)
     print(f"{len(rows)} rows written to {output} and recorded at {record}")

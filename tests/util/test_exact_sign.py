@@ -62,9 +62,9 @@ def _mixed_finite(rng, dimension, rows, size):
 
 
 def _window_boundary(dimension, rows, width):
-    lows, highs = ((-39, 56) if dimension == 2 else (-19, 35))
+    highest = 56 if dimension == 2 else 35
     pointsets = []
-    for high, span in product((highs-1, highs, highs+1, 100), (width-1, width, width+1)):
+    for high, span in product((highest-1, highest, highest+1, 100), (width-1, width, width+1)):
         high_word, low_word = np.float32(2.0**high), np.float32(2.0**(high-span))
         full = [[high_word, high_word], [low_word, 0]]
         if dimension == 3:

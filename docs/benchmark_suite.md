@@ -153,7 +153,8 @@ Sengi stores validated SAH triangle and point-cloud trees in `asset/sah/` on the
 The standalone microbenchmark exercises the CUDA headers in
 `sengi.util.precision.HEADERS`. It compiles each specialization on physical
 GPU 1 into the shared Warp cache and measures it on physical GPU 0 under the
-same timing lock as `benchmarks changed`.
+same timing lock as `benchmarks changed`. The GPU 1 command also restores
+missing cubins when it reuses a saved code-generation report.
 
 ```bash
 CUDA_VISIBLE_DEVICES=1 python -m benchmarks ops --codegen-only --output /work/ops-build
@@ -165,8 +166,14 @@ The CSV reports per-operation resources, median and MAD, single-thread
 dependent-chain latency in ns, and four-chain throughput in billions of
 operations per second. Chain timing includes the dependent input loads and
 loop bookkeeping. The `empty` operation measures that control overhead.
+The compiler eliminates `sum_0`, so its rows report code generation and mark
+timing as not applicable.
 The JSON also records raw CUDA event samples, clock telemetry, the resource
-counts of the timing kernels, and stage rates from a separate GPU pass.
+counts of the timing kernels, and non-entry CUDA function symbols.
 The timed predicate kernels use the same policy-independent implementation
-for both arithmetic policies. Their fixtures put 0, 1, 4 or 16 hard lanes
-in each warp. Median timings are resident kernel measurements.
+for both arithmetic policies. Each predicate reports one latency measurement
+labelled `easy_fixture_row_0`, where the dependent chain reads the first
+row of the all-easy fixture. Throughput fixtures put 0, 1, 4 or 16 hard lanes
+in each warp. Only throughput rows report the hard-lane mix and stage rates
+from a separate GPU pass over that fixture. Median timings are resident kernel
+measurements.

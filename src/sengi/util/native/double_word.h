@@ -2,6 +2,8 @@
 
 #include "eft.h"
 
+#if defined(__CUDA_ARCH__)
+
 namespace bvh {
 
 enum class Round { nearest, down, up };
@@ -45,7 +47,10 @@ template <typename Value>
 __device__ __forceinline__ float relative_error_enclosure(Value x, float bound) {
     const float magnitude = fmaxf(fabsf(round_value<Round::down>(x)),
                                   fabsf(round_value<Round::up>(x)));
-    return __fdiv_ru(__fmul_ru(magnitude, bound), __fsub_rd(1.0f, bound));
+    // Scale by the outward factor before multiplying so that flush-to-zero
+    // cannot discard a subnormal numerator whose quotient would be normal.
+    const float factor = __fdiv_ru(bound, __fsub_rd(1.0f, bound));
+    return __fmul_ru(magnitude, factor);
 }
 
 namespace precision_detail {
@@ -84,11 +89,11 @@ __device__ __forceinline__ FloatPair mul(FloatPair a, float b) {
     return fast_two_sum(product.hi, __fmaf_rn(a.lo, b, product.lo));
 }
 
-// Algorithm 12, Theorem 5.4: <= 5u^2 relative error.
+// JMP Algorithm 11. Muller and Rideau, Theorem 2.7
+// (doi:10.1145/3484514): <= 5u^2/(1+u)^2 relative error.
 __device__ __forceinline__ FloatPair mul(FloatPair a, FloatPair b) {
     const auto high = two_prod(a.hi, b.hi);
-    const float low = __fmul_rn(a.lo, b.lo);
-    const float cross = __fmaf_rn(a.hi, b.lo, low);
+    const float cross = __fmul_rn(a.hi, b.lo);
     const float tail = __fmaf_rn(a.lo, b.hi, cross);
     return fast_two_sum(high.hi, __fadd_rn(high.lo, tail));
 }
@@ -133,3 +138,5 @@ __device__ __forceinline__ FloatPair sqrt(FloatPair x) {
 
 }  // namespace precision_detail
 }  // namespace bvh
+
+#endif

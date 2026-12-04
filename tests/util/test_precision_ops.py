@@ -8,6 +8,7 @@ import pytest
 import warp as wp
 
 from benchmarks.ops_kernels import OPERATIONS, operation_kernel
+from sengi.util.precision import HEADERS
 
 U = Fraction(1, 2**24)
 OPS = {op.name: op for op in OPERATIONS}
@@ -27,6 +28,26 @@ def run_gpu(cuda, expression, inputs, count=32, *, fast_math=False):
     wp.launch(kernel, inputs.shape[0], inputs=[inputs, count], outputs=[output],
               device=cuda, block_dim=128)
     return output.numpy()
+
+
+def test_precision_headers_in_dual_device_module_on_cpu():
+    @wp.func_native("""
+        #if defined(__CUDA_ARCH__)
+        return bvh::Fp32::add(x, x);
+        #else
+        return x + x;
+        #endif
+    """)
+    def twice(x: float) -> float: ...
+
+    @wp.kernel(module="unique", enable_backward=False)
+    def kernel(values: wp.array(dtype=float)):
+        values[wp.tid()] = twice(values[wp.tid()])
+
+    wp.set_module_options({"extra_build_options": HEADERS.to_build_options()}, module=kernel.module)
+    values = wp.array([1.5], dtype=float, device="cpu")
+    wp.launch(kernel, 1, inputs=[values], device="cpu")
+    np.testing.assert_array_equal(values.numpy(), [3.0])
 
 
 def fraction(value):
@@ -178,6 +199,33 @@ def test_double_word_operations(cuda, name):
             else:
                 expected = x/rhs
             assert abs(check_pair(words) - expected) <= bound[name]*abs(expected)
+
+
+def test_pair_multiplication_omits_low_word_product(cuda):
+    tail = 3 * 2**-26
+    rows = np.array([[1.25, tail, 1.25, -tail]], dtype=np.float32)
+    result = run_gpu(cuda, OPS["mul_pair"].cfp32, rows)
+    # The cross terms cancel. Algorithm 11 omits the remaining low product.
+    np.testing.assert_array_equal(result[0, :2], [1.5625, 0.0])
+
+
+@pytest.mark.parametrize("fast_math", [False, True])
+@pytest.mark.parametrize("policy", ["Fp32", "Cfp32"])
+def test_relative_enclosure_with_normal_error_and_subnormal_numerator(cuda, fast_math, policy):
+    rows = np.array([[0x00800000, 0, 0x3f000000], [0x80800000, 0, 0x3f000000]],
+                    dtype=np.uint32).view(np.float32)
+    x = "v[0]" if policy == "Fp32" else "bvh::FloatPair{v[0], v[1]}"
+    expression = (
+        f"[&]() {{ const auto x = {x}; "
+        "const float error = bvh::relative_error_enclosure(x, v[2]); "
+        "return bvh::PrecisionVec3<float>{error, bvh::lower_enclosure(x, error), "
+        "bvh::upper_enclosure(x, error)}; }()"
+    )
+    result = run_gpu(cuda, expression, rows, fast_math=fast_math)
+    assert np.all(result[:, 0].view(np.uint32) == 0x00800000)
+    exact = np.array([0x01000000, 0x81000000], dtype=np.uint32).view(np.float32)
+    assert np.all(result[:, 2] <= exact)
+    assert np.all(exact <= result[:, 4])
 
 
 def monomials(name, values, n):

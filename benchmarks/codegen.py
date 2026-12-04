@@ -30,7 +30,7 @@ _ELF_REL = Struct("<QQ")
 _ELF_RELA = Struct("<QQq")
 
 
-def _runtime_data(path, functions):
+def _inspect_elf(path, functions):
     binary = path.read_bytes()
     header = _ELF_HEADER.unpack_from(binary)
     if not header[0].startswith(b"\x7fELF\x02\x01") or header[2] != 190:
@@ -62,8 +62,17 @@ def _runtime_data(path, functions):
 
     data = []
     relocations = []
+    callees = set()
     for index, name in enumerate(names):
-        _, kind, flags, _, _, size, link, target, alignment, _ = sections[index]
+        _, kind, _, _, _, size, link, target, alignment, _ = sections[index]
+        if kind == 2:  # SHT_SYMTAB
+            strings = contents(link)
+            for offset, info, other, section, _, _ in _ELF_SYMBOL.iter_unpack(contents(index)):
+                # STT_FUNC, excluding CUDA STO_ENTRY, in an executable section.
+                # Local device functions can share a kernel's text section.
+                executable = 0 < section < count and sections[section][2] & 4
+                if executable and info & 0xF == 2 and not other & 0x10:
+                    callees.add(string(strings, offset))
         if name.startswith((".nv.constant", ".nv.global", ".nv.rel.")):
             # Include whole loaded banks conservatively, including indirect reads
             # whose offsets cannot be inferred from individual instructions.
@@ -85,7 +94,7 @@ def _runtime_data(path, functions):
             else:
                 symbol = [section, string(strings, symbol_name), value]
             relocations.append([section_identity(target), offset, info & 0xFFFFFFFF, addend, symbol])
-    return digest([sorted(data), sorted(relocations, key=digest)])
+    return digest([sorted(data), sorted(relocations, key=digest)]), sorted(callees)
 
 
 def inspect_cubin(path, *, include_operations=False):
@@ -113,6 +122,7 @@ def inspect_cubin(path, *, include_operations=False):
         raise ValueError(f"could not read SASS and resource records from {path}")
     # Machine encodings retain scheduling bits and relative branches. Symbol
     # names, printed instruction addresses and build paths never enter the hash.
+    runtime_data, callees = _inspect_elf(path, {name: digest(code[name][1]) for name in resources})
     kernels = []
     for name, usage in resources.items():
         instructions, encodings = code[name]
@@ -121,6 +131,7 @@ def inspect_cubin(path, *, include_operations=False):
         operations = [next(word for word in insn if not word.startswith("@")) for insn in instructions]
         kernels.append({
             "sass": digest(encodings),
+            "runtime_data": runtime_data,
             "resources": usage,
             "registers": usage["REG"],
             "stack_bytes": usage["STACK"],
@@ -134,14 +145,9 @@ def inspect_cubin(path, *, include_operations=False):
         if include_operations:
             kernels[-1]["name"] = name
             kernels[-1]["operations"] = sorted(set(operations))
-    # Unique Warp modules contain one array entry and any out-of-line helpers.
-    # Include helpers in the fingerprint and resource report if the compiler
-    # emits them.
-    runtime_data = _runtime_data(path, {name: digest(code[name][1]) for name in resources})
-    return sorted(
-        [dict(kernel, runtime_data=runtime_data) for kernel in kernels],
-        key=lambda kernel: kernel["sass"],
-    )
+            # Report all non-entry device functions defined in the cubin.
+            kernels[-1]["callees"] = callees
+    return sorted(kernels, key=lambda kernel: kernel["sass"])
 
 
 def load_kernels(calls, device):
