@@ -1,0 +1,144 @@
+"""GPU Morton encoders and Warp/JAX stable permutations."""
+from functools import partial
+
+import jax
+import numpy as np
+import pytest
+
+wp = pytest.importorskip("warp")
+
+from sengi.geometry.space import Space2, Space3  # noqa: E402
+from sengi.warp import sort  # noqa: E402
+
+
+@pytest.fixture
+def device():
+    if not wp.is_cuda_available():
+        pytest.skip("requires a CUDA GPU")
+    return wp.get_device("cuda:0")
+
+
+@pytest.fixture(params=[Space2(), Space3()], ids=["2d", "3d"])
+def space(request):
+    return request.param
+
+
+def _interleave(coordinates, axis_bits):
+    dimension = coordinates.shape[1]
+    key = np.zeros(len(coordinates), dtype=np.uint64)
+    for bit in range(axis_bits):
+        for axis in range(dimension):
+            component = (coordinates[:, axis] >> np.uint64(bit)) & np.uint64(1)
+            key |= component << np.uint64(dimension * bit + axis)
+    return key
+
+
+def _unpack(keys, dimension, axis_bits):
+    coordinates = np.zeros((len(keys), dimension), dtype=np.int64)
+    for bit in range(axis_bits):
+        for axis in range(dimension):
+            component = (keys >> np.uint64(dimension * bit + axis)) & np.uint64(1)
+            coordinates[:, axis] |= component.astype(np.int64) << bit
+    return coordinates
+
+
+def _points(space, values, device):
+    return wp.array(values, dtype=space.point_type, device=device)
+
+
+def test_exact_interleaving(space, device):
+    dim = space.dimension
+    axis_bits = space.morton_bits // dim
+    cells = 1 << axis_bits
+    coordinates = np.concatenate([
+        np.zeros((1, dim), np.uint64),
+        np.full((1, dim), cells - 1, np.uint64),
+        (np.eye(dim, dtype=np.uint64) *
+         (np.uint64(1) << np.arange(axis_bits, dtype=np.uint64))[:, None, None]).reshape(-1, dim),
+    ])
+    lower = _points(space, np.zeros((1, dim), np.float32), device)
+    upper = _points(space, np.full((1, dim), cells, np.float32), device)
+    keys = sort.morton_keys_device(space, _points(space, coordinates.astype(np.float32), device),
+                                   lower, upper).numpy()
+    np.testing.assert_array_equal(keys, _interleave(coordinates, axis_bits))
+    assert keys[1] == (1 << space.morton_bits) - 1
+
+
+def test_quantization_and_box_reduction(space, device):
+    dim = space.dimension
+    axis_bits = space.morton_bits // dim
+    cells = 1 << axis_bits
+    points = np.random.default_rng(42).uniform(-4, 9, size=(1003, dim)).astype(np.float32)
+    points[:, 0] = 2.0
+    lower, upper = points.min(axis=0), points.max(axis=0)
+    resident = _points(space, points, device)
+    actual_lower, actual_upper = sort.point_bounds_device(space, resident)
+    np.testing.assert_array_equal(actual_lower.numpy(), lower[None])
+    np.testing.assert_array_equal(actual_upper.numpy(), upper[None])
+    keys = sort.morton_keys_device(space, resident).numpy()
+    extent = upper - lower
+    scale = np.divide(np.float32(cells), extent, out=np.zeros_like(extent), where=extent != 0)
+    quantized = np.clip((points - lower) * scale, 0, cells - 1).astype(np.int64)
+    np.testing.assert_array_less(np.abs(_unpack(keys, dim, axis_bits) - quantized), 2)
+
+
+def test_scale_rounding_near_top_2d_cells(device):
+    space = Space2()
+    upper = np.array([[8.471026907427538e-26, 2.4772251094873354e-07]], np.float32)
+    points = np.array([[8.345263990207842e-26, 2.4361003170270124e-07]], np.float32)
+    lower = _points(space, np.zeros_like(upper), device)
+    keys = sort.morton_keys_device(space, _points(space, points, device), lower,
+                                   _points(space, upper, device)).numpy()
+    expected = (points * (np.float32(2**24) / upper)).astype(np.int64)
+    np.testing.assert_array_less(np.abs(_unpack(keys, 2, 24) - expected), 2)
+
+
+@pytest.mark.parametrize("begin_bit,end_bit", [(0, 48), (0, 63), (2, 5), (8, 8), (0, 64)])
+def test_stable_bit_range(begin_bit, end_bit, device):
+    values = np.array([3, 5, 5, 1, 21, 21, 2**63 + 5, 2**60 + 1, 0, 2**48 + 1],
+                      dtype=np.uint64)
+    keys = wp.array(values, dtype=wp.uint64, device=device)
+    mask = np.uint64((1 << (end_bit - begin_bit)) - 1)
+    expected = np.argsort((values >> np.uint64(begin_bit)) & mask, kind="stable")
+    order = sort.sort_permutation_device(keys, begin_bit=begin_bit, end_bit=end_bit).numpy()
+    np.testing.assert_array_equal(order, expected)
+    assert order.dtype == np.int32
+    np.testing.assert_array_equal(keys.numpy(), values)
+
+
+@pytest.mark.parametrize("count", [0, 1, 259])
+def test_jit_matches_device(space, count, device):
+    points = np.random.default_rng(50).integers(-4, 9, size=(count, space.dimension)).astype(np.float32)
+    resident = _points(space, points, device)
+    lower, upper = sort.point_bounds_device(space, resident)
+    raw_keys = sort.morton_keys_device(space, resident)
+    order = sort.sort_permutation_device(raw_keys, end_bit=space.morton_bits)
+    with jax.enable_x64(), jax.default_device(wp.device_to_jax(device)):
+        jax_points = jax.numpy.asarray(points)
+
+        @jax.jit
+        def all_entries(coords):
+            lo, hi = sort.point_bounds(space, coords)
+            keys = sort.morton_keys(space, coords)
+            boxed = sort.morton_keys(space, coords, lo, hi)
+            return lo, hi, keys, boxed, sort.sort_permutation(keys, end_bit=space.morton_bits)
+
+        lo, hi, keys, boxed, permutation = all_entries(jax_points)
+        np.testing.assert_array_equal(lo, lower.numpy()[0])
+        np.testing.assert_array_equal(hi, upper.numpy()[0])
+        np.testing.assert_array_equal(keys, raw_keys.numpy())
+        np.testing.assert_array_equal(boxed, keys)
+        np.testing.assert_array_equal(permutation, order.numpy())
+        np.testing.assert_array_equal(permutation,
+                                      jax.jit(partial(sort.sort_permutation, end_bit=space.morton_bits))(keys))
+
+
+def test_invalid_arguments(space, device):
+    keys = wp.empty(0, dtype=wp.uint64, device=device)
+    with pytest.raises(ValueError, match="bit bounds"):
+        sort.sort_permutation_device(keys, begin_bit=4, end_bit=3)
+    with pytest.raises(ValueError, match="bit bounds"):
+        sort.sort_permutation_device(keys, end_bit=65)
+    points = wp.empty(0, dtype=space.point_type, device=device)
+    with pytest.raises(ValueError, match="both lower and upper"):
+        sort.morton_keys_device(space, points, lower=points)

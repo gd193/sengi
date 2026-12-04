@@ -97,6 +97,11 @@ def main(argv=None, *, deadline=None):
     ops.add_argument("--launches", type=positive, default=3)
     ops.add_argument("--repeats", type=positive, default=9)
     ops.add_argument("--warmups", type=positive, default=2)
+    sort = commands.add_parser("sort", help="measure stable GPU sort-to-permutation throughput")
+    sort.add_argument("--output", type=Path, required=True)
+    sort.add_argument("--launches", type=positive, default=Timing.launches)
+    sort.add_argument("--repeats", type=positive, default=9)
+    sort.add_argument("--warmups", type=positive, default=Timing.warmups)
     commands.add_parser("ledger", help="look up work recorded for the current tree")
     args = parser.parse_args(argv)
     if (
@@ -138,6 +143,13 @@ def main(argv=None, *, deadline=None):
             from benchmarks.ops import run as run_ops
 
             return run_ops(args)
+        if args.command == "sort":
+            from benchmarks.gpu import cache_defaults
+
+            cache_defaults()
+            from benchmarks.sort import run as run_sort
+
+            return run_sort(args)
         if args.command == "report":
             if len(args.runs) > 2:
                 parser.error("report takes one or two run directories")

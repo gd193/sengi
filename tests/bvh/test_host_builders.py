@@ -1,5 +1,6 @@
 """Host construction works without the optional Warp runtime."""
 import os
+from functools import partial
 from pathlib import Path
 import subprocess
 import sys
@@ -77,7 +78,13 @@ def test_binary_depth_limit(builder, indexed):
         with pytest.raises(ValueError, match=error):
             bvh.build(primitive, primitive.data(deep), builder=builder, config=config)
     else:
-        build = bvh.build_sah if builder == "sah" else bvh.build_lbvh
+        if builder == "sah":
+            build = bvh.build_sah
+        else:
+            pytest.importorskip("warp")
+            from sengi.geometry.space import Space3
+
+            build = partial(bvh.build_lbvh, space=Space3())
         payload = build(shallow, shallow, config)
         assert np.count_nonzero(payload.node_leaf_count) == len(shallow)
         with pytest.raises(ValueError, match=error):
@@ -106,14 +113,14 @@ sys.meta_path.insert(0, BlockWarpImports())
 import jax
 import jax.numpy as jnp
 import numpy as np
-from sengi.bvh import Config, build_lbvh, build_sah
+from sengi.bvh import Config, build_sah
 from sengi.kd import build_left_balanced, build_sah as build_kd_sah
 from sengi.octree import build_morton_explicit
 
 assert jax.devices()[0].platform == "cpu"
 lower = jnp.asarray([[0., 0., 0.]], dtype=jnp.float32)
 upper = jnp.asarray([[1., 1., 0.]], dtype=jnp.float32)
-for build in (build_lbvh, build_sah, build_left_balanced,
+for build in (build_sah, build_left_balanced,
               build_kd_sah, build_morton_explicit):
     with np.testing.assert_raises_regex(ValueError, "at least one primitive"):
         build(lower[:0], upper[:0])

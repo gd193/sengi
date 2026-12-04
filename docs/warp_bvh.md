@@ -43,6 +43,43 @@ Batch points as `(..., D)`, where `D` is `primitive.space.dimension`. Caps are
 scalar or match the query batch. Dynamic inputs, including the index arrays,
 can cross JIT and vmap boundaries.
 
+## Morton keys and stable GPU sorting
+
+The LBVH builder computes and sorts centroid keys on CUDA, then solves and
+refits the binary tree on the host. For raw bounds, use
+`bvh.build_lbvh(lower, upper, space=...)` with a space record and two
+`(N, D)` arrays in its coordinates. `bvh.build` takes the space from the
+primitive. The space's host `project_points_np` operation converts embedded
+BVH bounds back to its coordinates before centroid calculation.
+
+`sengi.warp.sort.morton_keys(space, points, lower=None, upper=None)`
+returns one `uint64` key per float32 point in a JAX array of shape `(N, D)`.
+Supply an ordered box as two `(D,)` vectors or omit both to reduce the
+point bounds on the GPU. `point_bounds(space, points)` exposes that
+reduction and returns two zero vectors for empty input. Each axis uses
+scale equal to the number of cells divided by its span. Coordinates are
+clamped to the grid, and an axis with zero span maps to cell zero.
+`Space2` interleaves 24 bits per axis and `Space3` interleaves 21.
+The space record declares its key width as `morton_bits` and supplies the
+Warp device callback `morton_code(point, lower, scale)`.
+
+`sort_permutation(keys, begin_bit=0, end_bit=64)` accepts one-dimensional
+`uint64` keys and returns an `int32` permutation. It compares bits in
+`[begin_bit, end_bit)` and keeps equal keys in original index order.
+For Morton keys, pass `end_bit=space.morton_bits`. The JAX entries support
+`jax.jit` with the space and bit range static. Enable `jax_enable_x64`
+for the JAX `uint64` key dtype.
+
+The corresponding `point_bounds_device`, `morton_keys_device`, and
+`sort_permutation_device` entries use CUDA-resident Warp arrays. Points
+are one-dimensional arrays with the space's Warp vector dtype. Bounds
+use the same vector dtype in arrays of length one.
+
+Morton quantization uses float32 with fast math. Centroid sums, scene
+spans, and scales must be finite in float32. Outside that domain, key
+and tree results are unspecified. Float32 rounding can move a coordinate
+by one grid cell compared with a reference using the same quantization.
+
 ## Host binding interfaces
 
 - `sengi.jax.ffi.flatten_vector_queries` converts `(..., D)` inputs to

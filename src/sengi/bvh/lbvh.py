@@ -1,13 +1,16 @@
 """Host-side Karras LBVH construction.
 
-Morton encoding, radix-tree construction and refitting run in NumPy;
-the builder returns the same JAX-array payload as the SAH builder.
+Warp computes and sorts Morton keys on the build device. NumPy constructs
+and refits the radix tree. The builder returns the shared JAX-array payload.
 
 Fixed-size Morton leaves can increase ray traversal work. On the 1.31M-triangle
 Bunny at leaf threshold 16, first-hit rays tested 48 triangles per ray on
 average with LBVH versus 7.5 with SAH, though LBVH built faster.
 """
 from __future__ import annotations
+
+from functools import partial
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import jax.numpy as jnp
@@ -17,57 +20,8 @@ from sengi.bvh.config import Config
 from sengi.bvh.tree import BVHPayload, _check_depth
 from sengi.bvh.bounds import _validated_bounds
 
-
-# We use the shared BVHPayload directly: Karras LBVH produces (node
-# bounds, two-child topology, leaf prim ranges, prim_ids) which is
-# exactly the BVHPayload SoA.
-
-
-
-# 21-bit-per-axis Morton magic constants (yggdrax/morton.py:16-21).
-# Held as NumPy uint64 since the build is host-side.
-_MASK_21 = np.uint64(0x1FFFFF)
-_M1 = np.uint64(0x1F00000000FFFF)
-_M2 = np.uint64(0x1F0000FF0000FF)
-_M3 = np.uint64(0x100F00F00F00F00F)
-_M4 = np.uint64(0x10C30C30C30C30C3)
-_M5 = np.uint64(0x1249249249249249)
-
-
-# =====================================================================
-# Morton encoding (build step 1; Source: yggdrax/morton.py:26-61).
-# Implemented in NumPy uint64.
-# =====================================================================
-
-
-def _spread3_u64(x: np.ndarray) -> np.ndarray:
-    x = np.bitwise_and(x, _MASK_21)
-    x = (x | (x << np.uint64(32))) & _M1
-    x = (x | (x << np.uint64(16))) & _M2
-    x = (x | (x << np.uint64(8))) & _M3
-    x = (x | (x << np.uint64(4))) & _M4
-    x = (x | (x << np.uint64(2))) & _M5
-    return x
-
-
-def _morton_encode_np(positions: np.ndarray, bounds_min: np.ndarray,
-                      bounds_max: np.ndarray) -> np.ndarray:
-    """63-bit Morton encode for `(N, 3)` positions inside [bmin, bmax]."""
-    # Map a collapsed axis to the same mid-grid bucket for every primitive.
-    extent = bounds_max - bounds_min
-    degenerate = extent == 0
-    safe_extent = np.where(degenerate, np.float32(1.0), extent)
-    norm = (positions - bounds_min) / safe_extent
-    norm = np.where(degenerate, np.float32(0.5), norm)
-    # `nextafter(1.0, 0.0)` clip — yggdrax/morton.py:50 quirk.
-    upper = np.nextafter(np.float32(1.0), np.float32(0.0))
-    norm = np.clip(norm, 0.0, upper)
-    max_val = (1 << 21) - 1
-    coords = np.rint(norm * max_val).astype(np.uint64)
-    x = _spread3_u64(coords[:, 0])
-    y = _spread3_u64(coords[:, 1])
-    z = _spread3_u64(coords[:, 2])
-    return x | (y << np.uint64(1)) | (z << np.uint64(2))
+if TYPE_CHECKING:
+    from sengi.warp.contracts import SpaceSpec
 
 
 # =====================================================================
@@ -107,11 +61,7 @@ def _clz_u64_np(x: np.ndarray) -> np.ndarray:
 
 
 def _karras_internal_solve_np(leaf_codes: np.ndarray, num_leaves: int):
-    """Vectorised delta/range/split solve over all internal nodes.
-
-    Returns `(left_child, right_child, left_is_leaf, right_is_leaf,
-              first, last)` int32 arrays of shape `(num_internal,)`.
-    """
+    """Solve the left and right child IDs of every internal node."""
     num_internal = num_leaves - 1
     indices = np.arange(num_internal, dtype=np.int32)
 
@@ -170,9 +120,7 @@ def _karras_internal_solve_np(leaf_codes: np.ndarray, num_leaves: int):
     left_child = np.where(left_is_leaf, leaf_offset + first, split).astype(np.int32)
     right_child = np.where(right_is_leaf, leaf_offset + last, split + 1).astype(np.int32)
 
-    return (left_child, right_child,
-            left_is_leaf.astype(np.bool_), right_is_leaf.astype(np.bool_),
-            first.astype(np.int32), last.astype(np.int32))
+    return left_child, right_child
 
 
 # =====================================================================
@@ -240,33 +188,26 @@ def _refit_aabbs_np(node_left: np.ndarray, node_right: np.ndarray,
 # =====================================================================
 
 
-def _build_payload(prim_lo_np: np.ndarray, prim_hi_np: np.ndarray,
+def _build_payload(space, prim_lo_np: np.ndarray, prim_hi_np: np.ndarray,
                    leaf_size: int) -> BVHPayload:
-    """Host-side build: Morton sort, Karras solve, refit. Returns BVHPayload.
-    """
-    n = int(prim_lo_np.shape[0])
+    """Build the shared payload from primitive bounds embedded in 3D."""
+    n = len(prim_lo_np)
     if n == 0:
-        raise ValueError("host tree builders require at least one primitive")
+        raise ValueError("tree builders require at least one primitive")
 
-    # Preserve the original Morton quantization for the host builder.
-    with np.errstate(over="ignore", invalid="ignore"):
-        centroids = (0.5 * (prim_lo_np + prim_hi_np)).astype(np.float32)
-        bmin = centroids.min(axis=0)
-        bmax = bmin + np.maximum(centroids.max(axis=0) - bmin, 1e-20)
-        finite_extent = np.isfinite(bmax - bmin).all()
-    if not finite_extent:
-        # The full float32 coordinate range needs wider midpoint and extent arithmetic.
-        centroids = 0.5 * (prim_lo_np.astype(np.float64) + prim_hi_np)
-        bmin = centroids.min(axis=0)
-        bmax = bmin + np.maximum(centroids.max(axis=0) - bmin, 1e-20)
+    import jax
+    import warp as wp
 
-    # Note step build:1 — encode 63-bit Morton codes.
-    codes = _morton_encode_np(centroids, bmin, bmax)
-    # Note step build:2 — stable Morton order with original-index tie-break
-    # via lexsort (last key is primary).
-    sorted_indices = np.lexsort((np.arange(n, dtype=np.int64), codes))
-    sorted_indices = sorted_indices.astype(np.int32)
-    sorted_codes = codes[sorted_indices].astype(np.uint64)
+    from sengi.warp.sort import morton_keys_device, sort_permutation_device
+
+    device = wp.device_from_jax(jax.config.jax_default_device or jax.devices()[0])
+    lower = space.project_points_np(prim_lo_np)
+    upper = space.project_points_np(prim_hi_np)
+    centroids = lower + upper
+    centroids *= np.float32(0.5)
+    points = wp.array(centroids, dtype=space.point_type, device=device)
+    keys = morton_keys_device(space, points)
+    sorted_indices = sort_permutation_device(keys, end_bit=space.morton_bits).numpy()
 
     # Note step build:3 — partition sorted stream into Morton leaves.
     leaf_starts = np.arange(0, n, leaf_size, dtype=np.int32)
@@ -283,9 +224,8 @@ def _build_payload(prim_lo_np: np.ndarray, prim_hi_np: np.ndarray,
     node_leaf_count[num_internal:] = leaf_ends - leaf_starts
 
     if num_internal > 0:
-        leaf_codes = sorted_codes[leaf_starts]
-        (lc, rc, _llf, _rlf, _first, _last) = _karras_internal_solve_np(
-            leaf_codes, num_leaves)
+        leaf_codes = keys.numpy()[sorted_indices[leaf_starts]]
+        lc, rc = _karras_internal_solve_np(leaf_codes, num_leaves)
         node_left[:num_internal] = lc
         node_right[:num_internal] = rc
         # Internal nodes have leaf_count = 0 (already zero-initialised).
@@ -293,8 +233,7 @@ def _build_payload(prim_lo_np: np.ndarray, prim_hi_np: np.ndarray,
     # Refit.
     node_lo, node_hi = _refit_aabbs_np(
         node_left, node_right, node_leaf_offset, node_leaf_count,
-        sorted_indices, prim_lo_np.astype(np.float32),
-        prim_hi_np.astype(np.float32),
+        sorted_indices, prim_lo_np, prim_hi_np,
         num_internal=num_internal, num_leaves=num_leaves,
     )
 
@@ -310,14 +249,15 @@ def _build_payload(prim_lo_np: np.ndarray, prim_hi_np: np.ndarray,
     )
 
 
-def payload_builder(space):
-    """Return the payload builder for bounds embedded in 3D; Morton keys ignore the space."""
-    return _build_payload
+def payload_builder(space: SpaceSpec[Any]):
+    """Bind the Morton encoder for a builder receiving embedded bounds."""
+    return partial(_build_payload, space)
 
 
-def build(lower: ArrayLike, upper: ArrayLike, config: Config | None = None) -> BVHPayload:
-    """Build a LBVH payload from arrays of primitive bounds with shape (N, 3)."""
+def build(lower: ArrayLike, upper: ArrayLike, config: Config | None = None, *,
+          space: SpaceSpec[Any]) -> BVHPayload:
+    """Build an LBVH payload from bounds in the given coordinate space."""
     config = config if config is not None else Config()
-    prim_lo_np, prim_hi_np = _validated_bounds(lower, upper)
-    leaf_size = config.leaf_size_threshold
-    return _build_payload(prim_lo_np, prim_hi_np, leaf_size)
+    lo, hi = _validated_bounds(lower, upper, dimension=space.dimension)
+    return payload_builder(space)(space.embed_points_np(lo), space.embed_points_np(hi),
+                                  config.leaf_size_threshold)

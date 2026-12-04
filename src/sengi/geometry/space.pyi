@@ -19,6 +19,8 @@ class Space2:
     embed_point: WarpFunction[[wp.vec2], wp.vec3]
     embed_direction: WarpFunction[[wp.vec2], wp.vec3]
     project_point: WarpFunction[[wp.vec3], wp.vec2]
+    morton_bits: Literal[48]
+    morton_code: WarpFunction[[wp.vec2, wp.vec2, wp.vec2], wp.uint64]
     point_pair_row: WarpFunction[[PointPair, int], wp.vec2]
     prepare_ray: WarpFunction[[wp.vec2, wp.vec2], Ray]
     ray_box: DirectRayBox
@@ -31,6 +33,7 @@ class Space2:
     native: NativeHeaders
 
     def embed_points_np(self, points: np.ndarray) -> np.ndarray: ...
+    def project_points_np(self, points: np.ndarray) -> np.ndarray: ...
     def sah_measure_for(self, lower: np.ndarray, upper: np.ndarray) -> tuple[float, BoxMeasure]: ...
 
 
@@ -44,6 +47,8 @@ class Space3:
     embed_point: WarpFunction[[wp.vec3], wp.vec3]
     embed_direction: WarpFunction[[wp.vec3], wp.vec3]
     project_point: WarpFunction[[wp.vec3], wp.vec3]
+    morton_bits: Literal[63]
+    morton_code: WarpFunction[[wp.vec3, wp.vec3, wp.vec3], wp.uint64]
     point_pair_row: WarpFunction[[PointPair, int], wp.vec3]
     prepare_ray: WarpFunction[[wp.vec3, wp.vec3], Ray]
     ray_box: DirectRayBox
@@ -56,4 +61,5 @@ class Space3:
     native: NativeHeaders
 
     def embed_points_np(self, points: np.ndarray) -> np.ndarray: ...
+    def project_points_np(self, points: np.ndarray) -> np.ndarray: ...
     def sah_measure_for(self, lower: np.ndarray, upper: np.ndarray) -> tuple[float, BoxMeasure]: ...

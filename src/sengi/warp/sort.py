@@ -1,0 +1,243 @@
+"""GPU Morton keys, point bounds and stable radix-sort permutations."""
+
+from dataclasses import dataclass
+
+import jax
+import warp as wp
+
+from sengi.util import morton
+from sengi.util.headers import resolve_native_headers
+from sengi.warp.arrays import validate_device_array
+from sengi.warp.launch import cache_query
+
+
+# Eric Volkmann approved fast_math=True for the sort module on 2026-12-04.
+_SORT_OPTIONS = {"fast_math": True}
+wp.set_module_options(_SORT_OPTIONS)
+_BOX_THREADS = 128
+
+
+@dataclass(frozen=True)
+class _MortonKernels:
+    bounds: wp.Kernel
+    scale: wp.Kernel
+    keys: wp.Kernel
+    build_options: wp.ModuleBuildOptions
+
+
+@cache_query
+def _bind_morton(space):
+    Vec = space.point_type
+    code = space.morton_code
+    bits = space.morton_bits
+    build = morton.native.merged(resolve_native_headers(space)).to_build_options()
+    options = {**_SORT_OPTIONS, "extra_build_options": build}
+
+    @wp.kernel(module="unique", module_options=_SORT_OPTIONS)
+    def reduce_bounds(points: wp.array[Vec], lower: wp.array[Vec], upper: wp.array[Vec]):
+        block, lane = wp.tid()
+        point = points[wp.min(block * _BOX_THREADS + lane, points.shape[0] - 1)]
+        tile = wp.tile(point, preserve_type=True)
+        local_lower = wp.tile_extract(wp.tile_reduce(wp.min, tile), 0)
+        local_upper = wp.tile_extract(wp.tile_reduce(wp.max, tile), 0)
+        if lane == 0:
+            wp.atomic_min(lower, 0, local_lower)
+            wp.atomic_max(upper, 0, local_upper)
+
+    @wp.func_native("return bvh::morton_scale(lower, upper, bits);")
+    def coordinate_scale(lower: Vec, upper: Vec, bits: int) -> Vec: ...
+
+    @wp.kernel(module="unique", module_options=options)
+    def morton_scale(lower: wp.array[Vec], upper: wp.array[Vec], scale: wp.array[Vec]):
+        scale[0] = coordinate_scale(lower[0], upper[0], wp.static(bits))
+
+    # This is an uncapped launch with one thread per point. Read its linear
+    # index directly to avoid the coordinate division in wp.tid().
+    @wp.func_native("""
+        const auto block = (blockIdx.z * gridDim.y + blockIdx.y) * gridDim.x + blockIdx.x;
+        return static_cast<wp::int32>(block * blockDim.x + threadIdx.x);
+    """)
+    def key_index() -> int: ...
+
+    @wp.kernel(module="unique", module_options=options)
+    def encode_morton_keys(points: wp.array[Vec], lower: wp.array[Vec], scale: wp.array[Vec],
+                           keys: wp.array[wp.uint64]):
+        index = key_index()
+        keys[index] = code(points[index], lower[0], scale[0])
+
+    return _MortonKernels(reduce_bounds, morton_scale, encode_morton_keys, build)
+
+
+def _require_cuda(device):
+    if not device.is_cuda:
+        raise ValueError("Morton keys and sorting require a CUDA device")
+
+
+def _vector_array(array, name, dtype, *, size=None, device=None):
+    validate_device_array(array, name, device=device)
+    if array.ndim != 1 or array.dtype != dtype or (size is not None and array.size != size):
+        extent = " of length one" if size == 1 else ""
+        raise ValueError(f"{name} must be a one-dimensional Warp array{extent} of {dtype.__name__}")
+
+
+def _bounds_into(kernels, points, lower, upper):
+    if not points.size:
+        lower.zero_()
+        upper.zero_()
+        return
+    wp.copy(lower, points, count=1)
+    wp.copy(upper, points, count=1)
+    blocks = (points.size + _BOX_THREADS - 1) // _BOX_THREADS
+    wp.launch_tiled(kernels.bounds, dim=blocks, inputs=[points], outputs=[lower, upper],
+                    block_dim=_BOX_THREADS, device=points.device)
+
+
+def _keys_into(kernels, points, lower, upper, keys):
+    if not points.size:
+        return
+    if points.size > 2**31 - 1:
+        raise ValueError("the point count must fit int32")
+    if lower is None:
+        lower = wp.empty(1, dtype=points.dtype, device=points.device)
+        upper = wp.empty_like(lower)
+        _bounds_into(kernels, points, lower, upper)
+    scale = wp.empty_like(lower)
+    wp.launch(kernels.scale, 1, inputs=[lower, upper], outputs=[scale], device=points.device)
+    wp.launch(kernels.keys, points.size, inputs=[points, lower, scale], outputs=[keys],
+              device=points.device)
+
+
+def point_bounds_device(space, points):
+    """Reduce points to a box in two length-one Warp vector arrays."""
+    _vector_array(points, "points", space.point_type)
+    _require_cuda(points.device)
+    lower = wp.empty(1, dtype=points.dtype, device=points.device)
+    upper = wp.empty_like(lower)
+    _bounds_into(_bind_morton(space), points, lower, upper)
+    return lower, upper
+
+
+def morton_keys_device(space, points, lower=None, upper=None):
+    """Encode Warp vector points, with an explicit box or a reduced point box."""
+    _vector_array(points, "points", space.point_type)
+    _require_cuda(points.device)
+    _check_box_pair(lower, upper)
+    if lower is not None:
+        _vector_array(lower, "lower", space.point_type, size=1, device=points.device)
+        _vector_array(upper, "upper", space.point_type, size=1, device=points.device)
+    keys = wp.empty(points.size, dtype=wp.uint64, device=points.device)
+    _keys_into(_bind_morton(space), points, lower, upper, keys)
+    return keys
+
+
+def _check_box_pair(lower, upper):
+    if (lower is None) != (upper is None):
+        raise ValueError("supply both lower and upper or omit both")
+
+
+@wp.kernel
+def _stage_radix_pairs(keys: wp.array[wp.uint64], key_buffer: wp.array[wp.uint64],
+                       index_buffer: wp.array[wp.int32]):
+    index = wp.tid()
+    key_buffer[index] = keys[index]
+    index_buffer[index] = index
+
+
+def _validate_bit_range(begin_bit, end_bit):
+    if (not isinstance(begin_bit, int) or not isinstance(end_bit, int)
+            or not 0 <= begin_bit <= end_bit <= 64):
+        raise ValueError("expected integer bit bounds with 0 <= begin_bit <= end_bit <= 64")
+
+
+def _sort_permutation(keys, begin_bit, end_bit):
+    _require_cuda(keys.device)
+    count = keys.size
+    if count > 2**31 - 1:
+        raise ValueError("the key count must fit int32")
+    index_buffer = wp.empty(2 * count, dtype=wp.int32, device=keys.device)
+    if not count:
+        return index_buffer
+    key_buffer = wp.empty(2 * count, dtype=wp.uint64, device=keys.device)
+    wp.launch(_stage_radix_pairs, count, inputs=[keys], outputs=[key_buffer, index_buffer],
+              device=keys.device)
+    wp.utils.radix_sort_pairs(key_buffer, index_buffer, count, begin_bit, end_bit)
+    return index_buffer[:count]
+
+
+def sort_permutation_device(keys, *, begin_bit=0, end_bit=64):
+    """Return original Warp key indices in stable order of the selected bits."""
+    _vector_array(keys, "keys", wp.uint64)
+    _validate_bit_range(begin_bit, end_bit)
+    return _sort_permutation(keys, begin_bit, end_bit)
+
+
+@dataclass(frozen=True)
+class _MortonCallables:
+    bounds: object
+    keys: object
+    keys_in_box: object
+    build_options: wp.ModuleBuildOptions
+
+
+@cache_query
+def _bind_jax_morton(space):
+    kernels = _bind_morton(space)
+    Vec = space.point_type
+
+    def bounds(points: wp.array[Vec], lower: wp.array[Vec], upper: wp.array[Vec]):
+        _require_cuda(points.device)
+        _bounds_into(kernels, points, lower, upper)
+
+    def keys(points: wp.array[Vec], output: wp.array[wp.uint64]):
+        _require_cuda(points.device)
+        _keys_into(kernels, points, None, None, output)
+
+    def keys_in_box(points: wp.array[Vec], lower: wp.array[Vec], upper: wp.array[Vec],
+                    output: wp.array[wp.uint64]):
+        _require_cuda(points.device)
+        _keys_into(kernels, points, lower, upper, output)
+
+    return _MortonCallables(
+        wp.jax_callable(bounds, num_outputs=2, output_dims=(1,), vmap_method=None),
+        wp.jax_callable(keys, vmap_method=None),
+        wp.jax_callable(keys_in_box, vmap_method=None),
+        kernels.build_options,
+    )
+
+
+def point_bounds(space, points):
+    """Reduce a JAX point array to a pair of coordinate vectors."""
+    lower, upper = _bind_jax_morton(space).bounds(points)
+    return lower[0], upper[0]
+
+
+def morton_keys(space, points, lower=None, upper=None):
+    """Encode a JAX point array, with an explicit box or a reduced point box."""
+    _check_box_pair(lower, upper)
+    if not jax.config.x64_enabled:
+        raise ValueError("JAX Morton keys require jax_enable_x64 for uint64 arrays")
+    call = _bind_jax_morton(space)
+    if lower is None:
+        result, = call.keys(points, output_dims=points.shape[0])
+    else:
+        result, = call.keys_in_box(points, lower[None, :], upper[None, :],
+                                  output_dims=points.shape[0])
+    return result
+
+
+def _jax_sort(keys: wp.array[wp.uint64], begin_bit: int, end_bit: int,
+              output: wp.array[wp.int32]):
+    order = _sort_permutation(keys, begin_bit, end_bit)
+    if keys.size:
+        wp.copy(output, order, count=keys.size)
+
+
+def sort_permutation(keys, *, begin_bit=0, end_bit=64):
+    """Return original JAX key indices in stable order of the selected bits."""
+    _validate_bit_range(begin_bit, end_bit)
+    if keys.ndim != 1:
+        raise ValueError("keys must be one-dimensional")
+    result, = wp.jax_callable(_jax_sort, vmap_method=None)(
+        keys, begin_bit, end_bit, output_dims=keys.shape[0],
+    )
+    return result

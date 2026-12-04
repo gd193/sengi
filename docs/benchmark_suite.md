@@ -148,6 +148,21 @@ Sengi stores validated SAH triangle and point-cloud trees in `asset/sah/` on the
 
 **A native reference** declares its supported cases, build command, named fixture inputs and output decoder. Keep library-specific kernels and shaders with that library under `benchmarks/references/`. The shared harness handles timing and fixture exchange. All adapters emit the same case answer fields so reporting and correctness rules stay independent of library choice.
 
+## GPU Morton sort throughput
+
+Run the sort benchmark on physical GPU 0. It uses the shared timing lock
+and resident CUDA graph event measurements.
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python -m benchmarks sort --output /work/morton-sort
+```
+
+The benchmark sorts 1 million and 10 million resident unsigned keys at
+48 and 63 bits. Timing covers preparing the key and index pairs and
+sorting them into a stable permutation. `sort.json` records CUDA event
+samples, median and MAD, clock readings, and throughput in millions of
+keys per second. The command also records the results in the suite ledger.
+
 ## Native precision operations
 
 The standalone microbenchmark exercises the CUDA headers in

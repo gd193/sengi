@@ -20,7 +20,7 @@ from sengi import bvh
 from sengi.primitives.triangles import Triangles3
 
 
-# These are construction algorithms, independent of Warp query execution.
+# These builders accept raw primitive bounds.
 _HOST_BUILDERS = {
     "bvh": ("lbvh", "sah"),
     "kd": ("left_balanced", "sah"),
@@ -31,7 +31,8 @@ _HOST_BUILDERS = {
 def _build_host(flavor, algorithm, mesh):
     module = import_module(f"sengi.{flavor}")
     triangles = np.asarray(mesh.vertices)[np.asarray(mesh.faces)]
-    return getattr(module, f"build_{algorithm}")(triangles.min(axis=1), triangles.max(axis=1))
+    options = {"space": Triangles3().space} if (flavor, algorithm) == ("bvh", "lbvh") else {}
+    return getattr(module, f"build_{algorithm}")(triangles.min(axis=1), triangles.max(axis=1), **options)
 
 
 def _check_array_contract(payload):

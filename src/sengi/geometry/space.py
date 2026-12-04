@@ -6,6 +6,7 @@ import numpy as np
 import warp as wp
 
 from sengi.geometry.surface import sah_measure2, sah_measure3
+from sengi.util import morton
 from sengi.warp.contracts import (
     DirectRayBox, PointPair, PreparedRayBox, Ray, WarpType, as_warp_function, warp_func,
 )
@@ -16,6 +17,7 @@ _SPACE_HEADERS = package_headers(
     "geometry", "rays.h", "box_distance.h",
     dependencies=("geometry/native/rounding.h", "geometry/native/scalars.h"),
 )
+_SPACE_NATIVE = _SPACE_HEADERS.merged(morton.native)
 
 _PAIR2 = cast(WarpType[PointPair], wp.types.matrix((2, 2), wp.float32))
 _PAIR3 = cast(WarpType[PointPair], wp.types.matrix((2, 3), wp.float32))
@@ -29,6 +31,17 @@ def _embed2(point: wp.vec2) -> wp.vec3:
 @warp_func
 def _identity3(point: wp.vec3) -> wp.vec3:
     return point
+
+
+_MORTON_CODE = "return bvh::morton_code(point, lower, scale);"
+
+
+@wp.func_native(_MORTON_CODE)
+def _morton_code2(point: wp.vec2, lower: wp.vec2, scale: wp.vec2) -> wp.uint64: ...
+
+
+@wp.func_native(_MORTON_CODE)
+def _morton_code3(point: wp.vec3, lower: wp.vec3, scale: wp.vec3) -> wp.uint64: ...
 
 
 @warp_func
@@ -177,6 +190,8 @@ class Space2:
     embed_point = _embed2
     embed_direction = _embed2
     project_point = _project2
+    morton_bits: Literal[48] = 48
+    morton_code = as_warp_function(_morton_code2)
     point_pair_row = _pair_row2
     prepare_ray = _prepare_ray2
     ray_box = DirectRayBox("interval", as_warp_function(_ray_box2), native=_SPACE_HEADERS)
@@ -187,11 +202,14 @@ class Space2:
     box_score = conservative_box_score
     box_distance_sq = _box_distance_sq(wp.vec2, 2)
     positive_x_ray_overlaps_box = _positive_x_ray(wp.vec2, 2)
-    native: NativeHeaders = _SPACE_HEADERS
+    native: NativeHeaders = _SPACE_NATIVE
     sah_measure_for = staticmethod(sah_measure2)
 
     def embed_points_np(self, points: np.ndarray) -> np.ndarray:
         return np.pad(points, ((0, 0), (0, 1)))
+
+    def project_points_np(self, points: np.ndarray) -> np.ndarray:
+        return points[:, :2]
 
 
 @dataclass(frozen=True, init=False)
@@ -206,6 +224,8 @@ class Space3:
     embed_point = _identity3
     embed_direction = _identity3
     project_point = _identity3
+    morton_bits: Literal[63] = 63
+    morton_code = as_warp_function(_morton_code3)
     point_pair_row = _pair_row3
     prepare_ray = _prepare_ray3
     ray_box = DirectRayBox("interval", as_warp_function(_ray_box3), native=_SPACE_HEADERS)
@@ -218,8 +238,11 @@ class Space3:
     conservative_box_score = as_warp_function(_conservative_box_score3)
     box_distance_sq = _box_distance_sq(wp.vec3, 3)
     positive_x_ray_overlaps_box = _positive_x_ray(wp.vec3, 3)
-    native: NativeHeaders = _SPACE_HEADERS
+    native: NativeHeaders = _SPACE_NATIVE
     sah_measure_for = staticmethod(sah_measure3)
 
     def embed_points_np(self, points: np.ndarray) -> np.ndarray:
+        return points
+
+    def project_points_np(self, points: np.ndarray) -> np.ndarray:
         return points

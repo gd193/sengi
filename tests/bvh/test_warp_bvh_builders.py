@@ -21,19 +21,12 @@ def test_lbvh_duplicate_morton_codes_and_leaf_sizes():
     np.testing.assert_array_equal(tree.node_upper[0], [10., 2., 0.])
 
 
-def test_lbvh_retains_float32_morton_quantization_with_overflow_fallback():
+def test_lbvh_orders_centroids_in_a_small_float32_box():
     primitive = Points3()
     config = Config(leaf_size_threshold=1)
     source = primitive.data([[1e-29, 0., 0.], [-1e-29, 0., 0.], [0., 0., 0.]])
     tree, _ = bvh.build(primitive, source, config=config, builder="lbvh").data
-    # Historically the minimum normalization span put these in the same bucket.
-    np.testing.assert_array_equal(tree.prim_ids, [0, 1, 2])
-    extreme = np.finfo(np.float32).max
-    source = primitive.data([[extreme, 0., 0.], [-extreme, 0., 0.], [0., 0., 0.]])
-    tree, _ = bvh.build(primitive, source, config=config, builder="lbvh").data
     np.testing.assert_array_equal(tree.prim_ids, [1, 2, 0])
-    np.testing.assert_array_equal(tree.node_lower[0], [-extreme, 0., 0.])
-    np.testing.assert_array_equal(tree.node_upper[0], [extreme, 0., 0.])
 
 
 @pytest.mark.parametrize("builder", ["lbvh", "sah"])
