@@ -3,11 +3,13 @@
 ![Sengi: fast spatial queries for JAX. The mascot leaps toward a nearest-point diagram showing segments, triangles, quads and points.](asset/sengi-readme-v5.png)
 
 Sengi builds spatial trees from JAX arrays and runs primitive-generic geometry
-queries with Warp. Host tree builders are available in `sengi.bvh`, `sengi.kd`,
-and `sengi.octree`. Pass lower and upper primitive bounds as arrays of shape
-`(N, 3)` to these builders. Host builders require at least one primitive.
-The query index built by `bvh.build` also accepts empty geometry. Warp is
-optional for host-only construction.
+queries with Warp. The host-only builders in `sengi.bvh` (SAH), `sengi.kd`,
+and `sengi.octree` take lower and upper bounds of shape `(N, 3)` and
+work without Warp. For LBVH, pass bounds of shape `(N, D)` and a matching
+space record to `bvh.build_lbvh(lower, upper, space=...)`. LBVH uses Warp
+on CPU or CUDA for Morton encoding and sorting. The raw builders require
+at least one primitive. The query index built by `bvh.build` also accepts
+empty geometry.
 
 For Warp queries, construct a primitive and build a BVH once. Bind each query
 to the index specification, then pass the index data and query inputs when

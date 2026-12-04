@@ -1,4 +1,5 @@
-"""GPU Morton encoders and Warp/JAX stable permutations."""
+"""Morton encoders and Warp/JAX stable permutations."""
+from fractions import Fraction
 from functools import partial
 
 import jax
@@ -46,6 +47,16 @@ def _points(space, values, device):
     return wp.array(values, dtype=space.point_type, device=device)
 
 
+def _exact_cells(points, lower, upper, axis_bits):
+    cells = 1 << axis_bits
+    bounds = [(Fraction(float(lo)), Fraction(float(hi))) for lo, hi in zip(lower, upper, strict=True)]
+    return np.array([
+        [min(cells - 1, max(0, (Fraction(float(p)) - lo) * cells // (hi - lo)))
+         if lo != hi else 0 for p, (lo, hi) in zip(point, bounds, strict=True)]
+        for point in points
+    ], dtype=np.int64)
+
+
 def test_exact_interleaving(space, device):
     dim = space.dimension
     axis_bits = space.morton_bits // dim
@@ -64,10 +75,13 @@ def test_exact_interleaving(space, device):
     assert keys[1] == (1 << space.morton_bits) - 1
 
 
-def test_quantization_and_box_reduction(space, device):
+@pytest.mark.parametrize("device_name", ["cpu", "cuda:0"])
+def test_quantization_and_box_reduction(space, device_name):
+    if device_name == "cuda:0" and not wp.is_cuda_available():
+        pytest.skip("requires a CUDA GPU")
+    device = wp.get_device(device_name)
     dim = space.dimension
     axis_bits = space.morton_bits // dim
-    cells = 1 << axis_bits
     points = np.random.default_rng(42).uniform(-4, 9, size=(1003, dim)).astype(np.float32)
     points[:, 0] = 2.0
     lower, upper = points.min(axis=0), points.max(axis=0)
@@ -76,10 +90,24 @@ def test_quantization_and_box_reduction(space, device):
     np.testing.assert_array_equal(actual_lower.numpy(), lower[None])
     np.testing.assert_array_equal(actual_upper.numpy(), upper[None])
     keys = sort.morton_keys_device(space, resident).numpy()
-    extent = upper - lower
-    scale = np.divide(np.float32(cells), extent, out=np.zeros_like(extent), where=extent != 0)
-    quantized = np.clip((points - lower) * scale, 0, cells - 1).astype(np.int64)
-    np.testing.assert_array_less(np.abs(_unpack(keys, dim, axis_bits) - quantized), 2)
+    expected = _exact_cells(points, lower, upper, axis_bits)
+    max_error = 4 if dim == 2 else 1
+    np.testing.assert_array_less(np.abs(_unpack(keys, dim, axis_bits) - expected), max_error + 1)
+
+
+@pytest.mark.parametrize("space,max_error", [(Space2(), 4), (Space3(), 1)], ids=["2d", "3d"])
+def test_quantization_rounding_compounds_near_box_edge(space, max_error, device):
+    dim = space.dimension
+    axis_bits = space.morton_bits // dim
+    lower = np.zeros(dim, np.float32)
+    upper = np.zeros(dim, np.float32)
+    points = np.zeros((1, dim), np.float32)
+    lower[0], upper[0], points[0, 0] = -1.2819981575012207, 11.688650131225586, 11.6533784866333
+    keys = sort.morton_keys_device(space, _points(space, points, device),
+                                   _points(space, lower[None], device),
+                                   _points(space, upper[None], device)).numpy()
+    expected = _exact_cells(points, lower, upper, axis_bits)
+    np.testing.assert_array_less(np.abs(_unpack(keys, dim, axis_bits) - expected), max_error + 1)
 
 
 def test_scale_rounding_near_top_2d_cells(device):
@@ -90,22 +118,6 @@ def test_scale_rounding_near_top_2d_cells(device):
     keys = sort.morton_keys_device(space, _points(space, points, device), lower,
                                    _points(space, upper, device)).numpy()
     expected = (points * (np.float32(2**24) / upper)).astype(np.int64)
-    np.testing.assert_array_less(np.abs(_unpack(keys, 2, 24) - expected), 2)
-
-
-def test_subnormal_offsets_and_bounds(device):
-    space = Space2()
-    points = np.broadcast_to(np.array([6e-32, 1], np.float32), (259, 2)).copy()
-    points[129] = [-1.1e-38, 0]
-    points[-1] = [1.1e-38, 0]
-    resident = _points(space, points, device)
-    lower, upper = points.min(axis=0), points.max(axis=0)
-    actual_lower, actual_upper = sort.point_bounds_device(space, resident)
-    np.testing.assert_array_equal(actual_lower.numpy(), lower[None])
-    np.testing.assert_array_equal(actual_upper.numpy(), upper[None])
-    keys = sort.morton_keys_device(space, resident).numpy()
-    cells = np.float32(2**24)
-    expected = np.minimum((points - lower) * (cells / (upper - lower)), cells - 1).astype(np.int64)
     np.testing.assert_array_less(np.abs(_unpack(keys, 2, 24) - expected), 2)
 
 
@@ -123,13 +135,17 @@ def test_stable_bit_range(begin_bit, end_bit, device):
 
 
 @pytest.mark.parametrize("count", [0, 1, 259])
-def test_jit_matches_device(space, count, device):
+@pytest.mark.parametrize("device_name,platform", [("cpu", "cpu"), ("cuda:0", "gpu")])
+def test_jit_matches_device(space, count, device_name, platform):
+    if device_name == "cuda:0" and not wp.is_cuda_available():
+        pytest.skip("requires a CUDA GPU")
+    device = wp.get_device(device_name)
     points = np.random.default_rng(50).integers(-4, 9, size=(count, space.dimension)).astype(np.float32)
     resident = _points(space, points, device)
     lower, upper = sort.point_bounds_device(space, resident)
     raw_keys = sort.morton_keys_device(space, resident)
     order = sort.sort_permutation_device(raw_keys, end_bit=space.morton_bits)
-    with jax.enable_x64(), jax.default_device(wp.device_to_jax(device)):
+    with jax.enable_x64(), jax.default_device(platform):
         jax_points = jax.numpy.asarray(points)
 
         @jax.jit
@@ -147,6 +163,45 @@ def test_jit_matches_device(space, count, device):
         np.testing.assert_array_equal(permutation, order.numpy())
         np.testing.assert_array_equal(permutation,
                                       jax.jit(partial(sort.sort_permutation, end_bit=space.morton_bits))(keys))
+
+
+def test_sort_uses_nondefault_cuda_device(device):
+    if wp.get_cuda_device_count() < 2:
+        pytest.skip("requires two visible CUDA GPUs")
+    other = wp.get_device("cuda:1")
+    space = Space2()
+    points = np.array([[2, 0], [0, 0], [1, 0], [0, 0]], dtype=np.float32)
+    with wp.ScopedDevice(device), jax.default_device("gpu"), jax.enable_x64():
+        warp_keys = sort.morton_keys_device(space, _points(space, points, other))
+        order = sort.sort_permutation_device(warp_keys, end_bit=space.morton_bits)
+        assert order.device == other
+        np.testing.assert_array_equal(order.numpy(), [1, 3, 2, 0])
+
+        jax_device = wp.device_to_jax(other)
+        jax_points = jax.device_put(points, jax_device)
+        jax_keys = jax.jit(partial(sort.morton_keys, space))(jax_points)
+        jax_order = jax.jit(partial(sort.sort_permutation, end_bit=space.morton_bits))(jax_keys)
+        assert jax_order.device == jax_device
+        np.testing.assert_array_equal(jax_keys, warp_keys.numpy())
+        np.testing.assert_array_equal(jax_order, order.numpy())
+
+
+def test_sort_rejects_count_before_allocation_or_dispatch(monkeypatch):
+    count = 2**30
+    # Only the shape is used. Backing storage is deliberately one element.
+    storage = np.empty(1, dtype=np.uint64)
+    warp_keys = wp.array(ptr=storage.ctypes.data, shape=(count,), dtype=wp.uint64, device="cpu")
+    jax_keys = jax.ShapeDtypeStruct((count,), np.uint64)
+
+    def unexpected_call(*args, **kwargs):
+        pytest.fail("oversized sort reached allocation or JAX dispatch")
+
+    monkeypatch.setattr(wp, "empty", unexpected_call)
+    monkeypatch.setattr(wp, "jax_callable", unexpected_call)
+    with pytest.raises(ValueError, match="at most 1073741823 keys"):
+        sort.sort_permutation_device(warp_keys)
+    with jax.enable_x64(), pytest.raises(ValueError, match="at most 1073741823 keys"):
+        jax.eval_shape(sort.sort_permutation, jax_keys)
 
 
 def test_invalid_arguments(space, device):

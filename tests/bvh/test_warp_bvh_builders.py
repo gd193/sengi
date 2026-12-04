@@ -1,12 +1,36 @@
 """SAH and Morton construction feed the same binary Warp traversal."""
-from sengi import bvh
+import jax
 import numpy as np
 import pytest
 
-pytest.importorskip("warp")
+from sengi import bvh
 
+wp = pytest.importorskip("warp")
+
+from sengi.geometry.space import Space2  # noqa: E402
 from sengi.primitives.points import Points2, Points3  # noqa: E402
 from sengi.bvh import Config  # noqa: E402
+from sengi.warp import sort  # noqa: E402
+
+
+@pytest.mark.parametrize("device_name,gpu_count", [("cpu", 0), ("cuda:0", 1), ("cuda:1", 2)])
+def test_raw_lbvh_uses_active_warp_device_with_jax_platform_selector(device_name, gpu_count, monkeypatch):
+    if wp.get_cuda_device_count() < gpu_count:
+        pytest.skip(f"requires {gpu_count} visible CUDA GPUs")
+    device = wp.get_device(device_name)
+    encode = sort.morton_keys_device
+
+    def encode_on_build_device(space, points):
+        assert points.device == device
+        return encode(space, points)
+
+    monkeypatch.setattr(sort, "morton_keys_device", encode_on_build_device)
+    platform = "gpu" if wp.is_cuda_available() else "cpu"
+    with wp.ScopedDevice(device), jax.default_device(platform):
+        points = jax.numpy.array([[2., 0.], [0., 0.], [1., 0.], [0., 0.]], dtype=np.float32)
+        payload = bvh.build_lbvh(points, points, Config(leaf_size_threshold=1), space=Space2())
+    assert payload.prim_ids.device == points.device
+    np.testing.assert_array_equal(payload.prim_ids, [1, 3, 2, 0])
 
 
 def test_lbvh_duplicate_morton_codes_and_leaf_sizes():

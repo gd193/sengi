@@ -7,7 +7,7 @@ from statistics import median
 import numpy as np
 import warp as wp
 
-from benchmarks.gpu import gpu_environment, timing_queue
+from benchmarks.gpu import timing_queue
 from benchmarks.ledger import environment, record_path
 from benchmarks.results import digest, write_json
 from benchmarks.timing import measure
@@ -46,18 +46,19 @@ def _measure(device, config, args):
 
 
 def run(args):
-    hardware = gpu_environment(0)
-    device = wp.get_device("cuda:0")
-    if str(device.uuid).removeprefix("GPU-").lower() != hardware["uuid"].removeprefix("GPU-").lower():
-        raise ValueError("expose only physical GPU 0 for sort timing")
     config = dict(key_counts=(1_000_000, 10_000_000), bits=(48, 63), seed=42,
                   launches=args.launches, repeats=args.repeats, warmups=args.warmups)
-    record = record_path(suite_env=environment()) / "sort" / f"{digest(config)}.json"
     with timing_queue():
+        suite_env = environment()
+        hardware = suite_env["gpu0"]
+        record = record_path(suite_env=suite_env) / "sort" / f"{digest(config)}.json"
         if record.is_file():
             result = json.loads(record.read_text())
             print(f"Reused {record}")
         else:
+            device = wp.get_device("cuda:0")
+            if str(device.uuid).removeprefix("GPU-").lower() != hardware["uuid"].removeprefix("GPU-").lower():
+                raise ValueError("expose only physical GPU 0 for sort timing")
             result = dict(config=config, hardware=hardware, rows=_measure(device, config, args))
             write_json(record, result)
             print(f"Recorded {record}")

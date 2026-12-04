@@ -195,12 +195,11 @@ def _build_payload(space, prim_lo_np: np.ndarray, prim_hi_np: np.ndarray,
     if n == 0:
         raise ValueError("tree builders require at least one primitive")
 
-    import jax
     import warp as wp
 
     from sengi.warp.sort import morton_keys_device, sort_permutation_device
 
-    device = wp.device_from_jax(jax.config.jax_default_device or jax.devices()[0])
+    device = wp.get_device()
     lower = space.project_points_np(prim_lo_np)
     upper = space.project_points_np(prim_hi_np)
     centroids = lower + upper
