@@ -428,7 +428,7 @@ def execute(geometry, jobs, options):
             "float32 with float64 predicates"
             if job.case.query
             in {"first_hit", "any_hit", "count_hits", "classify_point"}
-            else "float32"
+            else "fp32"
         )
         metadata = dict(
             timing,

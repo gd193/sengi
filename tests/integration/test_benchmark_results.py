@@ -132,7 +132,7 @@ def test_expected_mismatch_is_strict_through_run_and_resume(
                     job,
                     {"value": np.array(values), "status": np.array(statuses)},
                     [1.0],
-                    {"device": "cuda:0", "precision": {"internal": "float32"}},
+                    {"device": "cuda:0", "precision": {"internal": "fp32"}},
                 )
 
         return measurements
@@ -311,3 +311,18 @@ def test_two_run_report_preserves_unmeasured_status(tmp_path, monkeypatch):
     compared = results.write_report(["before", "after"], tmp_path / "comparison.csv")
     assert compared[0]["comparison"] == "unsupported"
     assert "candidate_over_baseline" not in compared[0]
+
+
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="requires a CUDA GPU")
+def test_fp32_reference_precision_matches_sengi(tmp_path):
+    from benchmarks.results import report_rows
+
+    args = (
+        "run --suite triangles --mesh sphere --size small --query closest_point "
+        "--count 8 --adapter sengi,warp --repeats 1"
+    ).split() + ["--output", str(tmp_path)]
+    assert main(args) == 0
+    candidate, reference = report_rows(tmp_path, fp32_only=True)
+    assert candidate["verified"] and reference["verified"]
+    assert candidate["precision"]["internal"] == reference["precision"]["internal"] == "fp32"
+    assert "precision" not in reference.get("ratio_note", "")

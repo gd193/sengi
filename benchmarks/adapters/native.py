@@ -399,7 +399,7 @@ def execute(name, geometry, jobs, options):
         "precision": {
             "input": "float32",
             "output": "float32 / int32",
-            "internal": "float32"
+            "internal": "fp32"
             if name == "cubql" or name in KD_VARIANTS or name == "fcpw"
             else "unknown",
         },

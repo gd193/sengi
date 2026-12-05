@@ -98,7 +98,7 @@ def report_rows(root, *, fp32_only=False):
         records = [
             r
             for r in records
-            if r.get("metadata", {}).get("precision", {}).get("internal") in {"float32", "fp32"}
+            if r.get("metadata", {}).get("precision", {}).get("internal") == "fp32"
         ]
     pairs = {(r["case_id"], r["adapter"]): r for r in records}
     agreements = defaultdict(list)
