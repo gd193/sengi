@@ -180,10 +180,10 @@ struct ForeignFace {
         const auto ids = geometry.indices.data[slot];
         return {geometry.a.data[slot], geometry.vertices.data[ids[1]], geometry.vertices.data[ids[2]]};
     }
-    CUDA_CALLABLE static wp::vec3 anchor(const Face &face) { return face.a; }
-    template <class Core>
-    CUDA_CALLABLE static wp::vec3 normal(const Core &, int) {
-        return wp::vec3(0.f, 0.f, 1.f);
+    template <typename A, class Core>
+    CUDA_CALLABLE static auto height(const wp::vec3 &p, const Face &face, const Core &, int) {
+        // The fixture uses horizontal faces.
+        return bvh::abs_value<A>(A::sub(A::from_float(p[2]), A::from_float(face.a[2])));
     }
     template <typename A>
     CUDA_CALLABLE static float closest_score(const wp::vec3 &p, const Face &face) {
