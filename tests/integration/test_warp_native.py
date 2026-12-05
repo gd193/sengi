@@ -74,6 +74,7 @@ def test_builtin_native_requirements_follow_owners():
         root / "bvh/traversal/native/traversal.h",
         root / "geometry/native/rays.h",
         root / "geometry/native/box_distance.h",
+        root / "geometry/native/space.h",
         root / "geometry/native/rounding.h",
         root / "geometry/native/scalars.h",
         root / "util/native/morton.h",
@@ -168,6 +169,13 @@ def test_standalone_native_providers_declare_precision_dependencies(provider):
     assert native is not None
     required = set(CFP32.native.to_build_options().extra_build_dependencies)
     assert required <= set(native.to_build_options().extra_build_dependencies)
+
+
+def test_point_score_providers_declare_native_space_operations():
+    root = Path(str(files("sengi")))
+    for primitive in (Points2(), Points3(), Segments2(), Segments3(), Triangles3(), PlanarQuads3()):
+        query = bind_nearest(bvh.IndexSpec(primitive), arithmetic=CFP32)
+        assert root / "geometry/native/space.h" in query.build_options.extra_build_dependencies
 
 
 def test_native_symbol_audit_rejects_an_unincluded_dependency(tmp_path):

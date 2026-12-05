@@ -10,6 +10,7 @@ from jax.typing import ArrayLike
 from numpy.typing import NDArray
 
 from sengi.geometry.boxes import box_contains_point
+from sengi.geometry.point_operations import SEGMENT_DISTANCE_HEADERS
 from sengi.geometry.space import Space3
 from sengi.geometry.packing import indexed_items, validate_finite
 from sengi.primitives.triangles import boundary
@@ -43,14 +44,14 @@ def bounds_of_item(item: TriangleItem3) -> tuple[wp.vec3, wp.vec3]:
 
 _REGION_HEADERS = package_headers(
     "primitives/triangles", "triangle_region.h",
-    dependencies=("geometry/native/polygon.h", "geometry/native/segment_distance.h"),
-)
+    dependencies=("geometry/native/polygon.h",),
+).merged(SEGMENT_DISTANCE_HEADERS)
 _DISTANCE_HEADERS = package_headers(
     "primitives/triangles", "triangle_nearest.h",
     dependencies=("primitives/triangles/native/triangle_distance.h", "geometry/native/polygon.h",
-                  "geometry/native/segment_distance.h", "geometry/native/box_distance.h",
+                  "geometry/native/box_distance.h",
                   "geometry/native/rounding.h"),
-)
+).merged(SEGMENT_DISTANCE_HEADERS)
 _RAY_HEADERS = package_headers(
     "primitives/triangles", "triangle_crossing.h",
     dependencies=("geometry/native/polygon_crossing.h", "geometry/native/ray_precision.h", "geometry/native/rays.h",
@@ -74,7 +75,7 @@ def _region(arithmetic):
         c = data.c[slot]
         return box_contains_point(c, lo, hi) or test(a, b, c, lo, hi)
 
-    return RegionIntersectionPolicy(as_warp_function(intersects), native=_REGION_HEADERS.merged(arithmetic.native))
+    return RegionIntersectionPolicy(as_warp_function(intersects), native=_REGION_HEADERS)
 
 
 def _euclidean(arithmetic):
@@ -98,7 +99,7 @@ def _euclidean(arithmetic):
 
     return EuclideanOps(wp.vec3, _SPACE.conservative_box_score, as_warp_function(candidate_at),
                         as_warp_function(candidate_item), point_finalizer(wp.vec3, TrianglesData3, wp.vec3),
-                        native=_DISTANCE_HEADERS.merged(arithmetic.native))
+                        native=_DISTANCE_HEADERS)
 
 
 def _ray(arithmetic):

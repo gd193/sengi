@@ -11,6 +11,7 @@ from numpy.typing import NDArray
 
 from sengi.geometry.boxes import box_contains_point
 from sengi.geometry.packing import array_bounds, indexed_items, validate_finite
+from sengi.geometry.point_operations import SEGMENT_DISTANCE_HEADERS
 from sengi.geometry.space import Space3
 from sengi.metrics.nearest import EuclideanOps, point_finalizer
 from sengi.primitives.planar_quads import boundary
@@ -63,7 +64,7 @@ def _euclidean(arithmetic):
 
     return EuclideanOps(wp.vec3, _SPACE.conservative_box_score, as_warp_function(candidate_at),
                         as_warp_function(candidate_item), point_finalizer(wp.vec3, PlanarQuadsData3, wp.vec3),
-                        native=_DISTANCE_HEADERS.merged(arithmetic.native))
+                        native=_DISTANCE_HEADERS)
 
 
 def _ray(arithmetic):
@@ -91,21 +92,20 @@ def _region(arithmetic):
                 or box_contains_point(item.c, lo, hi) or box_contains_point(item.d, lo, hi)
                 or test(item, lo, hi))
 
-    return RegionIntersectionPolicy(as_warp_function(intersects), native=_REGION_HEADERS.merged(arithmetic.native))
+    return RegionIntersectionPolicy(as_warp_function(intersects), native=_REGION_HEADERS)
 
 
 _DISTANCE_HEADERS = package_headers(
     "primitives/planar_quads", "planar_quad_distance.h",
     dependencies=("primitives/planar_quads/native/planar_quad.h",
                   "geometry/native/polygon.h",
-                  "geometry/native/box_distance.h", "geometry/native/rounding.h",
-                  "geometry/native/segment_distance.h"),
-)
+                  "geometry/native/box_distance.h", "geometry/native/rounding.h"),
+).merged(SEGMENT_DISTANCE_HEADERS)
 _REGION_HEADERS = package_headers(
     "primitives/planar_quads", "planar_quad_region.h",
     dependencies=("primitives/planar_quads/native/planar_quad.h",
-                  "geometry/native/polygon.h", "geometry/native/segment_distance.h"),
-)
+                  "geometry/native/polygon.h"),
+).merged(SEGMENT_DISTANCE_HEADERS)
 _SPACE = Space3()
 
 

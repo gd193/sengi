@@ -11,6 +11,7 @@ from numpy.typing import NDArray
 
 from sengi.metrics.nearest import EndpointOps, EuclideanOps, projected_euclidean
 from sengi.geometry.packing import array_bounds, indexed_items, validate_arrays, validate_finite
+from sengi.geometry.point_operations import SEGMENT_DISTANCE_HEADERS
 from sengi.geometry.space import Space2, Space3
 from sengi.primitives.segments.types import (
     SegmentItem2, SegmentItem3, SegmentsArrays2, SegmentsArrays3, SegmentsData2, SegmentsData3,
@@ -40,7 +41,6 @@ class _Binding(Generic[H, D, I, P]):
     region: CapabilityFamily[RegionIntersectionPolicy[D]]
 
 
-_SEGMENT_DISTANCE_HEADERS = package_headers("geometry", "segment_distance.h")
 _SEGMENT_REGION_HEADERS = package_headers("primitives/segments", "segment_region.h")
 
 
@@ -79,7 +79,7 @@ def _bind(space: SpaceSpec[P], Payload: Callable[..., H], Data: WarpType[D], Ite
         def closest(query: Vec, item: Item) -> Vec: ...
 
         return projected_euclidean(space, Data, load, closest, arithmetic=arithmetic,
-                                   native=_SEGMENT_DISTANCE_HEADERS)
+                                   native=SEGMENT_DISTANCE_HEADERS)
 
     return _Binding(Payload, Data, Item, as_warp_function(load), as_warp_function(bounds_of_item),
                     CapabilityFamily(euclidean), EndpointOps(as_warp_function(endpoints)),

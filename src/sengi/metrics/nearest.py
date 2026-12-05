@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar, runtime_check
 import warp as wp
 
 from sengi.util.precision import Arithmetic, FP32
+from sengi.geometry.point_operations import POINT_OPERATIONS_HEADERS, SEGMENT_DISTANCE_HEADERS
 from sengi.geometry.scalars import NAN_HEADERS, quiet_nan
 from sengi.metrics.robin import ROBIN_GEOMETRY, RobinGeometryDevicePrimitive, RobinGeometryOps, bind_euclidean_robin
 from sengi.warp.contracts import (
@@ -243,7 +244,7 @@ class EuclideanNormalPrimitive(
 
 
 _ANGULAR_HEADERS = package_headers("metrics", "angular.h").merged(FP32.native)
-_FEATURE_HEADERS = package_headers("metrics", "feature.h", dependencies=("geometry/native/segment_distance.h",)).merged(FP32.native)
+_FEATURE_HEADERS = package_headers("metrics", "feature.h").merged(SEGMENT_DISTANCE_HEADERS)
 
 
 @wp.func
@@ -298,13 +299,13 @@ def slot_evaluator(Query, Geometry, load, evaluate_item):
 
 def projected_euclidean(space, Geometry, load, closest, *, arithmetic: Arithmetic = FP32, native=None):
     """Adapt a point projection to the ordinary Euclidean score sequence."""
-    headers = merge_native_headers(resolve_native_headers(space), native, NAN_HEADERS, arithmetic.native)
+    headers = merge_native_headers(resolve_native_headers(space), native, NAN_HEADERS, POINT_OPERATIONS_HEADERS)
     return _projected_euclidean(space, Geometry, load, closest, headers, arithmetic, None)
 
 
 def point_euclidean(space, Geometry, load, closest, bounds, *, arithmetic: Arithmetic = FP32):
     """Score singleton items directly, using their bounds only on score overflow."""
-    headers = merge_native_headers(resolve_native_headers(space), NAN_HEADERS, arithmetic.native)
+    headers = merge_native_headers(resolve_native_headers(space), NAN_HEADERS, POINT_OPERATIONS_HEADERS)
     return _projected_euclidean(space, Geometry, load, closest, headers, arithmetic, bounds)
 
 

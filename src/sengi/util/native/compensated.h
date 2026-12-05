@@ -354,20 +354,6 @@ SENGI_PRECISION_INLINE float rounded_sqrt(Cfp32, float x) {
     return Cfp32::sqrt(x);
 }
 
-template <typename A, unsigned D, template <unsigned, typename> class Vector>
-SENGI_PRECISION_INLINE float rounded_squared_distance(const Vector<D, float> &a,
-                                                       const Vector<D, float> &b) {
-    // Match the directed box circuit's order in 3D (y, x, z). In FP32
-    // monotonicity at each rounding point puts this score above the
-    // directed box score. In CFP32, the <20u² relative error on a positive
-    // sum of squares is below half the smallest adjacent output spacing.
-    if constexpr (D == 2)
-        return round_value<Round::nearest>(A::squared_distance(lift2<Fp32>(a), lift2<Fp32>(b)));
-    else
-        return round_value<Round::nearest>(A::squared_distance(
-            PrecisionVec3<float>{a[1], a[0], a[2]}, PrecisionVec3<float>{b[1], b[0], b[2]}));
-}
-
 // Signed squared-distance comparison. Errors are bounded on
 // P = |x|^2 + |y|^2 + r^2 by gamma(4) or 20u^2, plus the input errors.
 template <typename A, typename V>

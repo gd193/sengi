@@ -13,7 +13,8 @@ from sengi.metrics.robin import CoefficientMeta, ConeGeometry, FlatSurfaceAssemb
 from sengi.metrics.nearest import AdjacentNormalOps, EndpointOps, EuclideanOps, point_euclidean, projected_euclidean
 from sengi.warp.contracts import CapabilityFamily, SpaceSpec, WarpFunction, WarpType, as_warp_function, warp_struct
 from sengi.warp.arrays import array_reader
-from sengi.util.headers import package_headers, resolve_native_headers
+from sengi.geometry.point_operations import SEGMENT_DISTANCE_HEADERS
+from sengi.util.headers import resolve_native_headers
 from sengi.bvh.device_tree import DeviceTree, TreeData
 
 
@@ -122,7 +123,6 @@ def indexed_silhouette(core, tree, feature_keys):
     return SilhouetteData(*(jnp.asarray(v) for v in arrays))
 
 
-_SEGMENT_DISTANCE_HEADERS = package_headers("geometry", "segment_distance.h")
 
 
 P = TypeVar("P")
@@ -183,7 +183,7 @@ def _bind_feature(space: SpaceSpec[P], edge_feature: bool) -> _FeatureBinding[P]
                 return project(query, a, b)
 
             return projected_euclidean(space, SilhouetteMeta, load, closest, arithmetic=arithmetic,
-                                       native=_SEGMENT_DISTANCE_HEADERS)
+                                       native=SEGMENT_DISTANCE_HEADERS)
         @wp.func
         def point(query: Vec, item: SilhouetteFeature):
             position, _ = endpoints(item)

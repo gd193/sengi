@@ -10,13 +10,13 @@ import warp as wp
 
 from sengi.metrics.nearest import AdjacentNormalOps, EndpointOps, projected_euclidean
 from sengi.geometry.packing import array_bounds, array_data, array_pack
+from sengi.geometry.point_operations import SEGMENT_DISTANCE_HEADERS
 from sengi.geometry.space import Space3
 from sengi.primitives.silhouette_edges.types import (
     SilhouetteEdgesArrays3, SilhouetteEdgesData3, SilhouetteItem3,
 )
 from sengi.warp.arrays import array_reader
 from sengi.warp.contracts import CapabilityFamily, as_warp_function
-from sengi.util.headers import package_headers
 
 
 _read_point = array_reader(wp.vec3)
@@ -42,7 +42,7 @@ def _euclidean(arithmetic):
     def closest(query: wp.vec3, item: SilhouetteItem3) -> wp.vec3: ...
 
     return projected_euclidean(_SPACE, SilhouetteEdgesData3, load, closest,
-                               arithmetic=arithmetic, native=_SEGMENT_DISTANCE_HEADERS)
+                               arithmetic=arithmetic, native=SEGMENT_DISTANCE_HEADERS)
 
 
 @wp.func
@@ -54,7 +54,6 @@ def normal_sides(item: SilhouetteItem3):
     return item.a, item.n0, item.n1
 
 _SPACE = Space3()
-_SEGMENT_DISTANCE_HEADERS = package_headers("geometry", "segment_distance.h")
 _PREPARE_DATA = array_data(SilhouetteEdgesArrays3, 3, 4, "silhouette_edges")
 
 

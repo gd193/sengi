@@ -28,7 +28,7 @@ struct PlanarQuadRobinGeometry {
         const auto lower = wp::min(wp::min(face.a, face.b), wp::min(face.c, face.d));
         const auto upper = wp::max(wp::max(face.a, face.b), wp::max(face.c, face.d));
         const auto point = bounded_planar_quad_projection<Cfp32>(p, face, lower, upper);
-        return Cfp32::squared_distance(lift3<Fp32>(p), lift3<Fp32>(point));
+        return point_distance2<Cfp32>(p, point);
     }
 };
 

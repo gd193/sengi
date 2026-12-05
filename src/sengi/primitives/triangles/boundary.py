@@ -13,6 +13,7 @@ from sengi.boundary.indexed import (
 )
 from sengi.metrics.robin import FlatSurface, FlatSurfaceAssembly, RobinGeometryOps
 from sengi.geometry.plane import facet_normals
+from sengi.geometry.point_operations import SEGMENT_DISTANCE_HEADERS
 from sengi.geometry.space import Space3
 from sengi.primitives.triangles.types import TrianglesArrays3, TrianglesData3, TriangleItem3
 from sengi.warp.contracts import CapabilityFamily, as_warp_function
@@ -22,7 +23,6 @@ from sengi.bvh.index import IndexSpec
 from sengi.boundary.sampling import MeasureOps
 from sengi.metrics.nearest import Silhouette
 from sengi.boundary.classification import ClassificationOps
-from sengi.util.precision import FP32
 from sengi.util.headers import package_headers
 
 
@@ -89,8 +89,8 @@ _ROBIN_HEADERS = package_headers(
     "primitives/triangles", "triangle_robin.h",
     dependencies=("primitives/triangles/native/triangle_nearest.h", "primitives/triangles/native/triangle_distance.h",
                   "geometry/native/box_distance.h", "geometry/native/rounding.h",
-                  "geometry/native/polygon.h", "geometry/native/segment_distance.h"),
-).merged(CONE_VISIBILITY_HEADERS, FP32.native)
+                  "geometry/native/polygon.h"),
+).merged(CONE_VISIBILITY_HEADERS, SEGMENT_DISTANCE_HEADERS)
 
 
 def _specialize_surface(assembly: FlatSurfaceAssembly):

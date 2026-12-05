@@ -7,6 +7,7 @@ from typing import Any, Generic, Protocol, TypeVar, runtime_checkable
 import warp as wp
 
 from sengi.util.precision import Arithmetic, FP32
+from sengi.geometry.point_operations import SEGMENT_DISTANCE_HEADERS
 from sengi.geometry.scalars import NAN_HEADERS, quiet_nan
 from sengi.bvh.device_tree import DeviceTree
 from sengi.warp.contracts import (
@@ -326,7 +327,7 @@ _CURVE_HEADERS = package_headers(
     "metrics", "curve_robin.h", dependencies=("geometry/native/box_distance.h", "geometry/native/rounding.h"),
 ).merged(FP32.native)
 
-_FEATURE_HEADERS = package_headers("metrics", "feature.h", dependencies=("geometry/native/segment_distance.h",)).merged(FP32.native)
+_FEATURE_HEADERS = package_headers("metrics", "feature.h").merged(SEGMENT_DISTANCE_HEADERS)
 
 
 @lru_cache(maxsize=None)

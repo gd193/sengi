@@ -10,12 +10,12 @@ from jax.typing import ArrayLike
 from numpy.typing import NDArray
 
 from sengi.geometry.packing import array_pack, validate_arrays, validate_finite
+from sengi.geometry.point_operations import POINT_OPERATIONS_HEADERS
 from sengi.geometry.space import Space2
 from sengi.metrics.nearest import EuclideanOps, point_finalizer, slot_evaluator
 from sengi.primitives.discs.types import DiscItem2, DiscsArrays2, DiscsData2
 from sengi.queries.domain import SingleRayOps
 from sengi.queries.region import RegionIntersectionPolicy
-from sengi.util.precision import FP32
 from sengi.util.headers import package_headers
 from sengi.warp.contracts import CapabilityFamily, Ray, WarpType, as_warp_function, warp_func
 
@@ -24,7 +24,7 @@ _SPACE = Space2()
 _HEADERS = package_headers(
     "primitives/discs", "disc.h",
     dependencies=("geometry/native/box_distance.h", "geometry/native/rounding.h"),
-).merged(FP32.native)
+).merged(POINT_OPERATIONS_HEADERS)
 
 
 @warp_func
@@ -58,7 +58,7 @@ def _euclidean(arithmetic):
         wp.vec2, _SPACE.conservative_box_score,
         as_warp_function(slot_evaluator(wp.vec2, DiscsData2, _load, evaluate)),
         evaluate, as_warp_function(point_finalizer(wp.vec2, DiscsData2, wp.vec2)),
-        native=_HEADERS.merged(_SPACE.native, arithmetic.native),
+        native=_HEADERS.merged(_SPACE.native),
     )
 
 

@@ -1,7 +1,7 @@
 #pragma once
 #include "builtin.h"
 #include "../../../geometry/native/box_distance.h"
-#include "../../../util/native/compensated.h"
+#include "../../../geometry/native/space.h"
 
 namespace bvh {
 

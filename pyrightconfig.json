@@ -2,6 +2,7 @@
   "include": [
     "src/sengi/warp/contracts.py",
     "src/sengi/util/precision.pyi",
+    "src/sengi/geometry/point_operations.py",
     "src/sengi/primitives/points/types.py",
     "src/sengi/primitives/discs/types.py",
     "src/sengi/primitives/segments/types.py",

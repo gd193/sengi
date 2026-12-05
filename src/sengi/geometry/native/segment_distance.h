@@ -1,6 +1,5 @@
 #pragma once
-#include "builtin.h"
-#include "../../util/native/compensated.h"
+#include "space.h"
 
 namespace bvh {
 
@@ -18,21 +17,16 @@ CUDA_CALLABLE inline Vector project_segment(Vector a, Vector b, Vector edge,
     return start ? vector_madd<A>(t, edge, a) : vector_madd<A>(A::neg(t), edge, b);
 }
 
-template <typename A, unsigned D>
-CUDA_CALLABLE inline wp::vec_t<D, float> closest_segment(wp::vec_t<D, float> p,
-                                                         wp::vec_t<D, float> a,
-                                                         wp::vec_t<D, float> b) {
-    if constexpr (D == 2) {
-        const auto pa = lift2<A>(a), pb = lift2<A>(b), query = lift2<A>(p);
-        const auto edge = vector_sub<A>(pb, pa);
-        return round_vector<wp::vec_t<D, float>>(project_segment<A>(pa, pb, edge,
-            A::dot2(vector_sub<A>(query, pa), edge), A::dot2(vector_sub<A>(pb, query), edge), A::dot2(edge, edge)));
-    } else {
-        const auto pa = lift3<A>(a), pb = lift3<A>(b), query = lift3<A>(p);
-        const auto edge = vector_sub<A>(pb, pa);
-        return round_vector<wp::vec_t<D, float>>(project_segment<A>(pa, pb, edge,
-            A::dot3(vector_sub<A>(query, pa), edge), A::dot3(vector_sub<A>(pb, query), edge), A::dot3(edge, edge)));
-    }
+template <typename A, typename Point>
+CUDA_CALLABLE inline Point closest_segment(Point p, Point a, Point b) {
+    using Space = decltype(point_operations(p));
+    const auto pa = Space::template lift<A>(a), pb = Space::template lift<A>(b);
+    const auto query = Space::template lift<A>(p);
+    const auto edge = vector_sub<A>(pb, pa);
+    return round_vector<Point>(project_segment<A>(pa, pb, edge,
+        Space::template dot<A>(vector_sub<A>(query, pa), edge),
+        Space::template dot<A>(vector_sub<A>(pb, query), edge),
+        Space::template dot<A>(edge, edge)));
 }
 
 } // namespace bvh

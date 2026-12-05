@@ -31,7 +31,7 @@ struct TriangleRobinGeometry {
         const auto lower = wp::min(face.a, wp::min(face.b, face.c));
         const auto upper = wp::max(face.a, wp::max(face.b, face.c));
         const auto point = bounded_triangle_projection<Cfp32>(p, face.a, face.b, face.c, lower, upper);
-        return Cfp32::squared_distance(lift3<Fp32>(p), lift3<Fp32>(point));
+        return point_distance2<Cfp32>(p, point);
     }
 };
 

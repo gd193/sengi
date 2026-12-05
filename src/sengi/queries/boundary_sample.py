@@ -6,6 +6,7 @@ from typing import Any, Generic, TypeVar
 import jax.numpy as jnp
 import warp as wp
 
+from sengi.geometry.point_operations import POINT_OPERATIONS_HEADERS
 from sengi.util.precision import Arithmetic, FP32, normalize_arithmetic
 from sengi.boundary.sampling import MEASURE, SamplingMeta
 from sengi.bvh.device_tree import DeviceTree
@@ -60,7 +61,7 @@ def _ball_region(primitive, arithmetic):
         return point_score(query, point) <= score_cap(radius)
 
     return RegionOps(Vec, space.point_shape, valid, overlaps, contains,
-                     merge_native_headers(resolve_native_headers(space), arithmetic.native))
+                     merge_native_headers(resolve_native_headers(space), POINT_OPERATIONS_HEADERS))
 
 
 @dataclass(frozen=True)
