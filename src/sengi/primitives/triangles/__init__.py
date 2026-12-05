@@ -74,7 +74,7 @@ def _region(arithmetic):
         c = data.c[slot]
         return box_contains_point(c, lo, hi) or test(a, b, c, lo, hi)
 
-    return RegionIntersectionPolicy(as_warp_function(intersects), native=_REGION_HEADERS)
+    return RegionIntersectionPolicy(as_warp_function(intersects), native=_REGION_HEADERS.merged(arithmetic.native))
 
 
 def _euclidean(arithmetic):

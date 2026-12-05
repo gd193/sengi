@@ -22,6 +22,7 @@ from sengi.bvh.index import IndexSpec
 from sengi.boundary.sampling import MeasureOps
 from sengi.metrics.nearest import Silhouette
 from sengi.boundary.classification import ClassificationOps
+from sengi.util.precision import FP32
 from sengi.util.headers import package_headers
 
 
@@ -89,7 +90,7 @@ _ROBIN_HEADERS = package_headers(
     dependencies=("primitives/triangles/native/triangle_nearest.h", "primitives/triangles/native/triangle_distance.h",
                   "geometry/native/box_distance.h", "geometry/native/rounding.h",
                   "geometry/native/polygon.h", "geometry/native/segment_distance.h"),
-).merged(CONE_VISIBILITY_HEADERS)
+).merged(CONE_VISIBILITY_HEADERS, FP32.native)
 
 
 def _specialize_surface(assembly: FlatSurfaceAssembly):

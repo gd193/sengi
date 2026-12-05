@@ -21,6 +21,7 @@ from sengi.metrics.nearest import Silhouette
 from sengi.metrics.robin import FlatSurface, FlatSurfaceAssembly, RobinGeometryOps
 from sengi.primitives.planar_quads.types import PlanarQuadItem3, PlanarQuadsArrays3, PlanarQuadsData3
 from sengi.warp.contracts import CapabilityFamily, as_warp_function
+from sengi.util.precision import FP32
 from sengi.util.headers import package_headers
 
 
@@ -97,7 +98,7 @@ _ROBIN_HEADERS = package_headers(
                   "primitives/planar_quads/native/planar_quad.h", "geometry/native/polygon.h",
                   "geometry/native/box_distance.h", "geometry/native/rounding.h",
                   "geometry/native/segment_distance.h"),
-).merged(CONE_VISIBILITY_HEADERS)
+).merged(CONE_VISIBILITY_HEADERS, FP32.native)
 
 _CONNECTIVITY = Connectivity[PlanarQuadsArrays3](
     lambda data: data.vertices, lambda data: data.indices, lambda data: data.vertices, lambda data: data.indices,

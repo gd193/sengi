@@ -6,7 +6,7 @@ from typing import Any, Generic, Protocol, TypeVar, runtime_checkable
 
 import warp as wp
 
-from sengi.util.precision import Arithmetic
+from sengi.util.precision import Arithmetic, FP32
 from sengi.geometry.scalars import NAN_HEADERS, quiet_nan
 from sengi.bvh.device_tree import DeviceTree
 from sengi.warp.contracts import (
@@ -320,13 +320,13 @@ _SURFACE_HEADERS = package_headers(
         "geometry/native/scalars.h",
         "geometry/native/cone_height.h",
     ),
-)
+).merged(FP32.native)
 _CONE_HEADERS = package_headers("geometry", "cone_height.h")
 _CURVE_HEADERS = package_headers(
     "metrics", "curve_robin.h", dependencies=("geometry/native/box_distance.h", "geometry/native/rounding.h"),
-)
+).merged(FP32.native)
 
-_FEATURE_HEADERS = package_headers("metrics", "feature.h", dependencies=("geometry/native/segment_distance.h",))
+_FEATURE_HEADERS = package_headers("metrics", "feature.h", dependencies=("geometry/native/segment_distance.h",)).merged(FP32.native)
 
 
 @lru_cache(maxsize=None)
@@ -385,7 +385,7 @@ def bind_euclidean_robin(primitive, nearest, geometry, arithmetic: Arithmetic):
         leaf = RangeLeaf(bound_range, native)
 
     feature = GeometryFeature(feature_bound, geometry.feature_points,
-                              merge_native_headers(_FEATURE_HEADERS, geometry_native, space_native, arithmetic.native))
+                              merge_native_headers(_FEATURE_HEADERS, geometry_native, space_native))
     return RobinOps(Vec, space.point_shape, geometry.core_type, geometry.feature_type, geometry.references,
                     valid, node, leaf, feature,
                     ConvertedScores(nearest.to_score, nearest.to_distance, nearest_native))
@@ -465,6 +465,6 @@ def _planar_curve_robin(geometry, primitive, nearest, coarse, cone, arithmetic):
                           native=merge_native_headers(_CONE_HEADERS, resolve_native_headers(cone), coarse.native,
                                                       resolve_native_headers(primitive.space))),
         RangeLeaf(as_warp_function(bound_range), merge_native_headers(
-            resolve_native_headers(geometry), resolve_native_headers(nearest), _CURVE_HEADERS, NAN_HEADERS, arithmetic.native)),
+            resolve_native_headers(geometry), resolve_native_headers(nearest), _CURVE_HEADERS, NAN_HEADERS)),
     )
 

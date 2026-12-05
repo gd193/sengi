@@ -242,8 +242,8 @@ class EuclideanNormalPrimitive(
     """Host-packable Euclidean geometry with adjacent normals."""
 
 
-_ANGULAR_HEADERS = package_headers("metrics", "angular.h")
-_FEATURE_HEADERS = package_headers("metrics", "feature.h", dependencies=("geometry/native/segment_distance.h",))
+_ANGULAR_HEADERS = package_headers("metrics", "angular.h").merged(FP32.native)
+_FEATURE_HEADERS = package_headers("metrics", "feature.h", dependencies=("geometry/native/segment_distance.h",)).merged(FP32.native)
 
 
 @wp.func
@@ -506,7 +506,7 @@ def _bind_angular(primitive, ops, arithmetic):
                      _identity_score, _identity_score,
                      traversal_hints=TraversalHints(), item_cull=(ItemCull(cull_limit),),
                      viewpoint=(Viewpoint(viewpoint, space_native),),
-                     native=merge_native_headers(_ANGULAR_HEADERS, arithmetic.native, resolve_native_headers(ops), space_native,
+                     native=merge_native_headers(_ANGULAR_HEADERS, resolve_native_headers(ops), space_native,
                                                  resolve_native_headers(primitive)))
 
 
@@ -553,6 +553,6 @@ def _bind_silhouette(ops, context, arithmetic):
         anchor, n0, n1 = wp.static(normal_sides)(item)
         return visible(wp.static(viewpoint)(query), anchor, n0, n1)
 
-    accepts.native = merge_native_headers(resolve_native_headers(ops), _FEATURE_HEADERS, arithmetic.native,
+    accepts.native = merge_native_headers(resolve_native_headers(ops), _FEATURE_HEADERS,
                                           resolve_native_headers(context.viewpoint[0]))
     return accepts

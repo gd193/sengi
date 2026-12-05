@@ -15,6 +15,7 @@ from sengi.metrics.nearest import EuclideanOps, point_finalizer, slot_evaluator
 from sengi.primitives.discs.types import DiscItem2, DiscsArrays2, DiscsData2
 from sengi.queries.domain import SingleRayOps
 from sengi.queries.region import RegionIntersectionPolicy
+from sengi.util.precision import FP32
 from sengi.util.headers import package_headers
 from sengi.warp.contracts import CapabilityFamily, Ray, WarpType, as_warp_function, warp_func
 
@@ -23,7 +24,7 @@ _SPACE = Space2()
 _HEADERS = package_headers(
     "primitives/discs", "disc.h",
     dependencies=("geometry/native/box_distance.h", "geometry/native/rounding.h"),
-)
+).merged(FP32.native)
 
 
 @warp_func
@@ -69,7 +70,7 @@ def _region(arithmetic):
     def region(data: DiscsData2, slot: int, lo: wp.vec3, hi: wp.vec3) -> bool:
         return intersects(_load(data, slot), lo, hi)
 
-    return RegionIntersectionPolicy(region, native=_HEADERS.merged(arithmetic.native))
+    return RegionIntersectionPolicy(region, native=_HEADERS)
 
 
 def _ray(arithmetic):
@@ -81,7 +82,7 @@ def _ray(arithmetic):
                   half_open: bool, store_times: bool) -> wp.vec2:
         return crossing(ray, _load(data, slot), minimum, maximum, store_times)
 
-    return SingleRayOps(intersect, native=_HEADERS.merged(arithmetic.native))
+    return SingleRayOps(intersect, native=_HEADERS)
 
 
 def _host_outward(centers: NDArray[np.float64], offsets: NDArray[np.float64],

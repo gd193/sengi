@@ -72,7 +72,7 @@ def _bind(space: SpaceSpec[P], Payload: Callable[..., H], Data: WarpType[D], Ite
         def intersects(data: Data, slot: int, lo: wp.vec3, hi: wp.vec3) -> bool:
             return test(embed(read_point(data.a, slot)), embed(read_point(data.b, slot)), lo, hi)
 
-        return RegionIntersectionPolicy(as_warp_function(intersects), native=_SEGMENT_REGION_HEADERS)
+        return RegionIntersectionPolicy(as_warp_function(intersects), native=_SEGMENT_REGION_HEADERS.merged(arithmetic.native))
 
     def euclidean(arithmetic):
         @wp.func_native(f"return bvh::closest_segment<{arithmetic.native_type}>(query, item.a, item.b);")

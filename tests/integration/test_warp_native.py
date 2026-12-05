@@ -1,5 +1,5 @@
 """Native build requirements follow their owning query components."""
-from sengi.util.precision import Arithmetic, FP32
+from sengi.util.precision import Arithmetic, CFP32, FP32
 from dataclasses import dataclass, field, is_dataclass, replace
 import gc
 from importlib.resources import files
@@ -28,6 +28,7 @@ from sengi.geometry.space import Space2, Space3
 from sengi.metrics.nearest import Angular, Euclidean, EuclideanRobinPrimitiveSpec, PredicateContext, Silhouette, projected_euclidean
 from sengi.primitives.points.types import PointsData3
 from sengi.primitives.points.types import PointItem3
+from sengi.primitives.discs import Discs2
 from sengi.primitives.points import Points2, Points3
 from sengi.primitives.segments import Segments2, Segments3
 from sengi.primitives.silhouette_edges import SilhouetteEdges3
@@ -156,6 +157,17 @@ def _audit_native_symbols(record, callbacks, query_type=None, item_type=None):
             assert re.search(rf"\b{symbol}\b", source), (
                 f"{type(record).__name__} does not declare the header for {symbol}"
             )
+
+
+@pytest.mark.parametrize("provider", [
+    Segments2().region.specialize(CFP32), Triangles3().region.specialize(CFP32),
+    Discs2(), Angular(), Triangles3().robin_geometry.model, PlanarQuads3().robin_geometry.model,
+], ids=["segment-region", "triangle-region", "disc", "angular", "triangle-robin", "quad-robin"])
+def test_standalone_native_providers_declare_precision_dependencies(provider):
+    native = resolve_native_headers(provider)
+    assert native is not None
+    required = set(CFP32.native.to_build_options().extra_build_dependencies)
+    assert required <= set(native.to_build_options().extra_build_dependencies)
 
 
 def test_native_symbol_audit_rejects_an_unincluded_dependency(tmp_path):
