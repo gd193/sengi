@@ -174,3 +174,20 @@ def test_control_samples_resolve_the_drift_threshold():
     with pytest.raises(ValueError, match="at least 1 ms"):
         control_record([0.011, 0.009], metadata)
     assert control_record([0.011, 0.01], metadata)["launches"] == 100
+
+
+def test_changed_rejects_scope_from_other_arithmetic(tmp_path):
+    from types import SimpleNamespace
+    from benchmarks.results import file_hash, write_json
+
+    state = tmp_path / "tree" / "env" / "changed" / "base" / "manifest"
+    state.mkdir(parents=True)
+    hardware = {"cuda_toolkit": [13, 4]}
+    candidate = {"hardware": hardware, "cases": {}, "kernels": {}, "plan": {}}
+    write_json(state / "codegen-cfp32.json", candidate | {"arithmetic": "cfp32"})
+    snapshot = tmp_path / "fp32-scope.json"
+    write_json(snapshot, candidate | {"arithmetic": "fp32"})
+    args = SimpleNamespace(arithmetic="cfp32", force_drift=False, scope_from=snapshot, codegen_only=False)
+    base = {"commit": "base", "codegen": candidate}
+    with pytest.raises(ValueError, match="scope snapshot.*arithmetic"):
+        changed._compare(args, base, tmp_path, {}, None, tmp_path, 0., state, "runs-3-cfp32", file_hash(snapshot))

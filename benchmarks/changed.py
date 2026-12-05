@@ -591,6 +591,14 @@ def _compare(args, base, path, baseline_env, binaries, staging, started, state, 
             _report(args.output, previous)
         return previous["summary"]["exit_status"]
 
+    scope_base = base["codegen"]
+    if scope_snapshot:
+        scope_base = json.loads(args.scope_from.read_text())
+        if file_hash(args.scope_from) != scope_snapshot:
+            raise ValueError("the codegen scope snapshot changed during measurement")
+        if scope_base.get("arithmetic") != args.arithmetic:
+            raise ValueError(f"the codegen scope snapshot does not declare {args.arithmetic} arithmetic")
+
     codegen_file = state / f"codegen-{args.arithmetic}.json"
     if codegen_file.is_file():
         current = json.loads(codegen_file.read_text())
@@ -604,13 +612,8 @@ def _compare(args, base, path, baseline_env, binaries, staging, started, state, 
     if current["hardware"]["cuda_toolkit"] != base["codegen"]["hardware"]["cuda_toolkit"]:
         raise ValueError("the candidate Warp CUDA toolkit differs from the baseline")
     changes = _changes(base["codegen"], current)
-    scope_base = base["codegen"]
-    if scope_snapshot:
-        scope_base = json.loads(args.scope_from.read_text())
-        if file_hash(args.scope_from) != scope_snapshot:
-            raise ValueError("the codegen scope snapshot changed during measurement")
-        if scope_base["hardware"] != current["hardware"]:
-            raise ValueError("the codegen scope snapshot uses different hardware or CUDA")
+    if scope_snapshot and scope_base["hardware"] != current["hardware"]:
+        raise ValueError("the codegen scope snapshot uses different hardware or CUDA")
     old_cases, old_kernels = scope_base["cases"], scope_base["kernels"]
     in_scope = {
         cid: current["plan"][cid]

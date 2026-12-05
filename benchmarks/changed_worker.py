@@ -195,6 +195,7 @@ def main():
             for cid, (case, primitive, _, adapters) in jobs.items() if not adapters["sengi"]
         }
         result["hardware"] = runner.hardware(options.device)
+        result["arithmetic"] = options.arithmetic
     elif mode == "fixtures":
         result = {"cases": fixture_digests(config["cases"], options)}
     elif mode == "controls":
