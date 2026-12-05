@@ -23,6 +23,11 @@ from sengi.warp.arrays import array_reader, store_array, validate_device_array
 _names = count()
 
 
+def _query_module_options(build: wp.ModuleBuildOptions) -> dict[str, Any]:
+    # approved by Eric Volkmann, 2026-12-05
+    return {"extra_build_options": build, "fast_math": True}
+
+
 @dataclass(frozen=True)
 class TraversalABI:
     """Warp tree schema and native options supplied by the traversal engine."""
@@ -45,6 +50,11 @@ class BoundQuery:
     device: Any = field(kw_only=True)
     build_options: wp.ModuleBuildOptions = field(kw_only=True, repr=False)
     components: tuple[tuple[str, str], ...] = field(default=(), kw_only=True)
+
+    @property
+    def module_options(self) -> dict[str, Any]:
+        """Warp module options shared by array and caller-owned kernels."""
+        return _query_module_options(self.build_options)
 
     def describe(self) -> dict[str, object]:
         """Describe the selected host-side composition without compiling it."""
@@ -101,8 +111,7 @@ def array_kernel(name, arguments, body, bindings, *, build):
     namespace.update({f"T{i}": value for i, (_, value) in enumerate(arguments)})
     exec(compile(source, filename, "exec"), namespace)
     return wp.kernel(module="unique", enable_backward=False,
-                     # approved by Eric Volkmann, 2026-12-05
-                     module_options={"extra_build_options": build, "fast_math": True})(namespace[name])
+                     module_options=_query_module_options(build))(namespace[name])
 
 
 def struct_arguments(prefix, struct_type):

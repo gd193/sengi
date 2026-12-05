@@ -307,7 +307,7 @@ def test_nearest_and_static_knn_inside_custom_kernel(k, coordinates, tmp_path):
     configure_query_kernel(kernel, nearest, knn, other)
     assert first == kernel.module.get_module_hash()
     configured = wp.get_module_options(kernel.module)
-    assert not configured["fast_math"]
+    assert configured["fast_math"]
     assert header in configured["extra_build_options"].extra_build_dependencies
     assert (
         '#include "user_query.h"'

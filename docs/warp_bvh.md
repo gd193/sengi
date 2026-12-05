@@ -110,8 +110,9 @@ and one per axis in 3D compared with exact quantization.
 Every standard query binder accepts `arithmetic=FP32` or `arithmetic=CFP32`
 from `sengi.util.precision`. The default is `FP32`. The choice specializes the
 kernel at bind time and appears in `query.describe()["components"]`. The
-same index supports both modes. Caller-owned Warp kernels receive the selected
-native requirements through `configure_query_kernel`.
+same index supports both modes. `configure_query_kernel` applies the bound
+query's native requirements and CUDA fast-math setting to caller-owned Warp
+kernels.
 
 `FP32` uses normal binary32 arithmetic with FMA contraction allowed.
 A rounded add, multiply, or FMA has unit roundoff `u = 2^-24` in normal

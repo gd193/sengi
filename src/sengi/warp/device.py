@@ -7,6 +7,7 @@ from weakref import WeakKeyDictionary
 import warp as wp
 
 from sengi.util.headers import merge_native_options
+from sengi.warp.launch import BoundQuery
 
 
 _registrations = WeakKeyDictionary()
@@ -66,11 +67,13 @@ def _caller_options(current, caller, required) -> wp.ModuleBuildOptions:
 
 
 def configure_query_kernel(kernel: wp.Kernel, *items: BuildOptionsProvider) -> wp.Kernel:
-    """Merge native build requirements before compiling a custom Warp kernel.
+    """Apply native and compiler requirements before compiling a custom Warp kernel.
 
     Pass every bound query and traversal used by the module, including
     indirect calls. A new registration replaces the previous requirements.
-    Existing include paths, dependencies, preambles and compiler flags survive.
+    Bound queries require CUDA fast math. A registration with traversals
+    alone restores the caller's fast-math setting. Other compiler flags,
+    include paths, dependencies and preambles are preserved.
     This configures the module on the host before compilation, launch or data transfer.
     """
     if not isinstance(kernel, wp.Kernel):
@@ -81,7 +84,8 @@ def configure_query_kernel(kernel: wp.Kernel, *items: BuildOptionsProvider) -> w
         module = kernel.module
         options = wp.get_module_options(module)
         current = options.get("extra_build_options") or wp.ModuleBuildOptions()
-        caller, registered = _registrations.get(module, (current, wp.ModuleBuildOptions()))
+        caller, registered, caller_fast_math = _registrations.get(
+            module, (current, wp.ModuleBuildOptions(), None))
         own = _caller_options(current, caller, registered)
         requirements = merge_native_options(wp.ModuleBuildOptions(), *(item.build_options for item in items))
         requirements.extra_cpu_preamble = _marked_preamble(
@@ -95,6 +99,15 @@ def configure_query_kernel(kernel: wp.Kernel, *items: BuildOptionsProvider) -> w
         build.extra_cuda_preamble = _replace_preamble(
             current.extra_cuda_preamble, caller.extra_cuda_preamble, registered.extra_cuda_preamble,
             requirements.extra_cuda_preamble)
-        wp.set_module_options({"extra_build_options": build}, module=module)
-        _registrations[module] = own.merged(), requirements.merged()
+        query = next((item for item in items if isinstance(item, BoundQuery)), None)
+        module_options: dict[str, object] = {"extra_build_options": build}
+        if query is not None:
+            if caller_fast_math is None or not options["fast_math"]:
+                caller_fast_math = options["fast_math"]
+            module_options = query.module_options | module_options
+        elif caller_fast_math is not None:
+            module_options["fast_math"] = caller_fast_math and options["fast_math"]
+            caller_fast_math = None
+        wp.set_module_options(module_options, module=module)
+        _registrations[module] = own.merged(), requirements.merged(), caller_fast_math
     return kernel
