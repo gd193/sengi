@@ -1,6 +1,5 @@
 #pragma once
 #include "../../../geometry/native/polygon_crossing.h"
-#include "../../../geometry/native/ray_precision.h"
 
 namespace bvh {
 
@@ -49,7 +48,7 @@ CUDA_CALLABLE inline wp::vec2 triangle_crossing(const Ray &ray, float minimum, f
 
     const auto lower = wp::min(a0, wp::min(b0, c0));
     const auto upper = wp::max(a0, wp::max(b0, c0));
-    const float time = weighted_ray_time<A>({w.x, w.y, w.z}, {a.z, b.z, c.z}, ray.dominant_direction);
+    const float time = weighted_ray_time<A>({w.x, w.y, w.z}, {a.z, b.z, c.z}, ray.frame_direction[2]);
     return clipped_ray_crossing<3>(ray, lower - ray.origin, upper - ray.origin, time, minimum, maximum, store_times);
 }
 

@@ -84,9 +84,10 @@ def test_triangle_projected_edge_error(arithmetic):
         wp.launch(evaluate, len(a), inputs=[wp.array(a, dtype=wp.vec2), wp.array(b, dtype=wp.vec2)],
                   outputs=[output])
         e, reversed_e = output.numpy().T
+    np.testing.assert_array_equal(e, -reversed_e)
     if arithmetic is FP32:
-        # A contracted product need not round the same way after
-        # reversing the endpoints. Both evaluations have the same bound.
+        # The rounded products can tie even when the exact edge is nonzero.
+        np.testing.assert_array_equal(e[:2], [0., 0.])
         xy = a[:, 0].astype(np.float64) * b[:, 1]
         yx = a[:, 1].astype(np.float64) * b[:, 0]
         exact = xy - yx
@@ -95,7 +96,6 @@ def test_triangle_projected_edge_error(arithmetic):
         assert np.all(np.abs(reversed_e + exact) <= bound)
     else:
         np.testing.assert_array_equal(e[:2], [k*k/4, 0.])
-        np.testing.assert_array_equal(e, -reversed_e)
 
 
 def _gamma(n):
@@ -832,11 +832,10 @@ def test_near_parallel_segment_endpoints_match_brute_force(builder, reverse, tra
 
 @_CUDA_REQUIRED
 @pytest.mark.parametrize("builder", ["sah", "lbvh"])
-def test_first_ray_box_subnormal_reciprocal_admits_point_caps(builder):
-    # The dominant reciprocal is subnormal. Make the projected area
-    # small enough that the separate time quotient stays in range.
-    direction = np.float32([3.4e38, 1.7e38, 0])
-    assert 0. < 1. / float(direction[0]) < np.finfo(np.float32).tiny
+def test_first_ray_box_large_direction_admits_point_caps(builder):
+    # Exercise a large direction with a normal reciprocal. Keep the
+    # projected area small enough for the time quotient to stay in range.
+    direction = np.float32([2.**125, 2.**124, 0])
     x = np.float32([1e5, 1.01e5, 1.02e5])
     triangles = np.float32([
         [[z, .5*z-.0625, -.5], [z, .5*z+.0625, -.5], [z, .5*z, 1.]]

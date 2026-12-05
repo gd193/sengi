@@ -42,6 +42,10 @@ def _minor(a, b, i, j):
     return f"({a[i]} * {b[j]} - {a[j]} * {b[i]})"
 
 
+def _cross2(a, b):
+    return f"(fmaf({a[0]}, {b[1]}, 0.0f) - fmaf({a[1]}, {b[0]}, 0.0f))"
+
+
 def _cross(a, b):
     return [_minor(a, b, i, j) for i, j in ((1, 2), (2, 0), (0, 1))]
 
@@ -83,7 +87,7 @@ def _scalar_det(n, orient):
     else:
         rows = [variables[i*n:(i+1)*n] for i in range(n)]
     if n == 2:
-        return _lambda(statements, _minor(rows[0], rows[1], 0, 1))
+        return _lambda(statements, _cross2(rows[0], rows[1]))
     a, b, c = rows
     statements.extend(_bind("xyz", _cross(a, b)))
     return _lambda(statements,
@@ -140,7 +144,7 @@ def _vector_ops():
                         scalar="squared_distance",
                         compensated=f"bvh::Cfp32::squared_distance({args})")
         if n == 2:
-            yield _policies("C", "cross2", args, _minor(_words(0, n), _words(n, n), 0, 1))
+            yield _policies("C", "cross2", args, _cross2(_words(0, n), _words(n, n)))
         else:
             cross = ", ".join(_cross(_words(0, n), _words(n, n)))
             yield _policies("C", "cross3", args, f"bvh::PrecisionVec3<float>{{{cross}}}")

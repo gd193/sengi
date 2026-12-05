@@ -161,6 +161,8 @@ computed hit time. Reported times use float32.
 Triangles and planar quads test projected edge determinants in the
 dominant-axis ray frame. Segments test the two projected endpoint sides.
 Incident elements transform shared vertices using the same operations.
+FP32 rounds both edge products before subtraction so reversing an edge
+reverses its computed sign.
 First and any include computed zero edges. Count and all apply the
 top-left rule to zero polygon edges and assign a zero segment endpoint
 to the segment with the other side positive. Mixed polygon edge signs or
@@ -176,27 +178,18 @@ before division and output rounding. This bound grows near parallel rays.
 Clamping to the independently padded primitive AABB can decrease the
 time error. Successful stored times lie in the closed interval.
 
-The clamp uses the same translated-coordinate slab endpoints as interval
-traversal. It expands each finite endpoint by `8u |endpoint| + 1e-37`.
-Both endpoint maps are monotone, so containment of the primitive AABB in a
-node AABB preserves the padded interval. At an eligible time, any
-unexpanded node entry above the time or exit below it comes from a slab
-endpoint. The interval traversal's allowance of
-`16u max(|enter|, |leave|) + 1e-37` on each side covers the clamp's
-expansion and its rounding.
+The clamp multiplies translated slab endpoints by the prepared inverse
+direction. Parallel slabs use containment. It expands each finite endpoint by
+`8u |endpoint| + 1e-37`. Both endpoint maps are monotone, so containment
+of the primitive AABB in a node AABB preserves the padded interval. The
+interval traversal allows `16u max(|enter|, |leave|) + 1e-37` on each side.
 
-Ray preparation computes one reciprocal per direction component.
-Traversal and primitive clipping reuse these values with subnormal
-reciprocals preserved. For a finite direction, rounding its reciprocal
-contributes at most `4u` relative error, including subnormal reciprocals.
-Multiplication and division contribute at most `u` each for normal
-results. Together with the clamp's `8u` and rounding of the expansion,
-this gives less than `16u` relative error per endpoint. When `enter > leave`
-in a forward query, the combined relative allowance is bounded by
-`32u enter`. The first-hit test allows `36u enter + 2.1e-37` to cover both
-endpoint allowances and the comparison's rounding. The absolute terms
-cover rounding near zero. Parallel slabs use containment, and traversal
-conservatively admits boxes on endpoint overflow.
+Ray preparation computes the shear and inverse direction once. The shared
+traversal selects its inverse path for ordinary nonzero directions. The normal-range
+endpoint error includes coordinate subtraction, reciprocal and product
+rounding. The 3D first-hit test allows `36u enter + 2.1e-37` across both
+endpoints. Traversal conservatively admits boxes on endpoint overflow. Fast math may flush subnormal
+reciprocals and intermediates.
 
 Ray origins and directions must have matching batch shapes. Ray interval
 bounds and excluded face IDs broadcast over that shape.

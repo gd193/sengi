@@ -1,7 +1,6 @@
 #pragma once
 #include "builtin.h"
 #include "scalars.h"
-#include "../../util/native/compensated.h"
 
 namespace bvh {
 
@@ -11,85 +10,31 @@ namespace bvh {
 CUDA_CALLABLE inline wp::vec2 ray_interval(float enter, float leave, float minimum) {
     const float magnitude = wp::max(wp::abs(enter), wp::abs(leave));
     const bool finite = wp::isfinite(magnitude);
-    // Both endpoints can include subtraction and up to two ulps of
-    // reciprocal or division error. Padding covers both rounded ends.
-    const float padding = 0x1p-20f * magnitude + 1.e-37f;
+    const float padding = 9.5367431640625e-7f * magnitude + 1.e-37f;
     const float padded_enter = enter - padding;
     return wp::vec2(finite ? padded_enter : minimum,
                     !finite || padded_enter <= leave + padding ? 1.f : 0.f);
 }
 
-CUDA_CALLABLE inline wp::vec3 prepare_ray_inverse(const wp::vec3 &direction) {
-    const auto inverse = [](float d) {
-        return wp::abs(d) > 0x1p126f ? precision_detail::reciprocal_preserve_subnormal(d) : 1.f / d;
-    };
-    const wp::vec3 values(inverse(direction[0]), inverse(direction[1]), inverse(direction[2]));
-    #pragma unroll
-    for (int axis = 0; axis < 3; ++axis)
-        if (direction[axis] != 0.f && !wp::isfinite(values[axis]))
-            return wp::vec3(quiet_nan());
-    return values;
-}
-
-template <typename V>
-CUDA_CALLABLE inline PrecisionVec3<V> ray_frame(PrecisionVec3<V> v, int axis) {
-    if (axis == 0)
-        return {v.y, v.z, v.x};
-    if (axis == 1)
-        return {v.z, v.x, v.y};
-    return v;
-}
-
-template <int D, class Ray>
-CUDA_CALLABLE inline wp::vec2 ray_shear(const Ray &ray) {
-    const int axis = ray.dominant_axis;
-    const float inverse = axis == 0 ? ray.inverse[0] : axis == 1 ? ray.inverse[1] : ray.inverse[2];
-    const auto slope = [&](float numerator) {
-        return wp::isnan(inverse) ? precision_detail::fdiv_rn(numerator, ray.dominant_direction)
-                                  : precision_detail::multiply_preserve_subnormal(numerator, inverse);
-    };
-    if constexpr (D == 2) {
-        // The planar frame stores its only transverse slope first.
-        return wp::vec2(slope(axis == 0 ? ray.direction[1] : ray.direction[0]), 0.f);
-    } else {
-        const auto frame = ray_frame(lift3<Fp32>(ray.direction), axis);
-        return wp::vec2(slope(frame.x), slope(frame.y));
-    }
-}
-
-template <int D>
-CUDA_CALLABLE inline wp::vec_t<D, float> ray_components(const wp::vec3 &v) {
-    if constexpr (D == 2)
-        return wp::vec2(v[0], v[1]);
-    else
-        return v;
-}
-
-template <int D, bool Divide>
-CUDA_CALLABLE inline wp::vec3 ray_slabs(wp::vec_t<D, float> components,
-                                       wp::vec_t<D, float> lower, wp::vec_t<D, float> upper,
+template <int D, bool Divide, bool CheckParallel = Divide>
+CUDA_CALLABLE inline wp::vec3 ray_slabs(const wp::vec3 &origin, const wp::vec3 &components,
+                                       const wp::vec3 &lower, const wp::vec3 &upper,
                                        float enter, float leave) {
     for (int axis = 0; axis < D; ++axis) {
         const float component = components[axis];
-        if constexpr (Divide) {
-            if (component == 0.f) {
-                if (lower[axis] > 0.f || upper[axis] < 0.f)
+        if constexpr (CheckParallel) {
+            if (Divide ? component == 0.f : !wp::isfinite(component)) {
+                if (origin[axis] < lower[axis] || origin[axis] > upper[axis])
                     return wp::vec3(enter, leave, 0.f);
                 continue;
             }
         }
-        const float lo = lower[axis], hi = upper[axis];
-        const float t0 = Divide ? Fp32::div(lo, component)
-                                : precision_detail::multiply_preserve_subnormal(lo, component);
-        const float t1 = Divide ? Fp32::div(hi, component)
-                                : precision_detail::multiply_preserve_subnormal(hi, component);
-        // A numeric comparison can treat a subnormal reciprocal as
-        // zero under FTZ. Its stored sign still orders the endpoints.
-        const bool forward = (float_bits(component) & 0x80000000u) == 0;
-        // Keep slab endpoints ordered even when a parallel boundary
-        // produces 0 * infinity. Min/max ignore that NaN.
-        enter = wp::max(enter, forward ? t0 : t1);
-        leave = wp::min(leave, forward ? t1 : t0);
+        const float lo = lower[axis] - origin[axis];
+        const float hi = upper[axis] - origin[axis];
+        const float t0 = Divide ? lo / component : lo * component;
+        const float t1 = Divide ? hi / component : hi * component;
+        enter = wp::max(enter, wp::min(t0, t1));
+        leave = wp::min(leave, wp::max(t0, t1));
     }
     return wp::vec3(enter, leave, 1.f);
 }
@@ -100,53 +45,10 @@ __device__ __noinline__
 #else
 inline
 #endif
-wp::vec3 divide_ray_slabs(wp::vec_t<D, float> direction, wp::vec_t<D, float> lower,
-                         wp::vec_t<D, float> upper, float minimum, float maximum) {
-    return ray_slabs<D, true>(direction, lower, upper, minimum, maximum);
-}
-
-template <int D, class Ray>
-CUDA_CALLABLE inline wp::vec3 prepared_ray_slabs(const Ray &ray, wp::vec_t<D, float> lower,
-                                                   wp::vec_t<D, float> upper,
-                                                   float minimum, float maximum) {
-    if (!wp::isnan(ray.inverse[0])) {
-        const auto slabs = ray_slabs<D, false>(ray_components<D>(ray.inverse), lower, upper, minimum, maximum);
-        if (slabs[0] != INFINITY && slabs[1] != -INFINITY)
-            return slabs;
-        // An infinite endpoint can also arise from a parallel slab
-        // outside the ray. The exceptional path checks containment.
-    }
-    return divide_ray_slabs<D>(ray_components<D>(ray.direction), lower, upper, minimum, maximum);
-}
-
-template <int D, class Ray>
-CUDA_CALLABLE inline wp::vec2 clipped_ray_crossing(const Ray &ray, wp::vec_t<D, float> lower,
-                                                   wp::vec_t<D, float> upper,
-                                                   float time, float minimum, float maximum,
-                                                   bool store_times) {
-    // A parallel slab outside the ray produces an empty interval for
-    // a finite crossing. Traversal has to distinguish that case from
-    // endpoint overflow before it can prune a node.
-    const auto slabs = wp::isnan(ray.inverse[0])
-        ? divide_ray_slabs<D>(ray_components<D>(ray.direction), lower, upper, -INFINITY, INFINITY)
-        : ray_slabs<D, false>(ray_components<D>(ray.inverse), lower, upper, -INFINITY, INFINITY);
-    // Expand each endpoint independently. Both maps are monotone in the
-    // raw endpoint and cover the approximate reciprocal and product.
-    // Traversal pads the overlap comparison across both endpoints.
-    constexpr float relative = 0x1p-21f;
-    constexpr float absolute = 1.e-37f;
-    const float enter = wp::isfinite(slabs[0])
-        ? fmaf(-relative, wp::abs(slabs[0]), slabs[0]) - absolute : slabs[0];
-    const float leave = wp::isfinite(slabs[1])
-        ? fmaf(relative, wp::abs(slabs[1]), slabs[1]) + absolute : slabs[1];
-    if (slabs[2] == 0.f || enter > leave || time != time)
-        return wp::vec2(0.f);
-    // The closed comparison uses the computed, clamped parameter. The
-    // quotient error contributes to time accuracy, not the slab bound.
-    const float t = wp::max(enter, wp::min(time, leave));
-    if (!(minimum <= t && t <= maximum))
-        return wp::vec2(0.f);
-    return wp::vec2(store_times ? t : 0.f, store_times && !wp::isfinite(t) ? -1.f : 1.f);
+wp::vec2 divide_ray_box(wp::vec3 origin, wp::vec3 direction, wp::vec3 lower,
+                       wp::vec3 upper, float minimum, float maximum) {
+    const auto slabs = ray_slabs<D, true>(origin, direction, lower, upper, minimum, maximum);
+    return slabs[2] == 0.f ? wp::vec2(minimum, 0.f) : ray_interval(slabs[0], slabs[1], minimum);
 }
 
 template <unsigned D>
@@ -177,17 +79,42 @@ CUDA_CALLABLE inline bool valid_ray(const wp::vec_t<D, float> &origin,
 template <int D, class Ray>
 CUDA_CALLABLE inline wp::vec2 ray_box(const Ray &ray, const wp::vec3 &lower,
                                      const wp::vec3 &upper, float minimum, float maximum) {
-    const auto slabs = prepared_ray_slabs<D>(ray, ray_components<D>(lower - ray.origin),
-                                            ray_components<D>(upper - ray.origin), minimum, maximum);
-    return slabs[2] == 0.f ? wp::vec2(minimum, 0.f) : ray_interval(slabs[0], slabs[1], minimum);
+    // Tiny reciprocals can overflow and parallel slabs need containment tests.
+    if (!ray.fast)
+        return divide_ray_box<D>(ray.origin, ray.direction, lower, upper, minimum, maximum);
+
+    const auto slabs = ray_slabs<D, false>(
+        ray.origin, ray.inverse, lower, upper, minimum, maximum);
+    return ray_interval(slabs[0], slabs[1], minimum);
+}
+
+template <class Ray>
+CUDA_CALLABLE inline wp::vec3 first_ray_inverse(const Ray &ray) {
+    if (ray.fast)
+        return ray.inverse;
+    wp::vec3 inverse;
+    for (int axis = 0; axis < 3; ++axis) {
+        const float d = ray.direction[axis];
+        if (d != 0.f && wp::abs(d) < 1.e-20f)
+            return wp::vec3(quiet_nan()); // Use the division-based slab test for tiny nonzero directions.
+        inverse[axis] = d == 0.f ? INFINITY : ray.inverse[axis];
+    }
+    return inverse;
 }
 
 template <class Ray>
 CUDA_CALLABLE inline wp::vec2 first_ray_box(const Ray &ray, const wp::vec3 &inverse,
                                             const wp::vec3 &lower, const wp::vec3 &upper,
                                             float minimum, float maximum) {
-    const auto slabs = ray_slabs<3, false>(inverse, lower - ray.origin, upper - ray.origin, minimum, maximum);
-    const float enter = slabs[0], leave = slabs[1];
+    float enter = minimum, leave = maximum;
+    for (int axis = 0; axis < 3; ++axis) {
+        const float t0 = (lower[axis] - ray.origin[axis]) * inverse[axis];
+        const float t1 = (upper[axis] - ray.origin[axis]) * inverse[axis];
+        const bool positive = inverse[axis] > 0.f;
+        // Float min/max ignore 0 * infinity on contact with a parallel slab.
+        enter = wp::max(enter, positive ? t0 : t1);
+        leave = wp::min(leave, positive ? t1 : t0);
+    }
     if (wp::isfinite(enter) && leave > -INFINITY) {
         // First-hit rays have enter >= 0. For a near miss, enter >= leave;
         // bound both slab endpoints' rounding by 18 float epsilons on enter.

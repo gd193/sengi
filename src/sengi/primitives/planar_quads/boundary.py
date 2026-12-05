@@ -84,7 +84,8 @@ def _specialize_surface(assembly: FlatSurfaceAssembly):
 CROSSING_HEADERS = package_headers(
     "primitives/planar_quads", "planar_quad_crossing.h",
     dependencies=("primitives/planar_quads/native/planar_quad.h",
-                  "geometry/native/polygon_crossing.h", "geometry/native/rays.h",
+                  "geometry/native/polygon_crossing.h", "geometry/native/ray_precision.h",
+                  "geometry/native/rays.h",
                   "geometry/native/scalars.h"),
 )
 _MEASURE_HEADERS = package_headers(

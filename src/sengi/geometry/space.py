@@ -7,7 +7,6 @@ import warp as wp
 
 from sengi.geometry.surface import sah_measure2, sah_measure3
 from sengi.util import morton
-from sengi.util.precision import FP32
 from sengi.warp.contracts import (
     DirectRayBox, PointPair, PreparedRayBox, Ray, WarpType, as_warp_function, warp_func,
 )
@@ -17,7 +16,7 @@ from sengi.util.headers import NativeHeaders, package_headers
 _SPACE_HEADERS = package_headers(
     "geometry", "rays.h", "box_distance.h",
     dependencies=("geometry/native/rounding.h", "geometry/native/scalars.h"),
-).merged(FP32.native)
+)
 _SPACE_NATIVE = _SPACE_HEADERS.merged(morton.native)
 
 _PAIR2 = cast(WarpType[PointPair], wp.types.matrix((2, 2), wp.float32))
@@ -60,52 +59,44 @@ def _pair_row3(pair: _PAIR3, row: int) -> wp.vec3:
     return wp.vec3(pair[row, 0], pair[row, 1], pair[row, 2])
 
 
-@wp.func_native("return bvh::prepare_ray_inverse(components);")
-def _ray_inverse(components: wp.vec3) -> wp.vec3: ...
-
-
-@wp.func_native("return bvh::ray_shear<3>(ray);")
-def _ray_shear3(ray: Ray) -> wp.vec2: ...
-
-
-@wp.func_native("return bvh::ray_shear<2>(ray);")
-def _ray_shear2(ray: Ray) -> wp.vec2: ...
-
-
 @warp_func
 def _prepare_ray(origin: wp.vec3, direction: wp.vec3, components: wp.vec3) -> Ray:
     ray = Ray()
     ray.origin = origin
     ray.direction = direction
-    ray.inverse = _ray_inverse(components)
+    ray.fast = wp.min(wp.abs(components)) >= 1.e-20
+    # Crossings also need the inverse for tiny and parallel directions.
+    # The traversal fast flag still selects the original slab path.
+    ray.inverse = wp.cw_div(wp.vec3(1.0), components)
     ax, ay, az = wp.abs(direction[0]), wp.abs(direction[1]), wp.abs(direction[2])
     # Fixed component accesses let CUDA keep the vectors in registers. Strict
     # comparisons choose the first axis when magnitudes tie.
     if az > (ay if ay > ax else ax):
         ray.dominant_axis = 2
-        ray.dominant_direction = direction[2]
+        ray.frame_origin = origin
+        ray.frame_direction = direction
     elif ay > ax:
         ray.dominant_axis = 1
-        ray.dominant_direction = direction[1]
+        ray.frame_origin = wp.vec3(origin[2], origin[0], origin[1])
+        ray.frame_direction = wp.vec3(direction[2], direction[0], direction[1])
     else:
         ray.dominant_axis = 0
-        ray.dominant_direction = direction[0]
+        ray.frame_origin = wp.vec3(origin[1], origin[2], origin[0])
+        ray.frame_direction = wp.vec3(direction[1], direction[2], direction[0])
+    frame = ray.frame_direction
+    ray.shear = wp.vec2(frame[0] / frame[2], frame[1] / frame[2])
     return ray
 
 
 @warp_func
 def _prepare_ray2(origin: wp.vec2, direction: wp.vec2) -> Ray:
-    ray = _prepare_ray(_embed2(origin), _embed2(direction),
-                       wp.vec3(direction[0], direction[1], 1.0))
-    ray.shear = _ray_shear2(ray)
-    return ray
+    return _prepare_ray(_embed2(origin), _embed2(direction),
+                        wp.vec3(direction[0], direction[1], 1.0))
 
 
 @warp_func
 def _prepare_ray3(origin: wp.vec3, direction: wp.vec3) -> Ray:
-    ray = _prepare_ray(origin, direction, direction)
-    ray.shear = _ray_shear3(ray)
-    return ray
+    return _prepare_ray(origin, direction, direction)
 
 
 @wp.func_native("return bvh::ray_box<2>(ray, lower, upper, minimum, maximum);")
@@ -116,9 +107,8 @@ def _ray_box2(ray: Ray, lower: wp.vec3, upper: wp.vec3, minimum: float, maximum:
 def _ray_box3(ray: Ray, lower: wp.vec3, upper: wp.vec3, minimum: float, maximum: float) -> wp.vec2: ...
 
 
-@warp_func
-def _first_ray_inverse(ray: Ray) -> wp.vec3:
-    return ray.inverse
+@wp.func_native("return bvh::first_ray_inverse(ray);")
+def _first_ray_inverse(ray: Ray) -> wp.vec3: ...
 
 
 @wp.func_native("return bvh::first_ray_box(ray, inverse, lower, upper, minimum, maximum);")

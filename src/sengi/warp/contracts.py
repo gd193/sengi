@@ -176,8 +176,10 @@ class Ray:
     origin: wp.vec3
     direction: wp.vec3
     inverse: wp.vec3
+    fast: bool
     dominant_axis: int
-    dominant_direction: float
+    frame_origin: wp.vec3
+    frame_direction: wp.vec3
     shear: wp.vec2
 
 

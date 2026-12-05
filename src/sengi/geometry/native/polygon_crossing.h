@@ -1,6 +1,5 @@
 #pragma once
-#include "rays.h"
-#include "../../util/native/compensated.h"
+#include "ray_precision.h"
 
 namespace bvh {
 
@@ -39,12 +38,12 @@ CUDA_CALLABLE inline wp::vec2 polygon_crossing(const Ray &ray, const wp::vec3 (&
                                                bool half_open, bool store_times) {
     using V = typename A::value_type;
     PrecisionVec2<V> corners[N];
-    const auto origin = lift3<A>(ray.origin);
+    const auto origin = lift3<A>(ray.frame_origin);
     const auto sx = A::from_float(-ray.shear[0]), sy = A::from_float(-ray.shear[1]);
     wp::vec3 lower = v[0], upper = v[0];
     #pragma unroll
     for (unsigned i = 0; i < N; ++i) {
-        const auto offset = ray_frame(vector_sub<A>(lift3<A>(v[i]), origin), ray.dominant_axis);
+        const auto offset = vector_sub<A>(ray_frame(lift3<A>(v[i]), ray.dominant_axis), origin);
         corners[i] = {A::madd(sx, offset.z, offset.x), A::madd(sy, offset.z, offset.y)};
         lower = wp::min(lower, v[i]);
         upper = wp::max(upper, v[i]);
