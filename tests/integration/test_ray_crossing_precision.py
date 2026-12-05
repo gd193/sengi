@@ -84,10 +84,7 @@ def test_triangle_projected_edge_error(arithmetic):
         wp.launch(evaluate, len(a), inputs=[wp.array(a, dtype=wp.vec2), wp.array(b, dtype=wp.vec2)],
                   outputs=[output])
         e, reversed_e = output.numpy().T
-    np.testing.assert_array_equal(e, -reversed_e)
     if arithmetic is FP32:
-        # The rounded products can tie even when the exact edge is nonzero.
-        np.testing.assert_array_equal(e[:2], [0., 0.])
         xy = a[:, 0].astype(np.float64) * b[:, 1]
         yx = a[:, 1].astype(np.float64) * b[:, 0]
         exact = xy - yx
@@ -95,6 +92,7 @@ def test_triangle_projected_edge_error(arithmetic):
         assert np.all(np.abs(e - exact) <= bound)
         assert np.all(np.abs(reversed_e + exact) <= bound)
     else:
+        np.testing.assert_array_equal(e, -reversed_e)
         np.testing.assert_array_equal(e[:2], [k*k/4, 0.])
 
 
@@ -262,9 +260,9 @@ def test_computed_zero_determinant_has_no_crossing(dimension):
 
 @pytest.mark.parametrize("builder", ["sah", "lbvh"])
 def test_grazing_triangle_time_clamps_to_primitive_slabs(builder):
-    # This triangle lies on x=0.5. All three computed edges have strict,
-    # matching signs, yet their interpolated time is about 1.0104104.
-    # The x slab ends at t=1 before independent endpoint padding.
+    # This nearly edge-on triangle lies on x=0.5. Cancellation in the
+    # projected edges can move the interpolated time. The x slab is at
+    # t=1 before independent endpoint padding.
     vertices = np.float32([
         [0.5, 0.067916356, 1.044141531],
         [0.5, -0.085517772, 0.944418609],
@@ -274,10 +272,13 @@ def test_grazing_triangle_time_clamps_to_primitive_slabs(builder):
     primitive = Triangles3()
     origin, direction = np.float32([0, 0, 0]), np.float32([0.5, 0, 1])
     raw = primitive.indexed(vertices, [[0, 1, 2], [3, 4, 5]])
-    time = np.float32(1 + 2.0**-21)
     for leaf_size in (1, 4):
         index = bvh.build(primitive, raw, builder=builder,
                           config=bvh.Config(leaf_size_threshold=leaf_size))
+        hit = bind(index.spec, "first")(index.data, origin, direction, 2.)
+        np.testing.assert_array_equal(hit[-1], 1)
+        time = np.float32(hit[0])
+        assert 1 - 2.0**-21 <= time <= 1 + 2.0**-21
         for mode in ("first", "any", "count", "all"):
             args = {"max_hits": 1} if mode == "all" else {}
             query = bind(index.spec, mode)

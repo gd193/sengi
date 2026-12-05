@@ -59,6 +59,10 @@ def _pair_row3(pair: _PAIR3, row: int) -> wp.vec3:
     return wp.vec3(pair[row, 0], pair[row, 1], pair[row, 2])
 
 
+@wp.func_native("return bvh::prepare_ray_inverse(components);")
+def _ray_inverse(components: wp.vec3) -> wp.vec3: ...
+
+
 @warp_func
 def _prepare_ray(origin: wp.vec3, direction: wp.vec3, components: wp.vec3) -> Ray:
     ray = Ray()
@@ -67,7 +71,7 @@ def _prepare_ray(origin: wp.vec3, direction: wp.vec3, components: wp.vec3) -> Ra
     ray.fast = wp.min(wp.abs(components)) >= 1.e-20
     # Crossings also need the inverse for tiny and parallel directions.
     # The traversal fast flag still selects the original slab path.
-    ray.inverse = wp.cw_div(wp.vec3(1.0), components)
+    ray.inverse = _ray_inverse(components)
     ax, ay, az = wp.abs(direction[0]), wp.abs(direction[1]), wp.abs(direction[2])
     # Fixed component accesses let CUDA keep the vectors in registers. Strict
     # comparisons choose the first axis when magnitudes tie.

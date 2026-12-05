@@ -4,6 +4,19 @@
 
 namespace bvh {
 
+CUDA_CALLABLE inline wp::vec3 prepare_ray_inverse(const wp::vec3 &direction) {
+    wp::vec3 inverse;
+    for (int axis = 0; axis < 3; ++axis) {
+#if defined(__CUDA_ARCH__)
+        // Keep the reciprocal in the prepared ray across the leaf loop.
+        asm volatile("rcp.approx.ftz.f32 %0, %1;" : "=f"(inverse[axis]) : "f"(direction[axis]));
+#else
+        inverse[axis] = 1.f / direction[axis];
+#endif
+    }
+    return inverse;
+}
+
 // Expand each end separately to preserve closed slab eligibility after float32
 // rounding. Use the same padded entry for ordering. If either endpoint
 // overflows, keep the box eligible and order it at the query minimum.

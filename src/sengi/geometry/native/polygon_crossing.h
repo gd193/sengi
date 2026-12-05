@@ -4,9 +4,10 @@
 namespace bvh {
 
 template <typename A, typename V>
-CUDA_CALLABLE inline bool owns_projected_edge(PrecisionVec2<V> a, PrecisionVec2<V> b, int orientation) {
-    const int dy = A::compare(b.y, a.y) * orientation;
-    return dy > 0 || (dy == 0 && A::compare(b.x, a.x) * orientation < 0);
+CUDA_CALLABLE inline bool owns_projected_edge(PrecisionVec2<V> a, PrecisionVec2<V> b, bool positive) {
+    const int dy = A::compare(b.y, a.y);
+    const int order = dy != 0 ? dy : A::compare(a.x, b.x);
+    return positive ? order > 0 : order < 0;
 }
 
 // A convex cyclic polygon intersects the projected origin when all edge
@@ -25,8 +26,8 @@ CUDA_CALLABLE inline bool projected_polygon_contains(const PrecisionVec2<V> (&co
                 return false;
             orientation = side;
         } else if (half_open) {
-            owns_positive &= owns_projected_edge<A>(a, b, 1);
-            owns_negative &= owns_projected_edge<A>(a, b, -1);
+            owns_positive &= owns_projected_edge<A>(a, b, true);
+            owns_negative &= owns_projected_edge<A>(a, b, false);
         }
     }
     return orientation != 0 && (!half_open || (orientation > 0 ? owns_positive : owns_negative));

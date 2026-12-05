@@ -11,7 +11,7 @@ CUDA_CALLABLE inline PrecisionVec3<V> triangle_edge_weights(PrecisionVec2<V> a,
 }
 
 struct TriangleProjectedSides {
-    bool positive, negative;
+    bool positive, negative, boundary;
 };
 
 template <typename A, typename V>
@@ -19,7 +19,8 @@ CUDA_CALLABLE inline TriangleProjectedSides triangle_projected_sides(PrecisionVe
     const auto zero = A::from_float(0.f);
     const auto smallest = A::min(w.x, A::min(w.y, w.z));
     const auto largest = A::max(w.x, A::max(w.y, w.z));
-    return {A::less(zero, largest), A::less(smallest, zero)};
+    return {A::less(zero, largest), A::less(smallest, zero),
+            A::is_zero(smallest) || A::is_zero(largest)};
 }
 
 template <typename A, class Ray>
@@ -40,10 +41,10 @@ CUDA_CALLABLE inline wp::vec2 triangle_crossing(const Ray &ray, float minimum, f
     const auto sides = triangle_projected_sides<A>(w);
     if (sides.positive == sides.negative)
         return wp::vec2(0.f);
-    const int orientation = sides.positive ? 1 : -1;
-    if (half_open && ((A::is_zero(w.x) && !owns_projected_edge<A>(y, z, orientation)) ||
-                      (A::is_zero(w.y) && !owns_projected_edge<A>(z, x, orientation)) ||
-                      (A::is_zero(w.z) && !owns_projected_edge<A>(x, y, orientation))))
+    if (half_open && sides.boundary &&
+        ((A::is_zero(w.x) && !owns_projected_edge<A>(y, z, sides.positive)) ||
+         (A::is_zero(w.y) && !owns_projected_edge<A>(z, x, sides.positive)) ||
+         (A::is_zero(w.z) && !owns_projected_edge<A>(x, y, sides.positive))))
         return wp::vec2(0.f);
 
     const auto lower = wp::min(a0, wp::min(b0, c0));

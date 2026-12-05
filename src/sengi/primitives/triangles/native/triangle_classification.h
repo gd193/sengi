@@ -50,10 +50,9 @@ CUDA_CALLABLE inline int classify_triangle(const wp::vec3 &point, const Meta &me
         return 2;
     if (A::less(A::from_float(0.0f), depth) != sides.positive)
         return 0;
-    const int orientation = sides.positive ? 1 : -1;
-    return (!A::is_zero(w.x) || owns_projected_edge<A>(y, z, orientation)) &&
-           (!A::is_zero(w.y) || owns_projected_edge<A>(z, x, orientation)) &&
-           (!A::is_zero(w.z) || owns_projected_edge<A>(x, y, orientation)) ? 1 : 0;
+    return (!A::is_zero(w.x) || owns_projected_edge<A>(y, z, sides.positive)) &&
+           (!A::is_zero(w.y) || owns_projected_edge<A>(z, x, sides.positive)) &&
+           (!A::is_zero(w.z) || owns_projected_edge<A>(x, y, sides.positive)) ? 1 : 0;
 }
 
 } // namespace bvh

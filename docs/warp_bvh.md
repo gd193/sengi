@@ -161,8 +161,8 @@ computed hit time. Reported times use float32.
 Triangles and planar quads test projected edge determinants in the
 dominant-axis ray frame. Segments test the two projected endpoint sides.
 Incident elements transform shared vertices using the same operations.
-FP32 rounds both edge products before subtraction so reversing an edge
-reverses its computed sign.
+FP32 uses fused multiply-adds for each edge determinant and subtracts the
+rounded product's residual so equal products cancel in the normal range.
 First and any include computed zero edges. Count and all apply the
 top-left rule to zero polygon edges and assign a zero segment endpoint
 to the segment with the other side positive. Mixed polygon edge signs or

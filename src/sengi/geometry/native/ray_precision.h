@@ -6,11 +6,10 @@ namespace bvh {
 
 template <typename V>
 CUDA_CALLABLE inline PrecisionVec3<V> ray_frame(PrecisionVec3<V> v, int axis) {
-    if (axis == 0)
-        return {v.y, v.z, v.x};
-    if (axis == 1)
-        return {v.z, v.x, v.y};
-    return v;
+    // Let lanes with different dominant axes share one instruction sequence.
+    return {axis == 0 ? v.y : axis == 1 ? v.z : v.x,
+            axis == 0 ? v.z : axis == 1 ? v.x : v.y,
+            axis == 0 ? v.x : axis == 1 ? v.y : v.z};
 }
 
 template <int D>

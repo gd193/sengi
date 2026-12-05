@@ -65,9 +65,10 @@ struct Fp32 {
         return sub(mul(a, b), mul(c, d));
     }
     static SENGI_PRECISION_INLINE float cross2(PrecisionVec2<float> a, PrecisionVec2<float> b) {
-        // Round both products before subtraction so shared-edge
-        // reversal negates the computed determinant.
-        return fmaf(a.x, b.y, 0.0f) - fmaf(a.y, b.x, 0.0f);
+        // Subtract the second product's FMA residual so equal products
+        // still cancel before the top-left test.
+        const auto product = two_prod(a.y, b.x);
+        return madd(a.x, b.y, -product.hi) - product.lo;
     }
     static SENGI_PRECISION_INLINE PrecisionVec3<float> cross3(
         PrecisionVec3<float> a, PrecisionVec3<float> b) {

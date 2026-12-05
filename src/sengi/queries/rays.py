@@ -136,9 +136,10 @@ def _make_ray_query(primitive, arithmetic, mode, ops, exclude, stack_capacity, b
     Vec, Geometry = space.point_type, primitive.data_type
     ray_box = space.forward_ray_box if mode == "first" else space.ray_box
     prepare_ray, valid_ray = space.prepare_ray, space.valid_ray
-    fields = {"ray": Ray, "minimum": wp.float32, "excluded": wp.int32, "geometry": Geometry, "qi": wp.int32}
+    fields = {"ray": Ray, "minimum": wp.float32, "excluded": wp.int32, "geometry": Geometry}
     if mode == "all":
-        fields.update(times=wp.array2d(dtype=wp.float32), faces=wp.array2d(dtype=wp.int32))
+        fields.update(times=wp.array2d(dtype=wp.float32), faces=wp.array2d(dtype=wp.int32),
+                      row_offset=wp.int64)
     state_fields = {"limit": wp.float32, "failed": wp.bool, "stop": wp.bool,
                     "count": wp.int32, "index": wp.int32}
     State = make_struct("RayState", state_fields)
@@ -161,8 +162,9 @@ def _make_ray_query(primitive, arithmetic, mode, ops, exclude, stack_capacity, b
             @wp.func
             def emit(ctx: Context, state: wp.ref[State], hit: wp.vec2, face: int):
                 if state.count < ctx.times.shape[1]:
-                    store_flat(ctx.times.ptr, wp.int64(ctx.qi)*wp.int64(ctx.times.shape[1])+wp.int64(state.count), hit[0])
-                    store_flat(ctx.faces.ptr, wp.int64(ctx.qi)*wp.int64(ctx.faces.shape[1])+wp.int64(state.count), face)
+                    offset = ctx.row_offset + wp.int64(state.count)
+                    store_flat(ctx.times.ptr, offset, hit[0])
+                    store_flat(ctx.faces.ptr, offset, face)
                 state.count += 1
         else:
             @wp.func
@@ -265,17 +267,14 @@ def _make_ray_query(primitive, arithmetic, mode, ops, exclude, stack_capacity, b
     def ray_query(qi: int, origin: Vec, direction: Vec, minimum: float, maximum: float,
                   excluded: int, tree: DeviceTree, geometry: Geometry,
                   times: Any, faces: Any, out_count: Any, out_status: Any):
-        store_array(out_count, qi, 0)
-        store_array(out_status, qi, 0)
         if wp.static(mode == "first"):
             store_array(times, qi, maximum)
             store_array(faces, qi, -1)
-        if wp.static(mode == "all"):
-            for j in range(times.shape[1]):
-                store_flat(times.ptr, wp.int64(qi)*wp.int64(times.shape[1])+wp.int64(j), wp.inf)
-                store_flat(faces.ptr, wp.int64(qi)*wp.int64(faces.shape[1])+wp.int64(j), -1)
         valid = wp.static(valid_ray)(origin, direction, minimum, maximum, excluded,
                           tree.prim_ids.shape[0], wp.static(half_open), wp.static(exclusion))
+        if wp.static(mode == "all"):
+            # The time and face buffers have identical row shapes.
+            row_offset = wp.int64(qi) * wp.int64(times.shape[1])
         state = State()
         state.limit = maximum
         state.index = -1
@@ -285,21 +284,22 @@ def _make_ray_query(primitive, arithmetic, mode, ops, exclude, stack_capacity, b
             ctx.minimum = minimum
             ctx.excluded = excluded
             ctx.geometry = geometry
-            ctx.qi = qi
             if wp.static(mode == "all"):
                 ctx.times = times
                 ctx.faces = faces
+                ctx.row_offset = row_offset
             wp.static(walk)(tree, ctx, state)
         else:
             state.failed = True
+        if wp.static(mode == "all"):
+            start = 0 if state.failed else state.count
+            for j in range(start, times.shape[1]):
+                offset = row_offset + wp.int64(j)
+                store_flat(times.ptr, offset, wp.inf)
+                store_flat(faces.ptr, offset, -1)
         if state.failed:
             store_array(out_status, qi, -1)
-            if wp.static(half_open):
-                store_array(out_count, qi, -1)
-            if wp.static(mode == "all"):
-                for j in range(times.shape[1]):
-                    store_flat(times.ptr, wp.int64(qi)*wp.int64(times.shape[1])+wp.int64(j), wp.inf)
-                    store_flat(faces.ptr, wp.int64(qi)*wp.int64(faces.shape[1])+wp.int64(j), -1)
+            store_array(out_count, qi, wp.static(-1 if half_open else 0))
         else:
             if wp.static(mode == "first"):
                 if state.index >= 0:
