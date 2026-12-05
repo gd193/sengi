@@ -57,13 +57,6 @@ def _lambda(statements, result):
     return "[&]() { " + " ".join(statements) + f" return {result}; }}()"
 
 
-def _directed_binary(instruction, a, b):
-    return _lambda([
-        "float result;",
-        f'asm("{instruction} %0, %1, %2;" : "=f"(result) : "f"({a}), "f"({b}));',
-    ], "result")
-
-
 def _bind(names, expressions):
     return [f"const float {name} = {expr};" for name, expr in zip(names, expressions, strict=True)]
 
@@ -131,14 +124,13 @@ def _scalar_ops():
     for mode in ("nearest", "down", "up"):
         method = f"bvh::round_value<bvh::Round::{mode}>"
         yield Operation("B", f"round_{mode}", f"{method}(v[0])", f"{method}({a})", "v[0]")
-    for name, instruction in (("lower", "sub.rm.f32"), ("upper", "add.rp.f32")):
+    for name, intrinsic in (("lower", "fsub_rd"), ("upper", "fadd_ru")):
         method = f"bvh::{name}_enclosure"
         yield Operation("B", method.split("::")[-1], f"{method}(v[0], v[2])",
-                        f"{method}({a}, v[2])", _directed_binary(instruction, "v[0]", "v[2]"))
+                        f"{method}({a}, v[2])", f"__{intrinsic}(v[0], v[2])")
     method = "bvh::relative_error_enclosure"
-    denominator = _directed_binary("sub.rm.f32", "1.0f", "v[2]")
     yield Operation("B", "relative_error_enclosure", f"{method}(v[0], v[2])", f"{method}({a}, v[2])",
-                    f"__fmul_ru(fabsf(v[0]), __fdiv_ru(v[2], {denominator}))")
+                    "__fmul_ru(fabsf(v[0]), __fdiv_ru(v[2], __fsub_rd(1.0f, v[2])))")
 
 
 def _vector_ops():

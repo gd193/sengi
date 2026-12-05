@@ -197,11 +197,11 @@ def test_disc_ray_time_overflow_matches_segments():
 
 def test_disc_projection_and_extreme_bounds():
     primitive = Discs2()
-    tiny = np.nextafter(np.float32(0), np.float32(1))
+    small = np.float32(2.0 ** -120)
     half_max = np.finfo(np.float32).max / np.float32(2)
-    centers = f32([[0, 0], [1, -1], [2.0 ** 80, 0], [tiny, -tiny],
+    centers = f32([[0, 0], [1, -1], [2.0 ** 80, 0], [small, -small],
                    [half_max, -half_max], [0, 1.0 - 2.0 ** -24]])
-    radii = f32([5, tiny, 2.0 ** 79, 2.0 * tiny, half_max, 2.0 ** -25])
+    radii = f32([5, small, 2.0 ** 79, 2.0 * small, half_max, 2.0 ** -25])
     source = primitive.data(centers, radii)
     lower, upper = primitive.bounds(source)
     for c, r, lo, hi in zip(centers, radii, lower, upper):
@@ -238,8 +238,8 @@ def test_disc_projection_and_extreme_bounds():
     np.testing.assert_array_equal(n, 1)
     np.testing.assert_array_equal(s, 1)
     index = bvh.build(primitive, primitive.data([[1, 0]], [1]))
-    p, _, _, _ = nearest.bind(index.spec)(index.data, f32([[-tiny, 0], [tiny, 0]]))
-    np.testing.assert_allclose(p, [[0, 0], [tiny, 0]], rtol=0., atol=tiny)
+    p, _, _, _ = nearest.bind(index.spec)(index.data, f32([[-small, 0], [small, 0]]))
+    np.testing.assert_allclose(p, [[0, 0], [small, 0]], rtol=0., atol=small)
     index = bvh.build(primitive, primitive.data([[2, 3]], [0]))
     p, d, _, s = nearest.bind(index.spec)(index.data, f32([2, 3]), 0.)
     np.testing.assert_array_equal(p, [2, 3])

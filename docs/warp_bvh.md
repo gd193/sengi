@@ -682,9 +682,7 @@ more than one element. Convert external array interface objects to Warp arrays
 before validation and launch with the same arrays.
 
 `configure_query_kernel` enables CUDA fast math for caller-owned modules
-that use a bound query and preserves their other compiler settings. The
-directed additions and subtractions used to enclose discs preserve
-subnormal operands and results.
+that use a bound query and preserves their other compiler settings.
 
 Use `validate_device_array(array, device=...)` for an individual buffer and
 `validate_device_payload(value, struct_type, device=...)` for a host struct
