@@ -4,6 +4,14 @@
 
 namespace bvh {
 
+CUDA_CALLABLE inline float crossing_shear(Fp32, float shear, float, float) {
+    return -shear;
+}
+
+CUDA_CALLABLE inline FloatPair crossing_shear(Cfp32, float, float transverse, float dominant) {
+    return Cfp32::div(Cfp32::from_float(-transverse), dominant);
+}
+
 template <typename V>
 CUDA_CALLABLE inline PrecisionVec3<V> ray_frame(PrecisionVec3<V> v, int axis) {
     // Let lanes with different dominant axes share one instruction sequence.

@@ -28,7 +28,8 @@ CUDA_CALLABLE inline wp::vec2 triangle_crossing(const Ray &ray, float minimum, f
                                                const wp::vec3 &a0, const wp::vec3 &b0, const wp::vec3 &c0,
                                                bool half_open, bool store_times) {
     const auto origin = lift3<A>(ray.origin);
-    const auto sx = A::from_float(-ray.shear[0]), sy = A::from_float(-ray.shear[1]);
+    const auto sx = crossing_shear(A{}, ray.shear[0], ray.frame_direction[0], ray.frame_direction[2]);
+    const auto sy = crossing_shear(A{}, ray.shear[1], ray.frame_direction[1], ray.frame_direction[2]);
     const auto project = [&](const wp::vec3 &p) {
         const auto offset = ray_frame(vector_sub<A>(lift3<A>(p), origin), ray.dominant_axis);
         using V = typename A::value_type;

@@ -12,7 +12,8 @@ CUDA_CALLABLE inline wp::vec2 segment_intersection(const Ray &ray, float minimum
     const auto first = data.a[slot], second = data.b[slot];
     const auto a = vector_sub<A>(lift2<A>(first), origin), b = vector_sub<A>(lift2<A>(second), origin);
     const auto za = x_dominant ? a.x : a.y, zb = x_dominant ? b.x : b.y;
-    const auto shear = A::from_float(-(x_dominant ? ray.shear[0] : ray.shear[1]));
+    const auto shear = crossing_shear(A{}, x_dominant ? ray.shear[0] : ray.shear[1],
+        x_dominant ? ray.frame_direction[0] : ray.frame_direction[1], ray.frame_direction[2]);
     // Both endpoints use the same prepared slope and policy multiply-add.
     const auto sa = A::madd(shear, za, x_dominant ? a.y : a.x);
     const auto sb = A::madd(shear, zb, x_dominant ? b.y : b.x);

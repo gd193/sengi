@@ -40,7 +40,8 @@ CUDA_CALLABLE inline wp::vec2 polygon_crossing(const Ray &ray, const wp::vec3 (&
     using V = typename A::value_type;
     PrecisionVec2<V> corners[N];
     const auto origin = lift3<A>(ray.frame_origin);
-    const auto sx = A::from_float(-ray.shear[0]), sy = A::from_float(-ray.shear[1]);
+    const auto sx = crossing_shear(A{}, ray.shear[0], ray.frame_direction[0], ray.frame_direction[2]);
+    const auto sy = crossing_shear(A{}, ray.shear[1], ray.frame_direction[1], ray.frame_direction[2]);
     wp::vec3 lower = v[0], upper = v[0];
     #pragma unroll
     for (unsigned i = 0; i < N; ++i) {

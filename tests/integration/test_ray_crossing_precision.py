@@ -6,6 +6,7 @@ import warp as wp
 
 from sengi.util.precision import CFP32, FP32
 from sengi import bvh
+from sengi.primitives.planar_quads import PlanarQuads3
 from sengi.primitives.segments import Segments2
 from sengi.primitives.triangles import Triangles3
 from sengi.queries.rays import bind
@@ -150,8 +151,11 @@ def test_computed_ray_time_error_sweep(dimension, arithmetic):
     shear = ray[:, :-1] / ray[:, -1:]
     product = z[..., None] * shear[:, None, :]
     p = points[..., :-1] - product
-    # The prepared shear can include a reciprocal and a multiplication.
-    coordinate_error = _gamma(7) * (np.abs(points[..., :-1]) + np.abs(product))
+    # FP32 includes the approximate prepared division. CFP32 uses the
+    # pair/float quotient (3u²) and a compensated multiply-add (<9u²).
+    u_round = 2.0**-24
+    coordinate_factor = _gamma(7) if arithmetic is FP32 else 16 * u_round**2
+    coordinate_error = coordinate_factor * (np.abs(points[..., :-1]) + np.abs(product))
 
     if dimension == 3:
         a, b = np.roll(p, -1, axis=1), np.roll(p, -2, axis=1)
@@ -161,11 +165,12 @@ def test_computed_ray_time_error_sweep(dimension, arithmetic):
         product_error = np.sum(
             np.abs(a) * eb[..., ::-1] + ea * np.abs(b[..., ::-1]) + ea * eb[..., ::-1], axis=-1,
         )
-        weight_error = product_error + _gamma(2) * (np.abs(u) + np.abs(v) + product_error)
+        cross_factor = _gamma(2) if arithmetic is FP32 else 9 * u_round**2
+        weight_error = product_error + cross_factor * (np.abs(u) + np.abs(v) + product_error)
     else:
         weights = p[:, ::-1, 0] * [1, -1]
         weight_error = coordinate_error[:, ::-1, 0]
-    depth_error = 2.0**-24 * np.abs(z)
+    depth_error = (u_round if arithmetic is FP32 else 0.) * np.abs(z)
     weight_size = np.abs(weights) + weight_error
     depth_size = np.abs(z) + depth_error
     denominator = weights.sum(axis=1) * ray[:, -1]
@@ -853,3 +858,47 @@ def test_first_ray_box_large_direction_admits_point_caps(builder):
     np.testing.assert_allclose(times, x[ids] / direction[0], rtol=2.**-20, atol=0.)
     _compare_with_flat_query(index, flat, np.broadcast_to(origin, (count, 3)),
                              np.broadcast_to(direction, (count, 3)), times, times, count)
+
+
+@pytest.mark.parametrize("shape", ["segment", "triangle", "quad"])
+def test_cfp32_crossing_resolves_unrounded_shear(shape):
+    if shape == "segment":
+        primitive = Segments2()
+        inside = [[3, 0], [3, 1]]
+        outside = [[3, 1e-8], [3, 1]]
+        origins = [[0, -2.**-26], [0, -1]]
+        direction = [3, 1]
+    elif shape == "triangle":
+        primitive = Triangles3()
+        inside = [[3, 0, -1], [3, 1, -1], [3, 1, 1]]
+        outside = [[3, 1e-8, -1], [3, 1, -1], [3, 1e-8, 1]]
+        origins = [[0, -2.**-26, 0], [0, -1, 0]]
+        direction = [3, 1, 0]
+    else:
+        primitive = PlanarQuads3()
+        inside = [[3, 0, -1], [3, 1, -1], [3, 1, 1], [3, 0, 1]]
+        outside = [[3, 1e-8, -1], [3, 1, -1], [3, 1, 1], [3, 1e-8, 1]]
+        origins = [[0, -2.**-26, 0], [0, -1, 0]]
+        direction = [3, 1, 0]
+
+    for vertices, origin, hit in zip((inside, outside), origins, (True, False), strict=True):
+        index = bvh.build(primitive, primitive.indexed(vertices, [list(range(len(vertices)))]))
+        for mode in ("first", "any", "count", "all"):
+            options = {"max_hits": 1} if mode == "all" else {}
+            result = bind(index.spec, mode, arithmetic=CFP32)(
+                index.data, np.float32(origin), np.float32(direction), 2., **options
+            )
+            assert int(result[-1]) == hit
+            if mode in ("first", "all") and hit:
+                np.testing.assert_array_equal(result[0], 1.)
+
+
+def test_cfp32_triangle_grazing_crossing_time():
+    primitive = Triangles3()
+    vertices = [[-1, -1, -2.**-10], [-1, 1, -2.**-10], [1, 0, 6 + 2.**-10]]
+    index = bvh.build(primitive, primitive.indexed(vertices, [[0, 1, 2]]))
+    time, _, hit, status = bind(index.spec, "first", arithmetic=CFP32)(
+        index.data, np.float32([-1, 0, 0]), np.float32([1, 0, 3]), 2.
+    )
+    assert bool(hit) and int(status) == 1
+    assert float(time) == 1.
