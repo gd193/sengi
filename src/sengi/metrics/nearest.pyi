@@ -273,6 +273,11 @@ def projected_euclidean(space: SpaceSpec[PointT], Geometry: WarpType[DeviceDataT
                         load: WarpFunction[[DeviceDataT, int], ItemT],
                         closest: WarpFunction[[PointT, ItemT], PointT], *, arithmetic: Arithmetic = FP32,
                         native: NativeHeaders | None = ...) -> EuclideanOps[DeviceDataT, ItemT, PointT, PointT]: ...
+def point_euclidean(space: SpaceSpec[PointT], Geometry: WarpType[DeviceDataT],
+                    load: WarpFunction[[DeviceDataT, int], ItemT],
+                    closest: WarpFunction[[PointT, ItemT], PointT],
+                    bounds: WarpFunction[[ItemT], tuple[wp.vec3, wp.vec3]], *,
+                    arithmetic: Arithmetic = FP32) -> EuclideanOps[DeviceDataT, ItemT, PointT, PointT]: ...
 def slot_evaluator(Query: WarpType[QueryT], Geometry: WarpType[DeviceDataT],
                    load: WarpFunction[[DeviceDataT, int], ItemT],
                    evaluate_item: WarpFunction[[QueryT, ItemT, float], tuple[CandidateT, float]]) -> WarpFunction[[QueryT, DeviceDataT, int, float], tuple[CandidateT, float]]: ...

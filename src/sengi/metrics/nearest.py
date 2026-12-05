@@ -295,12 +295,19 @@ def slot_evaluator(Query, Geometry, load, evaluate_item):
 def projected_euclidean(space, Geometry, load, closest, *, arithmetic: Arithmetic = FP32, native=None):
     """Adapt a point projection to the ordinary Euclidean score sequence."""
     headers = merge_native_headers(resolve_native_headers(space), native, NAN_HEADERS, arithmetic.native)
-    return _projected_euclidean(space, Geometry, load, closest, headers, arithmetic)
+    return _projected_euclidean(space, Geometry, load, closest, headers, arithmetic, None)
+
+
+def point_euclidean(space, Geometry, load, closest, bounds, *, arithmetic: Arithmetic = FP32):
+    """Score singleton items directly, using their bounds only on score overflow."""
+    headers = merge_native_headers(resolve_native_headers(space), NAN_HEADERS, arithmetic.native)
+    return _projected_euclidean(space, Geometry, load, closest, headers, arithmetic, bounds)
 
 
 @lru_cache(maxsize=None)
-def _projected_euclidean(space, Geometry, load, closest, headers, arithmetic):
+def _projected_euclidean(space, Geometry, load, closest, headers, arithmetic, point_bounds):
     Point = space.point_type
+    node_bound = space.conservative_box_score
 
     @wp.func_native(f"return bvh::rounded_squared_distance<{arithmetic.native_type}>(query, point);")
     def squared_distance(query: Point, point: Point) -> float: ...
@@ -311,11 +318,21 @@ def _projected_euclidean(space, Geometry, load, closest, headers, arithmetic):
         # The projection is inside the primitive bounds. The score's
         # operations preserve the directed box lower bound in both modes.
         score = squared_distance(query, point)
-        return point, wp.where(score < wp.inf, score, quiet_nan())
+        if score < wp.inf:
+            return point, score
+        if wp.static(point_bounds is not None):
+            # A point score already did all of the work of the singleton
+            # box test. Use the bound on overflow to preserve rejection
+            # of an out-of-range item before signaling score failure.
+            lo, hi = wp.static(point_bounds)(item)
+            if wp.static(node_bound)(query, lo, hi) > _euclidean_cull_limit(query, limit):
+                return point, -1.0
+        return point, quiet_nan()
 
-    return EuclideanOps(Point, space.conservative_box_score, slot_evaluator(Point, Geometry, load, evaluate_item),
+    return EuclideanOps(Point, node_bound, slot_evaluator(Point, Geometry, load, evaluate_item),
                         evaluate_item, point_finalizer(Point, Geometry, Point),
-                        item_cull=(ItemCull(_euclidean_cull_limit),), native=headers)
+                        item_cull=() if point_bounds is not None else (ItemCull(_euclidean_cull_limit),),
+                        native=headers)
 
 
 @dataclass(frozen=True)

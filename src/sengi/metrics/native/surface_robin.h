@@ -35,7 +35,7 @@ CUDA_CALLABLE inline float flat_face_robin_leaf(const wp::vec3 &p, const Geometr
             continue;
         }
         const auto h = Policy::template height<A>(p, face);
-        if (A::sign(h) == 0) {
+        if (A::is_zero(h)) {
             best = closest2;
             continue;
         }
@@ -45,11 +45,20 @@ CUDA_CALLABLE inline float flat_face_robin_leaf(const wp::vec3 &p, const Geometr
         // H/R enters rationally. The arithmetic bound on the height
         // determinant propagates through the gap denominator, so the
         // objective is sensitive as the gap approaches zero.
-        const auto far2 = Policy::template farthest_score<A>(p, face);
-        const auto distance2 = max_value<A>(near2, min_value<A>(stationary, far2));
+        auto distance2 = near2;
+        if (A::less(near2, stationary)) {
+            const auto far2 = Policy::template farthest_score<A>(p, face);
+            if (!A::less(far2, stationary)) {
+                // At mu*d² = 3h the gain is 3/2.
+                const auto score = A::mul(A::from_float(2.25f), stationary);
+                best = wp::min(best, wp::max(closest2, round_value<Round::nearest>(score)));
+                continue;
+            }
+            distance2 = max_value<A>(near2, far2);
+        }
         const auto scale = A::mul(mu, distance2);
         const auto gap = A::sub(scale, h);
-        if (A::sign(gap) <= 0)
+        if (!A::less(A::from_float(0.0f), gap))
             continue;
         const auto gain = A::div(scale, gap);
         const auto score = A::mul(distance2, A::mul(gain, gain));

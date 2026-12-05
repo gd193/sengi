@@ -9,9 +9,11 @@ template <typename A>
 CUDA_CALLABLE inline bool feature_visible(wp::vec3 point, wp::vec3 anchor, wp::vec3 n0, wp::vec3 n1) {
     const auto view = vector_sub<A>(lift3<A>(point), lift3<A>(anchor));
     // Both normal sides inherit the selected dot error on the permanent.
-    const int first = A::sign(A::dot3(view, lift3<A>(n0)));
-    const int second = A::sign(A::dot3(view, lift3<A>(n1)));
-    return first * second <= 0;
+    const auto first = A::dot3(view, lift3<A>(n0));
+    const auto second = A::dot3(view, lift3<A>(n1));
+    const auto zero = A::from_float(0.f);
+    return !((A::less(zero, first) && A::less(zero, second)) ||
+             (A::less(first, zero) && A::less(second, zero)));
 }
 
 template <typename A>

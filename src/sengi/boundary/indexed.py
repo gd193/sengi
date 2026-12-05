@@ -10,7 +10,7 @@ import warp as wp
 
 from sengi.boundary.data import BoundaryCore, BoundaryCoreData, FeatureSchema, SilhouetteData, SilhouetteMeta
 from sengi.metrics.robin import CoefficientMeta, ConeGeometry, FlatSurfaceAssembly
-from sengi.metrics.nearest import AdjacentNormalOps, EndpointOps, EuclideanOps, projected_euclidean
+from sengi.metrics.nearest import AdjacentNormalOps, EndpointOps, EuclideanOps, point_euclidean, projected_euclidean
 from sengi.warp.contracts import CapabilityFamily, SpaceSpec, WarpFunction, WarpType, as_warp_function, warp_struct
 from sengi.warp.arrays import array_reader
 from sengi.util.headers import package_headers, resolve_native_headers
@@ -181,13 +181,15 @@ def _bind_feature(space: SpaceSpec[P], edge_feature: bool) -> _FeatureBinding[P]
             def closest(query: Vec, item: SilhouetteFeature):
                 a, b = endpoints(item)
                 return project(query, a, b)
-        else:
-            @wp.func
-            def closest(query: Vec, item: SilhouetteFeature):
-                point, _ = endpoints(item)
-                return point
-        return projected_euclidean(space, SilhouetteMeta, load, closest, arithmetic=arithmetic,
-                                   native=_SEGMENT_DISTANCE_HEADERS if edge_feature else None)
+
+            return projected_euclidean(space, SilhouetteMeta, load, closest, arithmetic=arithmetic,
+                                       native=_SEGMENT_DISTANCE_HEADERS)
+        @wp.func
+        def point(query: Vec, item: SilhouetteFeature):
+            position, _ = endpoints(item)
+            return position
+
+        return point_euclidean(space, SilhouetteMeta, load, point, bounds, arithmetic=arithmetic)
 
     @wp.func
     def sides(item: SilhouetteFeature):

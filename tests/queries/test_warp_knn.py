@@ -352,7 +352,7 @@ def test_triangle_adjacent_float32_caps(arithmetic):
     # Distances use the Euclidean policy's float32 score and cap convention.
     if arithmetic is FP32:
         x, y, z = (point - vertex).astype(np.float64)
-        xy = np.float32(y*y + np.float32(x*x))
+        xy = np.float32(x*x + np.float32(y*y))
         score = np.float32(z*z + xy)
     else:
         delta = point.astype(np.float64) - vertex

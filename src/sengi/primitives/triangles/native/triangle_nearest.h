@@ -5,8 +5,8 @@
 namespace bvh {
 
 template <typename A>
-CUDA_CALLABLE inline wp::vec4 triangle_nearest_candidate(const wp::vec3 &query, const wp::vec3 &a,
-                                                          const wp::vec3 &b, const wp::vec3 &c,
+CUDA_CALLABLE inline wp::vec4 triangle_nearest_candidate(wp::vec3 query, wp::vec3 a,
+                                                          wp::vec3 b, wp::vec3 c,
                                                           float limit) {
     const wp::vec3 lower = wp::min(a, wp::min(b, c)), upper = wp::max(a, wp::max(b, c));
     // Directed box arithmetic is a lower bound for every rounded point
@@ -15,8 +15,8 @@ CUDA_CALLABLE inline wp::vec4 triangle_nearest_candidate(const wp::vec3 &query, 
     if (lower_score > limit)
         return wp::vec4(0.f, 0.f, 0.f, -1.f);
     const wp::vec3 point = wp::min(wp::max(project_triangle<A>(query, a, b, c), lower), upper);
-    const auto distance = A::squared_distance(lift3<Fp32>(query), lift3<Fp32>(point));
-    const float score = wp::max(lower_score, round_value<Round::nearest>(distance));
+    // The score uses the same accumulation order as the lower bound.
+    const float score = rounded_squared_distance<A>(query, point);
     return wp::vec4(point[0], point[1], point[2], score);
 }
 
