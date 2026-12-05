@@ -23,9 +23,15 @@ struct TriangleRobinGeometry {
         return polygon_farthest_score<A>(p, {face.a, face.b, face.c});
     }
 
-    template <typename A>
-    CUDA_CALLABLE static inline float closest_score(const wp::vec3 &p, const Face &face) {
-        return triangle_nearest_candidate<A>(p, face.a, face.b, face.c, INFINITY)[3];
+    CUDA_CALLABLE static inline float closest_score(Fp32, const wp::vec3 &p, const Face &face) {
+        return triangle_nearest_candidate<Fp32>(p, face.a, face.b, face.c, INFINITY)[3];
+    }
+
+    CUDA_CALLABLE static inline FloatPair closest_score(Cfp32, const wp::vec3 &p, const Face &face) {
+        const auto lower = wp::min(face.a, wp::min(face.b, face.c));
+        const auto upper = wp::max(face.a, wp::max(face.b, face.c));
+        const auto point = bounded_triangle_projection<Cfp32>(p, face.a, face.b, face.c, lower, upper);
+        return Cfp32::squared_distance(lift3<Fp32>(p), lift3<Fp32>(point));
     }
 };
 

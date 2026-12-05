@@ -20,9 +20,15 @@ struct PlanarQuadRobinGeometry {
         return polygon_farthest_score<A>(p, {face.a, face.b, face.c, face.d});
     }
 
-    template <typename A>
-    CUDA_CALLABLE static inline float closest_score(const wp::vec3 &p, const PlanarQuad &face) {
-        return planar_quad_candidate<A>(p, face, INFINITY)[3];
+    CUDA_CALLABLE static inline float closest_score(Fp32, const wp::vec3 &p, const PlanarQuad &face) {
+        return planar_quad_candidate<Fp32>(p, face, INFINITY)[3];
+    }
+
+    CUDA_CALLABLE static inline FloatPair closest_score(Cfp32, const wp::vec3 &p, const PlanarQuad &face) {
+        const auto lower = wp::min(wp::min(face.a, face.b), wp::min(face.c, face.d));
+        const auto upper = wp::max(wp::max(face.a, face.b), wp::max(face.c, face.d));
+        const auto point = bounded_planar_quad_projection<Cfp32>(p, face, lower, upper);
+        return Cfp32::squared_distance(lift3<Fp32>(p), lift3<Fp32>(point));
     }
 };
 

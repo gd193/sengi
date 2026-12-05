@@ -15,6 +15,14 @@ CUDA_CALLABLE inline float radius_bound_sq(float h, float mu, float distance2) {
     return robin_radius_sq(h, mu * distance2, distance2) * 0.999996f;
 }
 
+CUDA_CALLABLE inline float robin_far_endpoint(float near2, float far2) {
+    return Fp32::max(near2, far2);
+}
+
+CUDA_CALLABLE inline FloatPair robin_far_endpoint(FloatPair, FloatPair far2) {
+    return far2;
+}
+
 template <typename A, class Policy, class Geometry, class Core, class Coefficients>
 CUDA_CALLABLE inline float flat_face_robin_leaf(const wp::vec3 &p, const Geometry &geometry,
     const Core &core, const Coefficients &coefficients, int offset, int count, float best) {
@@ -37,7 +45,8 @@ CUDA_CALLABLE inline float flat_face_robin_leaf(const wp::vec3 &p, const Geometr
             if (floor > multiply_up(packed_mu, best))
                 continue;
         }
-        const float closest2 = Policy::template closest_score<A>(p, face);
+        const auto near2 = Policy::closest_score(A{}, p, face);
+        const float closest2 = round_value<Round::nearest>(near2);
         if (!wp::isfinite(closest2))
             return quiet_nan();
         // Gain is at least one, so even after output rounding the score
@@ -50,7 +59,6 @@ CUDA_CALLABLE inline float flat_face_robin_leaf(const wp::vec3 &p, const Geometr
         }
         const auto mu = A::from_float(packed_mu);
         const auto stationary = A::div(A::mul(A::from_float(3.0f), h), mu);
-        const auto near2 = A::from_float(closest2);
         // Height error propagates through the gap denominator of the objective.
         auto distance2 = near2;
         if (A::less(near2, stationary)) {
@@ -61,7 +69,10 @@ CUDA_CALLABLE inline float flat_face_robin_leaf(const wp::vec3 &p, const Geometr
                 best = wp::min(best, wp::max(closest2, round_value<Round::nearest>(score)));
                 continue;
             }
-            distance2 = A::max(near2, far2);
+            // The farthest vertex supplies the upper endpoint of the
+            // feasible distance interval. In CFP32, keep that endpoint in
+            // its own precision even if the rounded closest score is larger.
+            distance2 = robin_far_endpoint(near2, far2);
         }
         const auto scale = A::mul(mu, distance2);
         const auto gap = A::sub(scale, h);

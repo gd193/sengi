@@ -29,14 +29,18 @@ CUDA_CALLABLE inline auto triangle_area_vector(PrecisionVec3<V> a, PrecisionVec3
 
 template <typename A, typename V>
 CUDA_CALLABLE inline void store_surface_sample(PrecisionVec3<V> candidate, PrecisionVec3<V> area,
-    V twice_area, wp::vec3 &point, wp::vec3 &normal, float &pdf) {
+    V twice_area, const wp::vec3 &lower, const wp::vec3 &upper,
+    wp::vec3 &point, wp::vec3 &normal, float &pdf) {
     if (A::sign(twice_area) <= 0) {
         point = wp::vec3(0.f);
         normal = wp::vec3(0.f);
         pdf = 0.f;
         return;
     }
-    point = round_vector<wp::vec3>(candidate);
+    // Clamp after rounding: the returned point belongs to the item AABB,
+    // so the directed box score bounds its computed distance from below,
+    // including when the same draw is queried again at a closed zero cap.
+    point = wp::min(wp::max(round_vector<wp::vec3>(candidate), lower), upper);
     normal = round_vector<wp::vec3>(PrecisionVec3<V>{
         A::div(area.x, twice_area), A::div(area.y, twice_area), A::div(area.z, twice_area)});
     pdf = round_value<Round::nearest>(A::div(A::from_float(2.0f), twice_area));

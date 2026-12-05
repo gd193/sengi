@@ -186,10 +186,10 @@ struct ForeignFace {
         return bvh::abs_value<A>(A::sub(A::from_float(p[2]), A::from_float(face.a[2])));
     }
     template <typename A>
-    CUDA_CALLABLE static float closest_score(const wp::vec3 &p, const Face &face) {
+    CUDA_CALLABLE static auto closest_score(A, const wp::vec3 &p, const Face &face) {
         // The test point projects inside the face.
         const auto dz = A::sub(A::from_float(p[2]), A::from_float(face.a[2]));
-        return bvh::round_value<bvh::Round::nearest>(A::mul(dz, dz));
+        return A::mul(dz, dz);
     }
     template <typename A>
     CUDA_CALLABLE static auto farthest_score(const wp::vec3 &p, const Face &face) {
@@ -820,3 +820,58 @@ def test_bound_boundary_queries_reject_incompatible_data_during_tracing():
     for query, args in cases:
         with pytest.raises(TypeError, match="bound primitive or geometry schema"):
             jax.jit(query).lower(*args)
+
+
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
+@pytest.mark.parametrize(("primitive", "vertices", "draws"), [
+    (Triangles3(), [[0, 0, 1], [1, 0, 1], [0, 1, 1]],
+     [.09417730569839478, .5264789462089539, .975622296333313]),
+    (Triangles3(), [[1, 0, 0], [1, 1, 0], [1, 1, 1]],
+     [.09417730569839478, .5264789462089539, .975622296333313]),
+    (PlanarQuads3(), [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]],
+     [.08925092220306396, .7739560008049011, .6545714735984802]),
+], ids=["triangle-z", "triangle-x", "quad-x"])
+def test_surface_sample_can_be_repeated_at_zero_cap(arithmetic, primitive, vertices, draws):
+    source = primitive.indexed(vertices, [list(range(len(vertices)))])
+    index = bvh.build(primitive, source)
+    metadata = prepare_boundary_sample(index.spec, prepare_boundary(index, source))
+    sample = jax.jit(bind_boundary_sample(index.spec, arithmetic=arithmetic))
+    draws = np.float32(draws)
+    point, _, _, face, status = sample(metadata, np.zeros(3, np.float32), np.inf, draws)
+    assert int(face) == 0 and int(status) == 1
+    repeated, _, _, face, status = sample(metadata, point, 0., draws)
+    assert int(face) == 0 and int(status) == 1
+    np.testing.assert_array_equal(repeated, point)
+    assert np.all(np.asarray(point) >= np.min(vertices, axis=0))
+    assert np.all(np.asarray(point) <= np.max(vertices, axis=0))
+
+
+@pytest.mark.parametrize("active", [False, True], ids=["inactive-face", "node-upper-bound"])
+def test_cfp32_surface_robin_near_activation(active):
+    primitive = Triangles3()
+    # The two center triangles have Robin coefficients. The coplanar skirt
+    # moves the nearest silhouette to the outer square.
+    r, s = 1e10, 1e-6
+    vertices = [[0, 0, 0], [s, 0, 0], [s, s, 0], [0, s, 0],
+                [-r, -r, 0], [r, -r, 0], [r, r, 0], [-r, r, 0]]
+    faces = [[0, 1, 2], [0, 2, 3]]
+    for i in range(4):
+        j = (i + 1) % 4
+        faces.extend(([i, i + 4, j + 4], [i, j + 4, j]))
+    source = primitive.indexed(vertices, faces)
+    index = bvh.build(primitive, source, config=Config(leaf_size_threshold=1))
+    mu = np.float32(1 / 3)
+    metadata = prepare_robin(prepare_boundary(index, source), [mu, mu] + [0.] * 8)
+    z = np.nextafter(np.float32(3), np.float32(np.inf if active else 0))
+    if active:
+        z = np.nextafter(z, np.float32(np.inf))
+    query = bind_robin_radius(index.spec, arithmetic=CFP32)
+    radius, status = query(metadata, np.float32([0, 0, z]), np.inf)
+    assert int(status) == 1
+    if active:
+        far2 = float(z)**2 + 2 * float(np.float32(s))**2
+        scale = float(mu) * far2
+        expected = np.sqrt(far2) * scale / (scale - float(z))
+    else:
+        expected = r
+    np.testing.assert_allclose(radius, expected, rtol=2e-6)

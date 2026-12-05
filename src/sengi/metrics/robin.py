@@ -240,7 +240,7 @@ class FlatSurfaceAssembly:
     The node template takes the embedded query, in the same frame as its boxes
     and cones. The leaf template takes the query in the face's coordinate frame.
     Its native policy loads the face and supplies ``height<A>(query, face, core,
-    slot)``, ``closest_score<A>(query, face)`` and ``farthest_score<A>(query,
+    slot)``, ``closest_score(A{}, query, face)`` and ``farthest_score<A>(query,
     face)`` for arithmetic policy ``A``. Height is the unsigned distance to
     the supporting plane. Specializers declare the headers for their policies.
     """

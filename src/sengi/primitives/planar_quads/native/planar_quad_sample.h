@@ -17,7 +17,9 @@ CUDA_CALLABLE inline void sample_planar_quad(const Item &item, wp::vec2 uniforms
     const auto candidate = sample_triangle_coordinates<A>(a, left ? b : c, left ? c : d, unit, v);
     using V = typename A::value_type;
     const PrecisionVec3<V> area{A::add(first.x, second.x), A::add(first.y, second.y), A::add(first.z, second.z)};
-    store_surface_sample<A>(candidate, area, total, point, normal, pdf);
+    const auto lower = wp::min(wp::min(item.a, item.b), wp::min(item.c, item.d));
+    const auto upper = wp::max(wp::max(item.a, item.b), wp::max(item.c, item.d));
+    store_surface_sample<A>(candidate, area, total, lower, upper, point, normal, pdf);
 }
 
 } // namespace bvh
