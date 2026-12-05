@@ -12,8 +12,8 @@ CUDA_CALLABLE inline bool feature_visible(wp::vec3 point, wp::vec3 anchor, wp::v
     const auto first = A::dot3(view, lift3<A>(n0));
     const auto second = A::dot3(view, lift3<A>(n1));
     const auto zero = A::from_float(0.f);
-    return !((A::less(zero, first) && A::less(zero, second)) ||
-             (A::less(first, zero) && A::less(second, zero)));
+    // The closed interval between the two side values must contain zero.
+    return !A::less(zero, A::min(first, second)) && !A::less(A::max(first, second), zero);
 }
 
 template <typename A>
