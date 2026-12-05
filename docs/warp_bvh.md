@@ -497,12 +497,11 @@ coefficient `mu > 0`. The curve leaf clamps the stationary distance squared
 `2*h/mu` to the segment's distance interval and evaluates the unscaled
 objective. An infinite coefficient uses the selected Euclidean
 nearest-item score. The metric's flat-face assembly includes the selected
-arithmetic. Each face policy supplies its anchor and packed unit normal,
-plus `closest_score<A>` and `farthest_score<A>`. Height uses the policy's
-dot bound on the represented normal and query offset. The unconstrained
-objective gives a lower bound before projection. Contact follows the
-computed height, and the surface objective's
-denominator governs how its error propagates to the returned radius.
+arithmetic. Each face policy supplies `height<A>`, `closest_score<A>`,
+and `farthest_score<A>`. The unconstrained objective gives a lower bound
+before projection. Contact follows the computed height, and the surface
+objective's denominator governs how its error propagates to the returned
+radius.
 Triangle and quad sampling form their area vectors with the policy's
 cross product, then normalize and round their point, normal, and density.
 Node refinement uses the space's embedded query so it shares the frame of
@@ -682,10 +681,10 @@ naturally aligned base addresses and dense C-order strides along axes with
 more than one element. Convert external array interface objects to Warp arrays
 before validation and launch with the same arrays.
 
-Caller-owned kernels keep their existing compiler settings. Sengi query
-modules enable CUDA fast math. The native arithmetic uses explicit
-rounding points in either setting, with the subnormal behavior described
-above.
+`configure_query_kernel` enables CUDA fast math for caller-owned modules
+that use a bound query and preserves their other compiler settings. The
+directed additions and subtractions used to enclose discs preserve
+subnormal operands and results.
 
 Use `validate_device_array(array, device=...)` for an individual buffer and
 `validate_device_payload(value, struct_type, device=...)` for a host struct
