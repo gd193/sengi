@@ -240,8 +240,8 @@ def test_disagreement_preserves_passing_pairs_and_fp32_filter_requires_visible_p
 
     records = [
         row("sengi", "unchecked", "mixed"),
-        row("warp", "pass", "float32", "sengi"),
-        row("cubql", status, "float32", "sengi"),
+        row("warp", "pass", "fp32", "sengi"),
+        row("cubql", status, "fp32", "sengi"),
     ]
     monkeypatch.setattr(results, "load_rows", lambda _: records)
     anchor, passed, mismatch = results.report_rows(None)
