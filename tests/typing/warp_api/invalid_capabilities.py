@@ -11,7 +11,7 @@ from sengi.boundary.indexed import INDEXED_CONE, EdgeFeatures, SilhouetteFeature
 from sengi.boundary.prepare import prepare_boundary
 from sengi.geometry.space import Space3
 from sengi.metrics.nearest import Angular, Euclidean, Metric, PredicateContext, Silhouette
-from sengi.metrics.robin import FlatSurface, PlanarCurve, RobinGeometryOps, bind_euclidean_robin
+from sengi.metrics.robin import FlatSurface, PlanarCurve, RobinGeometryOps, bind_euclidean_robin, bind_robin_metric
 from sengi.primitives.points import Points3
 from sengi.primitives.segments import Segments2
 from sengi.primitives.segments.types import SegmentItem2, SegmentsArrays2, SegmentsData2
@@ -167,3 +167,8 @@ def metric_must_finalize_to_primitive_point(
     nearest.bind(spec, metric)  # expect: reportCallIssue # expect: reportArgumentType
     knn.bind(spec, 2, metric)  # expect: reportCallIssue # expect: reportArgumentType
     radius.bind(spec, metric)  # expect: reportCallIssue # expect: reportArgumentType
+
+
+def invalid_robin_arithmetic() -> None:
+    bind_robin_metric(Triangles3(), Euclidean())  # expect: reportCallIssue
+    bind_robin_metric(Triangles3(), Euclidean(), "cfp32")  # expect: reportArgumentType

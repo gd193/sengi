@@ -121,7 +121,8 @@ class RobinOps(Generic[Q, D, I, CD, FD]):
 class RobinMetric(NativeHeaderProvider, Protocol[PrIn, Q, D, I, CD, FD]):
     def bind_robin(self, primitive: PrIn, arithmetic: Arithmetic) -> RobinOps[Q, D, I, CD, FD]: ...
 
-def bind_robin_metric(primitive: PrIn, metric: RobinMetric[PrIn, Q, D, I, CD, FD]) -> RobinOps[Q, D, I, CD, FD]: ...
+def bind_robin_metric(primitive: PrIn, metric: RobinMetric[PrIn, Q, D, I, CD, FD],
+                      arithmetic: Arithmetic) -> RobinOps[Q, D, I, CD, FD]: ...
 
 
 @dataclass(frozen=True)

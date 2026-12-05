@@ -1,5 +1,5 @@
 """Device calls keep query, geometry, metadata and buffer types."""
-from sengi.util.precision import FP32
+from sengi.util.precision import CFP32, FP32
 from sengi import bvh
 from typing import Any, Callable, assert_type
 
@@ -25,7 +25,7 @@ from sengi.primitives.silhouette_edges.types import SilhouetteEdgesArrays3, Silh
 from sengi.queries import radius, region_classify
 from sengi.queries.region import RegionDevicePrimitive
 from sengi.boundary.sampling import SamplingMeta
-from sengi.metrics.robin import CoefficientMeta
+from sengi.metrics.robin import CoefficientMeta, RobinOps, bind_robin_metric
 from sengi.queries.nearest import NearestQuery, bind as bind_nearest
 from sengi.queries.knn import KnnQuery, bind as bind_knn
 from sengi.queries.rays import bind as bind_rays
@@ -35,6 +35,12 @@ from sengi.queries.boundary_sample import BoundarySampleQuery, bind as bind_boun
 from sengi.queries.silhouette import bind as bind_silhouette
 from sengi.queries.star_radius import bind as bind_star_radius
 from sengi.queries.robin_radius import RobinQuery, bind as bind_robin_radius
+
+
+def directly_bind_robin_metric() -> None:
+    assert_type(bind_robin_metric(Triangles3(), Euclidean(), CFP32),
+                RobinOps[wp.vec3, TrianglesData3, TriangleItem3, BoundaryCore, SilhouetteMeta])
+
 
 
 def point_queries(tree: DeviceTree, geometry: PointsData3, point: wp.vec3,
