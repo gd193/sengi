@@ -83,7 +83,9 @@ CUDA_CALLABLE inline wp::vec3 ray_slabs(wp::vec_t<D, float> components,
                                 : precision_detail::multiply_preserve_subnormal(lo, component);
         const float t1 = Divide ? Fp32::div(hi, component)
                                 : precision_detail::multiply_preserve_subnormal(hi, component);
-        const bool forward = component > 0.f;
+        // A numeric comparison can treat a subnormal reciprocal as
+        // zero under FTZ. Its stored sign still orders the endpoints.
+        const bool forward = (float_bits(component) & 0x80000000u) == 0;
         // Keep slab endpoints ordered even when a parallel boundary
         // produces 0 * infinity. Min/max ignore that NaN.
         enter = wp::max(enter, forward ? t0 : t1);
