@@ -89,6 +89,8 @@ def main(argv=None, *, deadline=None):
     changed.add_argument("--runs", type=positive, default=3)
     changed.add_argument("--binaries", type=Path, default=Path("output/benchmarks/bin"))
     changed.add_argument("--output", type=Path)
+    changed.add_argument("--scope-from", type=Path, metavar="CODEGEN_JSON",
+                         help="select cases with codegen changes since a previous candidate ledger snapshot")
     changed.add_argument("--force-drift", action="store_true", help=argparse.SUPPRESS)
     for cmd in (run, changed):
         cmd.add_argument("--arithmetic", choices=("fp32", "cfp32"), default=Timing.arithmetic)

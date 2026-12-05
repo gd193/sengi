@@ -30,6 +30,11 @@ python -m benchmarks changed --runs 3
 python -m benchmarks changed --runs 3 --output /path/to/report
 ```
 
+To retime only cases whose kernels changed since a previous candidate, pass
+`--scope-from` with that candidate's `codegen-fp32.json` or
+`codegen-cfp32.json` ledger file for the selected arithmetic. The timing
+comparison still uses the stored `--base` baseline.
+
 The default base is the merge base with local `main`. Baselines live under
 `$SENGI_WORK_ROOT/sengi-baselines/<commit>/` and identify the GPU 0 UUID,
 driver, CUDA toolkit and package versions. Recording a new main commit looks

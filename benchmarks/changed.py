@@ -526,6 +526,8 @@ def main(args):
     started = monotonic()
     if args.force_drift and (args.codegen_only or args.record_baseline):
         raise ValueError("--force-drift requires candidate timing")
+    if args.scope_from and (args.codegen_only or args.record_baseline):
+        raise ValueError("--scope-from requires candidate timing")
     cache_defaults()
     import warp as wp
 
@@ -565,14 +567,18 @@ def main(args):
         suffix = f"codegen-{args.arithmetic}" if args.codegen_only else f"runs-{args.runs}-{args.arithmetic}"
         if args.force_drift:
             suffix += "-forced-drift"
+        scope_snapshot = None
+        if args.scope_from:
+            scope_snapshot = file_hash(args.scope_from)
+            suffix += f"-scope-{scope_snapshot}"
         state = record_path(suite_env=env) / "changed" / commit / file_hash(manifest)
         state.mkdir(parents=True, exist_ok=True)
         with (state / ".lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            return _compare(args, base, path, baseline_env, binaries, staging, started, state, suffix)
+            return _compare(args, base, path, baseline_env, binaries, staging, started, state, suffix, scope_snapshot)
 
 
-def _compare(args, base, path, baseline_env, binaries, staging, started, state, suffix):
+def _compare(args, base, path, baseline_env, binaries, staging, started, state, suffix, scope_snapshot):
     commit = base["commit"]
     source_tree = state.parents[3].name
     ledger = state / suffix
@@ -598,13 +604,20 @@ def _compare(args, base, path, baseline_env, binaries, staging, started, state, 
     if current["hardware"]["cuda_toolkit"] != base["codegen"]["hardware"]["cuda_toolkit"]:
         raise ValueError("the candidate Warp CUDA toolkit differs from the baseline")
     changes = _changes(base["codegen"], current)
-    old_cases, old_kernels = base["codegen"]["cases"], base["codegen"]["kernels"]
+    scope_base = base["codegen"]
+    if scope_snapshot:
+        scope_base = json.loads(args.scope_from.read_text())
+        if file_hash(args.scope_from) != scope_snapshot:
+            raise ValueError("the codegen scope snapshot changed during measurement")
+        if scope_base["hardware"] != current["hardware"]:
+            raise ValueError("the codegen scope snapshot uses different hardware or CUDA")
+    old_cases, old_kernels = scope_base["cases"], scope_base["kernels"]
     in_scope = {
         cid: current["plan"][cid]
         for cid, kernel in current["cases"].items()
-        if kernel in changes or (
-            cid in old_cases and old_kernels[old_cases[cid]] != current["kernels"][kernel]
-        )
+        if (scope_snapshot is None and kernel in changes)
+        or cid not in old_cases
+        or old_kernels[old_cases[cid]] != current["kernels"][kernel]
     }
     phases = {"codegen": codegen_seconds}
     attempts = []
@@ -653,6 +666,8 @@ def _compare(args, base, path, baseline_env, binaries, staging, started, state, 
         "timing_attempts": attempts,
         "wall_seconds": phases | {"total": monotonic() - started},
     }
+    if scope_snapshot:
+        record["scope_snapshot_sha256"] = scope_snapshot
     _report(ledger, record)
     if args.output:
         _report(args.output, record)
