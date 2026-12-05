@@ -43,7 +43,10 @@ def _minor(a, b, i, j):
 
 
 def _cross2(a, b):
-    return f"(fmaf({a[0]}, {b[1]}, 0.0f) - fmaf({a[1]}, {b[0]}, 0.0f))"
+    return _lambda([
+        f"const float head = __fmul_rn({a[1]}, {b[0]});",
+        f"const float tail = __fmaf_rn({a[1]}, {b[0]}, -head);",
+    ], f"fmaf({a[0]}, {b[1]}, -head) - tail")
 
 
 def _cross(a, b):
