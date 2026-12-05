@@ -42,6 +42,15 @@ SENGI_PRECISION_INLINE float fmul_ru(float a, float b) {
 #endif
 }
 
+SENGI_PRECISION_INLINE float fmul_rd(float a, float b) {
+#if defined(__CUDACC__)
+    return __fmul_rd(a, b);
+#else
+    const float product = fmul_rn(a, b);
+    return product == 0.0f ? 0.0f : step(product, false);
+#endif
+}
+
 SENGI_PRECISION_INLINE float fdiv_ru(float a, float b) {
 #if defined(__CUDACC__)
     return __fdiv_ru(a, b);
@@ -51,6 +60,24 @@ SENGI_PRECISION_INLINE float fdiv_ru(float a, float b) {
 }
 
 } // namespace precision_detail
+
+// Outward square roots for nonnegative bounds. Host IEEE sqrt plus
+// one adjacent step encloses the root without changing rounding mode.
+SENGI_PRECISION_INLINE float sqrt_down(float x) {
+#if defined(__CUDACC__)
+    return __fsqrt_rd(x);
+#else
+    return x == 0.0f ? 0.0f : precision_detail::step(precision_detail::fsqrt_rn(x), false);
+#endif
+}
+
+SENGI_PRECISION_INLINE float sqrt_up(float x) {
+#if defined(__CUDACC__)
+    return __fsqrt_ru(x);
+#else
+    return x == 0.0f ? 0.0f : precision_detail::step(precision_detail::fsqrt_rn(x), true);
+#endif
+}
 
 enum class Round { nearest, down, up };
 

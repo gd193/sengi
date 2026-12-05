@@ -60,12 +60,16 @@ def _pair_row3(pair: _PAIR3, row: int) -> wp.vec3:
     return wp.vec3(pair[row, 0], pair[row, 1], pair[row, 2])
 
 
-@wp.func_native("return bvh::ray_shear(direction);")
-def _ray_shear(direction: wp.vec3) -> wp.vec2: ...
+@wp.func_native("return bvh::prepare_ray_inverse(components);")
+def _ray_inverse(components: wp.vec3) -> wp.vec3: ...
 
 
-@wp.func_native("return bvh::ray_shear2(direction, dominant);")
-def _ray_shear2(direction: wp.vec3, dominant: int) -> wp.vec2: ...
+@wp.func_native("return bvh::ray_shear<3>(ray);")
+def _ray_shear3(ray: Ray) -> wp.vec2: ...
+
+
+@wp.func_native("return bvh::ray_shear<2>(ray);")
+def _ray_shear2(ray: Ray) -> wp.vec2: ...
 
 
 @warp_func
@@ -73,25 +77,19 @@ def _prepare_ray(origin: wp.vec3, direction: wp.vec3, components: wp.vec3) -> Ra
     ray = Ray()
     ray.origin = origin
     ray.direction = direction
-    magnitudes = wp.abs(components)
-    ray.fast = wp.min(magnitudes) >= 1.e-20 and wp.max(magnitudes) <= 8.507059173023462e37
-    if ray.fast:
-        ray.inverse = wp.cw_div(wp.vec3(1.0), components)
+    ray.inverse = _ray_inverse(components)
     ax, ay, az = wp.abs(direction[0]), wp.abs(direction[1]), wp.abs(direction[2])
     # Fixed component accesses let CUDA keep the vectors in registers. Strict
     # comparisons choose the first axis when magnitudes tie.
     if az > (ay if ay > ax else ax):
         ray.dominant_axis = 2
-        ray.frame_origin = origin
-        ray.frame_direction = direction
+        ray.dominant_direction = direction[2]
     elif ay > ax:
         ray.dominant_axis = 1
-        ray.frame_origin = wp.vec3(origin[2], origin[0], origin[1])
-        ray.frame_direction = wp.vec3(direction[2], direction[0], direction[1])
+        ray.dominant_direction = direction[1]
     else:
         ray.dominant_axis = 0
-        ray.frame_origin = wp.vec3(origin[1], origin[2], origin[0])
-        ray.frame_direction = wp.vec3(direction[1], direction[2], direction[0])
+        ray.dominant_direction = direction[0]
     return ray
 
 
@@ -99,14 +97,14 @@ def _prepare_ray(origin: wp.vec3, direction: wp.vec3, components: wp.vec3) -> Ra
 def _prepare_ray2(origin: wp.vec2, direction: wp.vec2) -> Ray:
     ray = _prepare_ray(_embed2(origin), _embed2(direction),
                        wp.vec3(direction[0], direction[1], 1.0))
-    ray.shear = _ray_shear2(ray.frame_direction, ray.dominant_axis)
+    ray.shear = _ray_shear2(ray)
     return ray
 
 
 @warp_func
 def _prepare_ray3(origin: wp.vec3, direction: wp.vec3) -> Ray:
     ray = _prepare_ray(origin, direction, direction)
-    ray.shear = _ray_shear(ray.frame_direction)
+    ray.shear = _ray_shear3(ray)
     return ray
 
 
@@ -118,8 +116,9 @@ def _ray_box2(ray: Ray, lower: wp.vec3, upper: wp.vec3, minimum: float, maximum:
 def _ray_box3(ray: Ray, lower: wp.vec3, upper: wp.vec3, minimum: float, maximum: float) -> wp.vec2: ...
 
 
-@wp.func_native("return bvh::first_ray_inverse(ray);")
-def _first_ray_inverse(ray: Ray) -> wp.vec3: ...
+@warp_func
+def _first_ray_inverse(ray: Ray) -> wp.vec3:
+    return ray.inverse
 
 
 @wp.func_native("return bvh::first_ray_box(ray, inverse, lower, upper, minimum, maximum);")

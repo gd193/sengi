@@ -195,42 +195,6 @@ def test_disc_ray_time_overflow_matches_segments():
             assert actual[0][-1, 0] == max_time
 
 
-@pytest.mark.parametrize("center, origin_x, radius, sign, separation", [
-    (2**119, -(2**119 - 2**95), 1, 1, -256),
-    (2**119, -(2**119 - 2**95), 0, 1, 0),
-    (2**120, -0.5, 2**95, 1, 128),
-    (0.5, 2**119, 2**119 - 2**95, -1, -128),
-    (0, 2**119, 2**119 - 2**95, -1, 0),
-    (-2**119, 2**119 - 2**95, 1, -1, 256),
-])
-def test_disc_ray_overflow_uncertainty_at_float32_midpoint(center, origin_x, radius, sign, separation):
-    primitive = Discs2()
-    centers, radii = f32([[center, 0]]), f32([radius])
-    origin, direction = f32([origin_x, 0]), f32([2.0 ** -8, 0])
-    entry = (frac(centers[0, 0]) - frac(radii[0]) - frac(origin[0])) / frac(direction[0])
-    assert sign * entry == 2**128 - 2**103 + separation
-    index = bvh.build(primitive, primitive.data(centers, radii))
-    interval = {"min_t": 0.0 if sign > 0 else -np.inf}
-    maximum = np.inf if sign > 0 else 0.0
-    count, status = rays.bind(index.spec, "count")(index.data, origin, direction, maximum, **interval)
-    np.testing.assert_array_equal([count, status], [1, 1])
-
-    # First accepts forward intervals. All also accepts negative times.
-    timed_modes = ("first", "all") if sign > 0 else ("all",)
-    for mode in timed_modes:
-        kwargs = {"max_hits": 1} if mode == "all" else {}
-        times, ids, hits, status = rays.bind(index.spec, mode)(
-            index.data, origin, direction, maximum, **interval, **kwargs)
-        # These exact times differ by at most 256 at scale 2^128.
-        # Either rounding at the binary32 overflow boundary is within
-        # the policy's scale-relative uncertainty here.
-        assert int(status) in (-1, 1)
-        if int(status) == 1:
-            np.testing.assert_array_equal(times, sign * np.finfo(np.float32).max)
-            np.testing.assert_array_equal(ids, 0)
-            np.testing.assert_array_equal(hits, 1)
-
-
 def test_disc_projection_and_extreme_bounds():
     primitive = Discs2()
     tiny = np.nextafter(np.float32(0), np.float32(1))

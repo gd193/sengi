@@ -17,8 +17,8 @@ CUDA_CALLABLE inline float curve_robin(wp::vec2 p, wp::vec2 a, wp::vec2 b, float
     // the length. Near a cancellation the error scales with the permanent.
     const auto h = A::less(zero, length2) ? A::div(abs_value<A>(A::cross2(edge, pa)), A::sqrt(length2)) : zero;
     const bool interior = A::less(zero, A::dot2(pa, edge)) && A::less(A::dot2(pb, edge), zero);
-    const auto near2 = interior ? A::mul(h, h) : min_value<A>(a2, b2);
-    const auto far2 = max_value<A>(a2, b2);
+    const auto near2 = interior ? A::mul(h, h) : A::min(a2, b2);
+    const auto far2 = A::max(a2, b2);
     const auto lo = wp::min(a, b), hi = wp::max(a, b);
     // exp(x) is at least one for nonnegative x. The directed box score
     // also floors the witness to account for rounding in the height.
@@ -29,7 +29,7 @@ CUDA_CALLABLE inline float curve_robin(wp::vec2 p, wp::vec2 a, wp::vec2 b, float
     if (A::is_zero(h))
         return wp::min(best, wp::max(lower, round_value<Round::nearest>(near2)));
     const auto stationary2 = A::div(A::mul(A::from_float(2.0f), h), A::from_float(mu));
-    const auto distance2 = min_value<A>(max_value<A>(stationary2, near2), far2);
+    const auto distance2 = A::min(A::max(stationary2, near2), far2);
     // At the stationary distance squared the exponential's argument is one.
     const float score = !A::less(stationary2, near2) && !A::less(far2, stationary2)
         ? rounded_scaled_exp<A>(stationary2, A::from_float(1.0f))

@@ -4,14 +4,6 @@
 
 namespace bvh {
 
-CUDA_CALLABLE inline wp::vec3 ray_frame_vertex(const wp::vec3 &v, int axis) {
-    if (axis == 0)
-        return wp::vec3(v[1], v[2], v[0]);
-    if (axis == 1)
-        return wp::vec3(v[2], v[0], v[1]);
-    return v;
-}
-
 template <typename A, typename V>
 CUDA_CALLABLE inline bool owns_projected_edge(PrecisionVec2<V> a, PrecisionVec2<V> b, int orientation) {
     const int dy = A::compare(b.y, a.y) * orientation;
@@ -47,12 +39,12 @@ CUDA_CALLABLE inline wp::vec2 polygon_crossing(const Ray &ray, const wp::vec3 (&
                                                bool half_open, bool store_times) {
     using V = typename A::value_type;
     PrecisionVec2<V> corners[N];
-    const auto origin = lift3<A>(ray.frame_origin);
+    const auto origin = lift3<A>(ray.origin);
     const auto sx = A::from_float(-ray.shear[0]), sy = A::from_float(-ray.shear[1]);
     wp::vec3 lower = v[0], upper = v[0];
     #pragma unroll
     for (unsigned i = 0; i < N; ++i) {
-        const auto offset = vector_sub<A>(lift3<A>(ray_frame_vertex(v[i], ray.dominant_axis)), origin);
+        const auto offset = ray_frame(vector_sub<A>(lift3<A>(v[i]), origin), ray.dominant_axis);
         corners[i] = {A::madd(sx, offset.z, offset.x), A::madd(sy, offset.z, offset.y)};
         lower = wp::min(lower, v[i]);
         upper = wp::max(upper, v[i]);
@@ -69,10 +61,7 @@ CUDA_CALLABLE inline wp::vec2 polygon_crossing(const Ray &ray, const wp::vec3 (&
         return wp::vec2(0.f);
     const auto height = A::dot3(normal, vector_sub<A>(first, lift3<A>(ray.origin)));
     const float time = round_value<Round::nearest>(A::div(height, velocity));
-    // The widened slab interval uses directed padding and encloses the
-    // computed hit for traversal. The public time interval is closed.
-    return ray_crossing_in_window(primitive_ray_window<3>(ray, lower, upper), time,
-                                  minimum, maximum, store_times);
+    return clipped_ray_crossing<3>(ray, lower - ray.origin, upper - ray.origin, time, minimum, maximum, store_times);
 }
 
 template <typename A, unsigned N>
@@ -94,10 +83,9 @@ CUDA_CALLABLE inline int classify_planar_polygon(const wp::vec3 &point, const wp
     }
     using V = typename A::value_type;
     PrecisionVec2<V> corners[N];
-    const auto origin = lift3<A>(ray_frame_vertex(point, axis));
     #pragma unroll
     for (unsigned i = 0; i < N; ++i) {
-        const auto offset = vector_sub<A>(lift3<A>(ray_frame_vertex(v[i], axis)), origin);
+        const auto offset = ray_frame(vector_sub<A>(lift3<A>(v[i]), query), axis);
         corners[i] = {offset.x, offset.y};
     }
     return projected_polygon_contains<A>(corners, side != 0) ? (side == 0 ? 2 : 1) : 0;

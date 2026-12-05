@@ -32,14 +32,14 @@ def _vec(first, n):
 
 
 def _dot(first, second, n):
-    expr = f"__fmul_rn(v[{first}], v[{second}])"
+    expr = f"(v[{first}] * v[{second}])"
     for i in range(1, n):
-        expr = f"__fmaf_rn(v[{first+i}], v[{second+i}], {expr})"
+        expr = f"fmaf(v[{first+i}], v[{second+i}], {expr})"
     return expr
 
 
 def _minor(a, b, i, j):
-    return f"__fsub_rn(__fmul_rn({a[i]}, {b[j]}), __fmul_rn({a[j]}, {b[i]}))"
+    return f"({a[i]} * {b[j]} - {a[j]} * {b[i]})"
 
 
 def _cross(a, b):
@@ -60,16 +60,16 @@ def _load(n):
 
 
 def _diff_rows(a, b):
-    return [f"__fsub_rn({x}, {y})" for x, y in zip(a, b, strict=True)]
+    return [f"({x} - {y})" for x, y in zip(a, b, strict=True)]
 
 
 def _squared_distance(n):
     variables, loads = _load(2*n)
     d = list("xyz")[:n]
     terms = _bind(d, _diff_rows(variables[:n], variables[n:]))
-    result = f"__fmul_rn({d[0]}, {d[0]})"
+    result = f"({d[0]} * {d[0]})"
     for term in d[1:]:
-        result = f"__fmaf_rn({term}, {term}, {result})"
+        result = f"fmaf({term}, {term}, {result})"
     return _lambda(loads + terms, result)
 
 
@@ -87,7 +87,7 @@ def _scalar_det(n, orient):
     a, b, c = rows
     statements.extend(_bind("xyz", _cross(a, b)))
     return _lambda(statements,
-                   f"__fmaf_rn(z, {c[2]}, __fmaf_rn(y, {c[1]}, __fmul_rn(x, {c[0]})))")
+                   f"fmaf(z, {c[2]}, fmaf(y, {c[1]}, x * {c[0]}))")
 
 
 def _words(first, n):
@@ -100,20 +100,20 @@ def _scalar_ops():
         expr = f"bvh::{name}(v[0], v[1])"
         yield Operation("A", name, expr, expr)
     yield _policies("B", "from_float", "v[0]", "v[0]")
-    yield _policies("B", "normalize", "v[0], v[1]", "__fadd_rn(v[0], v[1])")
+    yield _policies("B", "normalize", "v[0], v[1]", "v[0] + v[1]")
     yield _policies("B", "sign", "v[0]", "(v[0] > 0.0f) - (v[0] < 0.0f)",
                     compensated=f"bvh::Cfp32::sign({a})")
     for kind, right in (("float", "v[2]"), ("pair", b)):
         yield _policies("B", f"compare_{kind}", "v[0], v[2]",
                         "(v[0] > v[2]) - (v[0] < v[2])", scalar="compare",
                         compensated=f"bvh::Cfp32::compare({a}, {right})")
-        for name, intrinsic in (("add", "fadd"), ("mul", "fmul"), ("div", "fdiv")):
+        for name, operator in (("add", "+"), ("mul", "*"), ("div", "/")):
             yield _policies("B", f"{name}_{kind}", "v[0], v[2]",
-                            f"__{intrinsic}_rn(v[0], v[2])", scalar=name,
+                            f"v[0] {operator} v[2]", scalar=name,
                             compensated=f"bvh::Cfp32::{name}({a}, {right})")
-    yield _policies("B", "sub_pair", "v[0], v[2]", "__fsub_rn(v[0], v[2])", scalar="sub",
+    yield _policies("B", "sub_pair", "v[0], v[2]", "v[0] - v[2]", scalar="sub",
                     compensated=f"bvh::Cfp32::sub({a}, {b})")
-    yield _policies("B", "sqrt", "v[0]", "__fsqrt_rn(v[0])", compensated=f"bvh::Cfp32::sqrt({a})")
+    yield _policies("B", "sqrt", "v[0]", "sqrtf(v[0])", compensated=f"bvh::Cfp32::sqrt({a})")
     for mode in ("nearest", "down", "up"):
         method = f"bvh::round_value<bvh::Round::{mode}>"
         yield Operation("B", f"round_{mode}", f"{method}(v[0])", f"{method}({a})", "v[0]")
@@ -128,7 +128,7 @@ def _scalar_ops():
 
 def _vector_ops():
     yield _policies("C", "diff_of_products", "v[0], v[1], v[2], v[3]",
-                    "__fsub_rn(__fmul_rn(v[0], v[1]), __fmul_rn(v[2], v[3]))")
+                    "v[0] * v[1] - v[2] * v[3]")
     for n in (2, 3):
         vec = _vec(0, n)
         args = f"{vec}, {_vec(n, n)}"
@@ -163,7 +163,7 @@ PACK = """
     auto plain_sum = [](const float* terms, int n) {
         if (n == 0) return 0.0f;
         float result = terms[0];
-        for (int i = 1; i < n; ++i) result = __fadd_rn(result, terms[i]);
+        for (int i = 1; i < n; ++i) result += terms[i];
         return result;
     };
     auto pack = [](auto value) {

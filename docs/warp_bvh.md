@@ -113,13 +113,15 @@ kernel at bind time and appears in `query.describe()["components"]`. The
 same index supports both modes. Caller-owned Warp kernels receive the selected
 native requirements through `configure_query_kernel`.
 
-`FP32` evaluates the rounded binary32 operation sequence. A product, sum,
-quotient, or square root rounds with unit roundoff `u = 2^-24` in normal
-range. For a polynomial with at most `k` roundings on a monomial path, its
+`FP32` uses normal binary32 arithmetic with FMA contraction allowed.
+A rounded add, multiply, or FMA has unit roundoff `u = 2^-24` in normal
+range. CUDA fast math permits approximately two ulps for division and
+square root. For a polynomial with at most `k` roundings on a monomial path, its
 absolute error is bounded by `gamma(k) P` where `gamma(k) = ku/(1-ku)` and
 `P` is the sum of absolute monomials. `CFP32` carries normalized binary32
 pairs through arithmetic and rounds reported values to binary32. Its
-polynomial error bounds scale with `u² P`. Each native operation documents
+polynomial error bounds scale with `u² P` and its error-free transforms
+keep explicit round-to-nearest operations. Each native operation documents
 its constant and input range. Transcendentals use binary32 evaluation and
 their error includes rounding the inputs and the transcendental itself.
 
@@ -128,9 +130,8 @@ error interval straddles zero, a side, tangency, or contact result may
 differ between modes. The same qualification applies to equality with a
 computed cap. Directed box and pruning bounds remain independent of the
 choice. Sengi query modules enable Warp's CUDA `fast_math` in both modes.
-The explicit rounding operations preserve these bounds for normal
-intermediates. CUDA can flush subnormals, and expressions outside finite
-binary32 range have no precision guarantee.
+CUDA can flush subnormals. Ray crossings use unscaled arithmetic, and
+expressions outside finite binary32 range have no precision guarantee.
 
 ## Query families
 
@@ -165,7 +166,9 @@ top-left rule to zero polygon edges and assign a zero segment endpoint
 to the segment with the other side positive. Mixed polygon edge signs or
 a zero projected area yield no isolated event.
 
-Planar quad time is a ratio of plane determinants. Triangle and segment times use projected weights to interpolate depth along the dominant direction. Sign and
+Planar quad time is a ratio of plane determinants. Triangle and segment
+times use projected weights to interpolate depth along the dominant
+direction. Sign and
 time accuracy follow the arithmetic mode. When the numerator and
 denominator errors are bounded by `EN` and `ED` with `|D| > ED`, their
 contribution to the quotient error is at most `(EN + |t| ED)/(|D| - ED)`,
@@ -182,8 +185,9 @@ endpoint. The interval traversal's allowance of
 `16u max(|enter|, |leave|) + 1e-37` on each side covers the clamp's
 expansion and its rounding.
 
-First-hit traversal may replace a slab division by reciprocal
-multiplication. For a finite direction, rounding its reciprocal
+Ray preparation computes one reciprocal per direction component.
+Traversal and primitive clipping reuse these values with subnormal
+reciprocals preserved. For a finite direction, rounding its reciprocal
 contributes at most `4u` relative error, including subnormal reciprocals.
 Multiplication and division contribute at most `u` each for normal
 results. Together with the clamp's `8u` and rounding of the expansion,
@@ -197,7 +201,7 @@ conservatively admits boxes on endpoint overflow.
 Ray origins and directions must have matching batch shapes. Ray interval
 bounds and excluded face IDs broadcast over that shape.
 Ray binders use the space’s slab strategy. The 3D first-hit strategy uses
-inverse directions and selects division-based slabs for tiny nonzero
+the prepared inverse directions and selects division-based slabs for tiny nonzero
 direction components. Use `exclude=True` when binding ray queries that
 take an `exclude_face`. An all-hit query returns the full count even when capacity is
 insufficient, with status `-2` for truncation. kNN specializes on a positive
@@ -495,9 +499,11 @@ coefficient `mu > 0`. The curve leaf clamps the stationary distance squared
 `2*h/mu` to the segment's distance interval and evaluates the unscaled
 objective. An infinite coefficient uses the selected Euclidean
 nearest-item score. The metric's flat-face assembly includes the selected
-arithmetic. Each face policy supplies `height<A>`, `closest_score<A>`,
-and `farthest_score<A>`. Height uses the policy's determinant and norm
-bounds. Contact follows the computed height, and the surface objective's
+arithmetic. Each face policy supplies its anchor and packed unit normal,
+plus `closest_score<A>` and `farthest_score<A>`. Height uses the policy's
+dot bound on the represented normal and query offset. The unconstrained
+objective gives a lower bound before projection. Contact follows the
+computed height, and the surface objective's
 denominator governs how its error propagates to the returned radius.
 Triangle and quad sampling form their area vectors with the policy's
 cross product, then normalize and round their point, normal, and density.

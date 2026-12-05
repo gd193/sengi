@@ -66,23 +66,18 @@ CUDA_CALLABLE inline bool disc_intersects(const Item &item, const wp::vec3 &lo, 
 template <typename A, typename Ray, typename Item>
 CUDA_CALLABLE inline wp::vec2 disc_crossing(const Ray &ray, const Item &item,
                                            float minimum, float maximum, bool store_times) {
-    const auto unscaled = vector_sub<A>(lift2<A>(ray.origin), lift2<A>(item.center));
-    const auto delta = round_vector<wp::vec2>(unscaled);
-    const auto spatial = A::from_float(normalizing_scale(wp::max(item.radius, wp::max(wp::abs(delta)))));
-    const auto speed = A::from_float(normalizing_scale(wp::max(wp::abs(ray.direction))));
-    const auto offset = vector_scale<A>(unscaled, spatial);
-    const auto direction = vector_scale<A>(lift2<A>(ray.direction), speed);
-    const auto radius = A::mul(A::from_float(item.radius), spatial);
+    const auto offset = vector_sub<A>(lift2<A>(ray.origin), lift2<A>(item.center));
+    const auto direction = lift2<A>(ray.direction);
+    const auto radius = A::from_float(item.radius);
 
-    // Scaling preserves the sign. Use the same signed quadratic for the
-    // line discriminant and closed interval endpoint tests in both modes.
+    // Evaluate the closed endpoint predicates before computing a root,
+    // so approximate sqrt and division only affect the reported time.
     const auto disc = line_radius_discriminant<A>(offset, direction, radius);
     if (A::sign(disc) < 0)
         return wp::vec2(0.f);
 
     const auto endpoint = [&](float t) {
-        const auto parameter = A::mul(A::div(A::from_float(t), speed), spatial);
-        const auto point = vector_madd<A>(parameter, direction, offset);
+        const auto point = vector_madd<A>(A::from_float(t), direction, offset);
         if (A::sign(squared_radius_gap<A>(point, radius)) <= 0)
             return 0;
         return A::sign(A::dot2(point, direction)) < 0 ? -1 : 1;
@@ -105,7 +100,7 @@ CUDA_CALLABLE inline wp::vec2 disc_crossing(const Ray &ray, const Item &item,
     const auto time = A::sign(disc) > 0 && A::sign(b) < 0
         ? A::div(squared_radius_gap<A>(offset, radius), A::sub(root, b))
         : A::div(A::sub(A::neg(b), root), A::dot2(direction, direction));
-    const float entry = round_value<Round::nearest>(A::mul(A::div(time, spatial), speed));
+    const float entry = round_value<Round::nearest>(time);
     if (!wp::isfinite(entry))
         return wp::vec2(entry, -1.f);
     return wp::vec2(wp::min(wp::max(entry, minimum), maximum), 1.f);

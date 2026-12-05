@@ -49,6 +49,28 @@ SENGI_PRECISION_INLINE float fsqrt_rn(float x) {
 #endif
 }
 
+// Ray bounds can have normal products of subnormal reciprocals and
+// large offsets. Keep these instructions independent of CUDA FTZ.
+SENGI_PRECISION_INLINE float reciprocal_preserve_subnormal(float x) {
+#if defined(__CUDACC__)
+    float result;
+    asm("rcp.rn.f32 %0, %1;" : "=f"(result) : "f"(x));
+    return result;
+#else
+    return 1.0f / x;
+#endif
+}
+
+SENGI_PRECISION_INLINE float multiply_preserve_subnormal(float a, float b) {
+#if defined(__CUDACC__)
+    float result;
+    asm("mul.rn.f32 %0, %1, %2;" : "=f"(result) : "f"(a), "f"(b));
+    return result;
+#else
+    return fmul_rn(a, b);
+#endif
+}
+
 #if !defined(__CUDACC__)
 // Adjacent IEEE binary32 endpoint. This is also available in Warp's no-CRT JIT.
 SENGI_PRECISION_INLINE float step(float x, bool up) {

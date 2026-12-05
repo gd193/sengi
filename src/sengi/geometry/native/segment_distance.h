@@ -7,16 +7,15 @@ namespace bvh {
 template <typename A, typename Vector, typename V>
 CUDA_CALLABLE inline Vector project_segment(Vector a, Vector b, Vector edge,
                                             V from_a, V from_b, V length2) {
-    // Anchor at the nearer endpoint. Each offset and squared length uses
-    // the policy dot bound, and the division inherits the scalar bound.
+    // Anchor at the nearer endpoint. The half-edge clamp leaves room for
+    // rounded subtraction and reconstruction, keeping the point inside
+    // the endpoint box even with an approximate quotient.
     const auto zero = A::from_float(0.0f);
-    if (!A::less(zero, from_a) || !A::less(zero, length2))
-        return a;
-    if (!A::less(zero, from_b))
-        return b;
     const bool start = !A::less(from_b, from_a);
-    const auto t = min_value<A>(A::div(start ? from_a : from_b, length2), A::from_float(0.5f));
-    return vector_madd<A>(start ? t : A::neg(t), edge, start ? Vector(a) : Vector(b));
+    const auto denominator = A::less(zero, length2) ? length2 : A::from_float(1.0f);
+    const auto fraction = A::div(start ? from_a : from_b, denominator);
+    const auto t = A::min(A::max(fraction, zero), A::from_float(0.5f));
+    return start ? vector_madd<A>(t, edge, a) : vector_madd<A>(A::neg(t), edge, b);
 }
 
 template <typename A, unsigned D>

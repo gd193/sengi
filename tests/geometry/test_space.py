@@ -61,7 +61,7 @@ def test_device_space_operations(space):
         out[i, 2] = hit[1]
         out[i, 3] = float(wp.static(valid)(origin, direction, 0.0, 1.0, -1, 1, False, True))
         out[i, 4] = float(ray.dominant_axis)
-        out[i, 5] = float(ray.fast)
+        out[i, 5] = float(not wp.isnan(ray.inverse[0]))
         out[i, 6] = ray.shear[0]
         out[i, 7] = ray.shear[1]
 
@@ -93,7 +93,7 @@ def test_device_space_operations(space):
     np.testing.assert_array_equal(actual[:, 2], [1, 1, 0, 1, 0, width == 2])
     np.testing.assert_array_equal(actual[:, 3], [1, 1, 1, 1, 0, 1])
     np.testing.assert_array_equal(actual[:, 4], 0)
-    np.testing.assert_array_equal(actual[:, 5], [0, width == 2, 0, width == 2, 0, 0])
+    np.testing.assert_array_equal(actual[:, 5], 1)
     np.testing.assert_array_equal(actual[[0, 1, 2, 3, 5], 6:], np.array([
         [0, 0], [1, 0], [1.e-25, 0], [1, 0], [0, 0],
     ], dtype=np.float32))

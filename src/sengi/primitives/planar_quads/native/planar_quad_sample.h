@@ -13,7 +13,7 @@ CUDA_CALLABLE inline void sample_planar_quad(const Item &item, wp::vec2 uniforms
     const auto u = A::mul(A::from_float(uniforms[0]), total), v = A::from_float(uniforms[1]);
     const bool left = A::compare(u, length1) < 0 || A::sign(length2) == 0;
     const auto t = left ? A::div(u, length1) : A::div(A::sub(u, length1), length2);
-    const auto unit = min_value<A>(max_value<A>(t, A::from_float(0.0f)), A::from_float(1.0f));
+    const auto unit = A::min(A::max(t, A::from_float(0.0f)), A::from_float(1.0f));
     const auto candidate = sample_triangle_coordinates<A>(a, left ? b : c, left ? c : d, unit, v);
     using V = typename A::value_type;
     const PrecisionVec3<V> area{A::add(first.x, second.x), A::add(first.y, second.y), A::add(first.z, second.z)};

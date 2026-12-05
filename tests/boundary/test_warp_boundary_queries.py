@@ -180,14 +180,15 @@ struct ForeignFace {
         const auto ids = geometry.indices.data[slot];
         return {geometry.a.data[slot], geometry.vertices.data[ids[1]], geometry.vertices.data[ids[2]]};
     }
-    template <typename A>
-    CUDA_CALLABLE static auto height(const wp::vec3 &p, const Face &face) {
-        return bvh::abs_value<A>(A::sub(A::from_float(p[2]), A::from_float(face.a[2])));
+    CUDA_CALLABLE static wp::vec3 anchor(const Face &face) { return face.a; }
+    template <class Core>
+    CUDA_CALLABLE static wp::vec3 normal(const Core &, int) {
+        return wp::vec3(0.f, 0.f, 1.f);
     }
     template <typename A>
     CUDA_CALLABLE static float closest_score(const wp::vec3 &p, const Face &face) {
         // The test point projects inside the face.
-        const auto dz = height<A>(p, face);
+        const auto dz = A::sub(A::from_float(p[2]), A::from_float(face.a[2]));
         return bvh::round_value<bvh::Round::nearest>(A::mul(dz, dz));
     }
     template <typename A>
@@ -196,7 +197,7 @@ struct ForeignFace {
         const auto a = A::squared_distance(q, bvh::lift3<bvh::Fp32>(face.a));
         const auto b = A::squared_distance(q, bvh::lift3<bvh::Fp32>(face.b));
         const auto c = A::squared_distance(q, bvh::lift3<bvh::Fp32>(face.c));
-        return bvh::max_value<A>(a, bvh::max_value<A>(b, c));
+        return A::max(a, A::max(b, c));
     }
 };
 struct ForeignCone {

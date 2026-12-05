@@ -23,6 +23,21 @@ CUDA_CALLABLE inline float flat_face_robin_leaf(const wp::vec3 &p, const Geometr
         if (packed_mu == 0.0f)
             continue;
         const auto face = Policy::load(geometry, k);
+        auto h = A::from_float(0.0f);
+        if (packed_mu < INFINITY) {
+            const auto view = vector_sub<A>(lift3<A>(p), lift3<A>(Policy::anchor(face)));
+            h = abs_value<A>(A::dot3(view, lift3<A>(Policy::normal(core, k))));
+            if (!wp::isfinite(round_value<Round::nearest>(h)))
+                return quiet_nan();
+            // For a fixed represented height h, the unconstrained
+            // minimum squared objective is (27/4)h/mu. Thirty-two unit
+            // roundoffs cover the scale, gap, approximate quotient and
+            // products relative to the objective at the represented
+            // scale. Directional products preserve the closed cap.
+            const float floor = multiply_down(round_value<Round::down>(h), 6.75f * (1.0f - 0x1p-19f));
+            if (floor > multiply_up(packed_mu, best))
+                continue;
+        }
         const float closest2 = Policy::template closest_score<A>(p, face);
         if (!wp::isfinite(closest2))
             return quiet_nan();
@@ -30,11 +45,6 @@ CUDA_CALLABLE inline float flat_face_robin_leaf(const wp::vec3 &p, const Geometr
         // is floored at the projected distance used in this comparison.
         if (closest2 > best)
             continue;
-        if (packed_mu == INFINITY) {
-            best = closest2;
-            continue;
-        }
-        const auto h = Policy::template height<A>(p, face);
         if (A::is_zero(h)) {
             best = closest2;
             continue;
@@ -42,9 +52,8 @@ CUDA_CALLABLE inline float flat_face_robin_leaf(const wp::vec3 &p, const Geometr
         const auto mu = A::from_float(packed_mu);
         const auto stationary = A::div(A::mul(A::from_float(3.0f), h), mu);
         const auto near2 = A::from_float(closest2);
-        // H/R enters rationally. The arithmetic bound on the height
-        // determinant propagates through the gap denominator, so the
-        // objective is sensitive as the gap approaches zero.
+        // Height comes from the packed normal. Its dot-product error
+        // propagates through the gap denominator of the objective.
         auto distance2 = near2;
         if (A::less(near2, stationary)) {
             const auto far2 = Policy::template farthest_score<A>(p, face);
@@ -54,7 +63,7 @@ CUDA_CALLABLE inline float flat_face_robin_leaf(const wp::vec3 &p, const Geometr
                 best = wp::min(best, wp::max(closest2, round_value<Round::nearest>(score)));
                 continue;
             }
-            distance2 = max_value<A>(near2, far2);
+            distance2 = A::max(near2, far2);
         }
         const auto scale = A::mul(mu, distance2);
         const auto gap = A::sub(scale, h);

@@ -169,17 +169,22 @@ def _make_robin_radius(primitive, arithmetic, ops, stack_capacity, block_dim):
         ctx.core = core
         ctx.feature = feature
         ctx.coefficients = meta
-        state = State()
-        state.limit = cap
+        cap_score = cap
         if wp.static(convert):
-            state.limit = wp.static(scores.to_score)(cap)
-        if state.limit != state.limit:
+            cap_score = wp.static(scores.to_score)(cap)
+        if cap_score != cap_score:
             return quiet_nan(), -1
+        state = State()
+        state.limit = cap_score
         wp.static(walk)(tree, ctx, state)
         if state.failed:
             return quiet_nan(), -1
         value = state.limit
         if wp.static(convert):
+            # A score at the initial cap represents the caller's cap.
+            # An approximate inverse conversion can round it downward.
+            if value == cap_score:
+                return cap, 1
             value = wp.static(scores.to_distance)(value)
         if not (value >= 0.0):
             return quiet_nan(), -1

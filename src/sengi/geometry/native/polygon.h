@@ -47,24 +47,8 @@ CUDA_CALLABLE inline auto polygon_farthest_score(const wp::vec3 &p, const wp::ve
     auto score = A::squared_distance(query, lift3<Fp32>(v[0]));
     #pragma unroll
     for (unsigned i = 1; i < N; ++i)
-        score = max_value<A>(score, A::squared_distance(query, lift3<Fp32>(v[i])));
+        score = A::max(score, A::squared_distance(query, lift3<Fp32>(v[i])));
     return score;
-}
-
-template <typename A>
-CUDA_CALLABLE inline auto polygon_height(const wp::vec3 &p, const wp::vec3 &a,
-                                          const wp::vec3 &b, const wp::vec3 &c) {
-    const auto first = lift3<A>(a);
-    const auto second = lift3<A>(b), third = lift3<A>(c);
-    const auto ab = vector_sub<A>(second, first), bc = vector_sub<A>(third, second);
-    const auto ca = vector_sub<A>(first, third);
-    const auto ab2 = A::dot3(ab, ab), bc2 = A::dot3(bc, bc), ca2 = A::dot3(ca, ca);
-    const auto normal = A::compare(ab2, bc2) >= 0 && A::compare(ab2, ca2) >= 0 ? A::cross3(bc, ca)
-                      : A::compare(bc2, ca2) >= 0 ? A::cross3(ca, ab) : A::cross3(ab, bc);
-    const auto norm2 = A::dot3(normal, normal);
-    if (A::sign(norm2) <= 0)
-        return A::from_float(0.0f);
-    return A::div(abs_value<A>(A::dot3(normal, vector_sub<A>(lift3<A>(p), first))), A::sqrt(norm2));
 }
 
 template <typename V>

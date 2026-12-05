@@ -9,9 +9,11 @@ struct PlanarQuadRobinGeometry {
         return load_planar_quad(geometry, slot);
     }
 
-    template <typename A>
-    CUDA_CALLABLE static inline auto height(const wp::vec3 &p, const PlanarQuad &face) {
-        return polygon_height<A>(p, face.a, face.b, face.c);
+    CUDA_CALLABLE static inline wp::vec3 anchor(const PlanarQuad &face) { return face.a; }
+
+    template <class Core>
+    CUDA_CALLABLE static inline wp::vec3 normal(const Core &core, int slot) {
+        return core.primitive_normal[slot];
     }
 
     template <typename A>

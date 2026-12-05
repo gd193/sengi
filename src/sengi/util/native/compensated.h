@@ -14,15 +14,16 @@ struct PrecisionVec3 {
     Scalar x, y, z;
 };
 
-// Finite inputs and intermediates in the normal rounding model. For vector
-// expressions P is the sum of absolute monomials, formed from exact
-// differences where applicable. Below, u = 2^-24 and gamma(k) = ku/(1-ku).
+// Finite normal arithmetic with contraction allowed. For vector expressions
+// P is the sum of absolute monomials, formed from exact differences where
+// applicable. Below, u = 2^-24 and gamma(k) = ku/(1-ku). Contracting a
+// multiply and add removes a rounding from the monomial path.
 struct Fp32 {
     using value_type = float;
 
     static SENGI_PRECISION_INLINE float from_float(float x) { return x; }
     static SENGI_PRECISION_INLINE float normalize(float hi, float lo) {
-        return ::bvh::precision_detail::fadd_rn(hi, lo);
+        return hi + lo;
     }
     static SENGI_PRECISION_INLINE int sign(float x) { return compare(x, 0.0f); }
     static SENGI_PRECISION_INLINE int compare(float a, float b) {
@@ -30,20 +31,36 @@ struct Fp32 {
     }
     static SENGI_PRECISION_INLINE bool less(float a, float b) { return a < b; }
     static SENGI_PRECISION_INLINE bool is_zero(float x) { return x == 0.0f; }
+    static SENGI_PRECISION_INLINE float min(float a, float b) {
+#if defined(__CUDACC__)
+        return fminf(a, b);
+#else
+        return a < b ? a : b;
+#endif
+    }
+    static SENGI_PRECISION_INLINE float max(float a, float b) {
+#if defined(__CUDACC__)
+        return fmaxf(a, b);
+#else
+        return a > b ? a : b;
+#endif
+    }
 
-    // One RN operation each (relative error <= u for a normal result).
-    static SENGI_PRECISION_INLINE float add(float a, float b) { return ::bvh::precision_detail::fadd_rn(a, b); }
-    static SENGI_PRECISION_INLINE float sub(float a, float b) { return ::bvh::precision_detail::fsub_rn(a, b); }
-    static SENGI_PRECISION_INLINE float mul(float a, float b) { return ::bvh::precision_detail::fmul_rn(a, b); }
-    static SENGI_PRECISION_INLINE float div(float a, float b) { return ::bvh::precision_detail::fdiv_rn(a, b); }
-    static SENGI_PRECISION_INLINE float sqrt(float x) { return ::bvh::precision_detail::fsqrt_rn(x); }
+    // One rounding (relative error <= u) for each uncontracted operation.
+    static SENGI_PRECISION_INLINE float add(float a, float b) { return a + b; }
+    static SENGI_PRECISION_INLINE float sub(float a, float b) { return a - b; }
+    static SENGI_PRECISION_INLINE float mul(float a, float b) { return a * b; }
+    // CUDA fast math permits approximately two ulps for normal division
+    // and square root. Pruning enclosures use the directed operations.
+    static SENGI_PRECISION_INLINE float div(float a, float b) { return a / b; }
+    static SENGI_PRECISION_INLINE float sqrt(float x) { return sqrtf(x); }
 
     static SENGI_PRECISION_INLINE float neg(float x) { return -x; }
     static SENGI_PRECISION_INLINE float madd(float a, float b, float c) {
-        return precision_detail::fmaf_rn(a, b, c);
+        return fmaf(a, b, c);
     }
 
-    // Separate products preserve antisymmetry. Maximum rounding depth 2.
+    // Maximum rounding depth 2, including when a product is contracted.
     static SENGI_PRECISION_INLINE float diff_of_products(float a, float b, float c, float d) {
         return sub(mul(a, b), mul(c, d));
     }
@@ -58,10 +75,10 @@ struct Fp32 {
 
     // dot and squared length: gamma(dimension) P by serial FMA depth.
     static SENGI_PRECISION_INLINE float dot2(PrecisionVec2<float> a, PrecisionVec2<float> b) {
-        return ::bvh::precision_detail::fmaf_rn(a.y, b.y, mul(a.x, b.x));
+        return madd(a.y, b.y, mul(a.x, b.x));
     }
     static SENGI_PRECISION_INLINE float dot3(PrecisionVec3<float> a, PrecisionVec3<float> b) {
-        return ::bvh::precision_detail::fmaf_rn(a.z, b.z, ::bvh::precision_detail::fmaf_rn(a.y, b.y, mul(a.x, b.x)));
+        return madd(a.z, b.z, madd(a.y, b.y, mul(a.x, b.x)));
     }
     static SENGI_PRECISION_INLINE float squared_length(PrecisionVec2<float> x) { return dot2(x, x); }
     static SENGI_PRECISION_INLINE float squared_length(PrecisionVec3<float> x) { return dot3(x, x); }
@@ -138,6 +155,8 @@ struct Cfp32 {
         return a.hi == b.hi ? a.lo < b.lo : a.hi < b.hi;
     }
     static SENGI_PRECISION_INLINE bool is_zero(FloatPair x) { return Fp32::is_zero(x.hi); }
+    static SENGI_PRECISION_INLINE FloatPair min(FloatPair a, FloatPair b) { return less(a, b) ? a : b; }
+    static SENGI_PRECISION_INLINE FloatPair max(FloatPair a, FloatPair b) { return less(b, a) ? a : b; }
 
     // Range and relative error of these scalar operations are documented in
     // double_word.h. Negation of both words preserves pair normalization.
@@ -322,12 +341,6 @@ SENGI_PRECISION_INLINE Vector round_vector(PrecisionVec3<V> v) {
 template <typename A, typename V>
 SENGI_PRECISION_INLINE V abs_value(V x) { return A::less(x, A::from_float(0.0f)) ? A::neg(x) : x; }
 
-template <typename A, typename V>
-SENGI_PRECISION_INLINE V min_value(V a, V b) { return A::less(a, b) ? a : b; }
-
-template <typename A, typename V>
-SENGI_PRECISION_INLINE V max_value(V a, V b) { return A::less(b, a) ? a : b; }
-
 template <typename A, unsigned D, template <unsigned, typename> class Vector>
 SENGI_PRECISION_INLINE float rounded_squared_distance(const Vector<D, float> &a,
                                                        const Vector<D, float> &b) {
@@ -389,6 +402,10 @@ SENGI_PRECISION_INLINE PrecisionVec3<V> vector_scale(PrecisionVec3<V> p, V scale
 
 SENGI_PRECISION_INLINE float add_down(float a, float b) { return precision_detail::fadd_rd(a, b); }
 SENGI_PRECISION_INLINE float add_up(float a, float b) { return precision_detail::fadd_ru(a, b); }
+
+// Directed products of nonnegative inputs used for score comparisons.
+SENGI_PRECISION_INLINE float multiply_down(float a, float b) { return precision_detail::fmul_rd(a, b); }
+SENGI_PRECISION_INLINE float multiply_up(float a, float b) { return precision_detail::fmul_ru(a, b); }
 
 // atan2 is evaluated in binary32 after rounding both inputs. In normal
 // range its angular input error is <= 2u radians, plus the atan2f error.

@@ -26,16 +26,16 @@ CUDA_CALLABLE inline float angular_bound(const wp::vec3 &query_origin, const wp:
     // extent/view differences followed by a dot cost at most 16u
     // relative to the endpoint magnitude squared. Using endpoint scale
     // also covers cancellation of the center offset.
-    const auto corner2 = max_value<A>(A::dot3(lo, lo), A::dot3(hi, hi));
+    const auto corner2 = A::max(A::dot3(lo, lo), A::dot3(hi, hi));
     const float error = upper_enclosure(A::mul(corner2, A::from_float(0x1p-19f)), 0.f);
     const float radius_up = upper_enclosure(r, error);
     const float distance_down = lower_enclosure(d, error);
     if (!(distance_down > radius_up) || !wp::isfinite(radius_up))
         return 0.f;
-    const float cone = rounded_angle(Fp32::sqrt(radius_up),
-                                    Fp32::sqrt(lower_enclosure(distance_down, radius_up)));
+    const float cone = rounded_angle(sqrt_up(radius_up), sqrt_down(lower_enclosure(distance_down, radius_up)));
     // The inflated sphere covers rounding of the angle inputs. The
-    // absolute margin covers atan2 and the final float32 subtraction.
+    // absolute margin covers the center-angle square root, atan2 and
+    // the final float32 subtraction.
     return wp::max(0.f, lower_enclosure(view_angle<A>(view, direction),
                                        add_up(cone, 0x1p-18f)));
 }

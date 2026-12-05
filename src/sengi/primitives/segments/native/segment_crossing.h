@@ -12,8 +12,8 @@ CUDA_CALLABLE inline wp::vec2 segment_intersection(const Ray &ray, float minimum
     const auto first = data.a[slot], second = data.b[slot];
     const auto a = vector_sub<A>(lift2<A>(first), origin), b = vector_sub<A>(lift2<A>(second), origin);
     const auto za = x_dominant ? a.x : a.y, zb = x_dominant ? b.x : b.y;
-    const auto shear = A::from_float(-(x_dominant ? ray.shear[0] : ray.shear[1]));
-    // Sheared edge signs use the policy multiply-add bound.
+    const auto shear = A::from_float(-ray.shear[0]);
+    // Both endpoints use the same prepared slope and policy multiply-add.
     const auto sa = A::madd(shear, za, x_dominant ? a.y : a.x);
     const auto sb = A::madd(shear, zb, x_dominant ? b.y : b.x);
     const auto zero = A::from_float(0.f);
@@ -22,12 +22,13 @@ CUDA_CALLABLE inline wp::vec2 segment_intersection(const Ray &ray, float minimum
         (half_open || A::less(sa, zero) == A::less(sb, zero)))
         return wp::vec2(0.f);
 
-    const auto lo = wp::min(first, second), hi = wp::max(first, second);
-    // Use the same outward padded slab interval as node traversal.
-    const auto window = primitive_ray_window<2>(ray, wp::vec3(lo[0], lo[1], 0.f),
-                                               wp::vec3(hi[0], hi[1], 0.f));
-    return weighted_ray_crossing<A>(window, minimum, maximum, {A::neg(sa), sb}, {zb, za},
-                                    ray.frame_direction[2], store_times);
+    const float direction = x_dominant ? ray.direction[0] : ray.direction[1];
+    const float time = weighted_ray_time<A>({A::neg(sa), sb}, {zb, za}, direction);
+    const auto pa = round_vector<wp::vec2>(a), pb = round_vector<wp::vec2>(b);
+    const auto lo = wp::min(pa, pb), hi = wp::max(pa, pb);
+    // Subtraction is monotone. The already translated endpoints bound the
+    // translated AABB and reuse the reciprocal prepared for traversal.
+    return clipped_ray_crossing<2>(ray, lo, hi, time, minimum, maximum, store_times);
 }
 
 } // namespace bvh
