@@ -247,11 +247,14 @@ def test_near_surface_radius_fixture_samples_both_sides_and_empty_space():
     assert np.all(np.abs(offsets) <= 2 * radii)
 
 
-def test_triangle_distance_families_share_float32_precision():
-    from benchmarks.adapters.sengi import _query_precision
+def test_triangle_benchmark_binds_requested_arithmetic():
+    from benchmarks.adapters.sengi import launch_query
+    from sengi.bvh import IndexSpec
+    from sengi.primitives import Triangles3
 
+    spec = IndexSpec(Triangles3())
     for query in ("closest_point", "nearest_selected", "knn", "radius_any", "radius_count",
                   "radius_accumulate", "robin_radius"):
-        assert (
-            _query_precision(Case(query, "sphere", "large"), "triangles") == "float32"
-        )
+        case = Case(query, "sphere", "large")
+        assert launch_query(case, spec).describe()["components"]["arithmetic"] == "fp32"
+        assert launch_query(case, spec, arithmetic="cfp32").describe()["components"]["arithmetic"] == "cfp32"
