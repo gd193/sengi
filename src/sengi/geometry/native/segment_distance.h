@@ -13,7 +13,7 @@ CUDA_CALLABLE inline Vector project_segment(Vector a, Vector b, Vector edge,
     const auto zero = A::from_float(0.0f);
     const bool start = !A::less(from_b, from_a);
     const auto denominator = A::less(zero, length2) ? length2 : A::from_float(1.0f);
-    const auto fraction = A::div(start ? from_a : from_b, denominator);
+    const auto fraction = A::div(A::min(from_a, from_b), denominator);
     const auto t = A::min(A::max(fraction, zero), A::from_float(0.5f));
     return start ? vector_madd<A>(t, edge, a) : vector_madd<A>(A::neg(t), edge, b);
 }
