@@ -30,22 +30,27 @@ CUDA_CALLABLE inline int classify_triangle(const wp::vec3 &point, const Meta &me
     const auto a = vertices[meta.indices[first]];
     const auto b = vertices[meta.indices[first + 1]];
     const auto c = vertices[meta.indices[first + 2]];
-    const auto q = lift3<A>(point);
-    const auto pa = vector_sub<A>(lift3<A>(a), q);
-    const auto pb = vector_sub<A>(lift3<A>(b), q);
-    const auto pc = vector_sub<A>(lift3<A>(c), q);
     using V = typename A::value_type;
-    const PrecisionVec2<V> x{pa.y, pa.z}, y{pb.y, pb.z}, z{pc.y, pc.z};
+    const auto qy = A::from_float(point[1]), qz = A::from_float(point[2]);
+    const auto project = [&](const wp::vec3 &v) {
+        return PrecisionVec2<V>{A::sub(A::from_float(v[1]), qy), A::sub(A::from_float(v[2]), qz)};
+    };
+    const auto x = project(a), y = project(b), z = project(c);
     const auto w = triangle_edge_weights<A>(x, y, z);
     const auto sides = triangle_projected_sides<A>(w);
     if (sides.positive && sides.negative)
         return 0;
+    // Load depth only after the projected edge signs admit the point.
+    const auto qx = A::from_float(point[0]);
+    const auto da = A::sub(A::from_float(a[0]), qx);
+    const auto db = A::sub(A::from_float(b[0]), qx);
+    const auto dc = A::sub(A::from_float(c[0]), qx);
     // A face parallel to the classification ray only contributes contact.
     if (!(sides.positive || sides.negative))
-        return classify_parallel_triangle<A>(pa, pb, pc);
+        return classify_parallel_triangle<A, V>({da, x.x, x.y}, {db, y.x, y.y}, {dc, z.x, z.y});
     // The determinant is a weighted depth sum over the projected edge
     // products. Its sign follows the policy bound on the permanent.
-    const auto depth = A::dot3(w, {pa.x, pb.x, pc.x});
+    const auto depth = A::dot3(w, {da, db, dc});
     const int event = A::is_zero(depth) ? 2 : int(A::less(A::from_float(0.0f), depth) == sides.positive);
     if (sides.boundary && event == 1 &&
         ((A::is_zero(w.x) && !owns_projected_edge<A>(y, z, sides.positive)) ||
