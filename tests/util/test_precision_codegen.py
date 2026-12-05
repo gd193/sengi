@@ -14,12 +14,10 @@ import warp as wp
 from benchmarks import ops
 from benchmarks.codegen import inspect_cubin, kernel_cubin
 from benchmarks.ops_kernels import OPERATIONS, chain_kernel, operation_kernel
-from sengi.util.precision import HEADERS
+from sengi.util.precision import FP32
 from tests.util.test_precision_ops import cuda
 
 SCALAR = [op for op in OPERATIONS if op.group in {"B", "C"}]
-ARITHMETIC = [op for op in OPERATIONS if op.group != "D"]
-PREDICATES = [op for op in OPERATIONS if op.group == "D"]
 FP64 = ("DADD", "DFMA", "DMUL", "DSET", "DMNMX", "DMMA", "MUFU.RCP64", "MUFU.RSQ64")
 
 
@@ -77,10 +75,10 @@ def test_precision_headers_device_link(cuda, tmp_path):
     for name in ("first", "second"):
         source = tmp_path / f"{name}.cu"
         source.write_text(f"""
-        {HEADERS.to_build_options().extra_cuda_preamble}
+        {FP32.native.to_build_options().extra_cuda_preamble}
         __global__ void {name}(float x, int* result) {{
             #if defined(__CUDA_ARCH__)
-            *result = bvh::orient2d_sign({{0, 0}}, {{x, 1}}, {{1, x}});
+            *result = bvh::Fp32::sign(bvh::Fp32::orient2d({{0, 0}}, {{x, 1}}, {{1, x}}));
             #endif
         }}
         """)
@@ -99,7 +97,7 @@ def test_fp32_matches_handwritten_sass(cuda, op):
     assert policy["stack_bytes"] == scalar["stack_bytes"] == 0
 
 
-@pytest.mark.parametrize("op", ARITHMETIC, ids=lambda op: op.name)
+@pytest.mark.parametrize("op", OPERATIONS, ids=lambda op: op.name)
 def test_arithmetic_has_no_fp64_or_local_storage(cuda, op):
     for policy in ("Fp32", "Cfp32"):
         report = _report(cuda, operation_kernel(op.expression(policy)))
@@ -108,15 +106,8 @@ def test_arithmetic_has_no_fp64_or_local_storage(cuda, op):
             assert entry["stack_bytes"] == entry["spill_bytes"] == 0
 
 
-@pytest.mark.parametrize("op", PREDICATES, ids=lambda op: op.name)
-def test_predicate_refinement_is_inlined_binary32(cuda, op):
-    report = _report(cuda, operation_kernel(op.fp32))
-    _assert_binary32(report)
-    _assert_only_cuda_callees(report)
-
-
 def test_ops_codegen_ledger_hit_loads_all_modules(cuda, tmp_path, monkeypatch):
-    op = next(op for op in PREDICATES if op.name == "orient2d_sign")
+    op = next(op for op in SCALAR if op.name == "orient2d")
     empty_sum = next(op for op in SCALAR if op.name == "sum_0")
     cases = {op.name, empty_sum.name}
     args = SimpleNamespace(codegen_only=True, select=sorted(cases), output=tmp_path / "report",
@@ -128,11 +119,6 @@ def test_ops_codegen_ledger_hit_loads_all_modules(cuda, tmp_path, monkeypatch):
     assert ops.run(args) == 0
     report = (args.output / "ops.json").read_text()
     rows = json.loads(report)["rows"]
-    latency, = [row for row in rows if row["operation"] == op.name and row["workload"] == "latency"]
-    assert latency["input_case"] == "easy_fixture_row_0"
-    assert "hard_lanes" not in latency and "stage_rates" not in latency
-    mixes = [row for row in rows if row["operation"] == op.name and row["workload"] == "throughput"]
-    assert [row["hard_lanes"] for row in mixes] == [0, 1, 4, 16]
     sums = [row for row in rows if row["operation"] == empty_sum.name]
     assert len(sums) == 4
     assert all(row["timing_status"] == "not_applicable" for row in sums)
@@ -148,8 +134,7 @@ def test_ops_codegen_ledger_hit_loads_all_modules(cuda, tmp_path, monkeypatch):
     monkeypatch.setattr(ops, "_resources", lambda *args: pytest.fail("ledger hit repeated cubin inspection"))
     assert ops.run(args) == 0
     assert (args.output / "ops.json").read_text() == report
-    expressions = (op.fp32, empty_sum.fp32, empty_sum.cfp32)
+    expressions = (op.fp32, op.cfp32, empty_sum.fp32, empty_sum.cfp32)
     expected = {operation_kernel(expr).module for expr in expressions}
-    expected.add(operation_kernel(op.twin.replace("RECORD", "true")).module)
     expected.update(chain_kernel(expr, chains).module for expr in expressions for chains in (1, 4))
     assert set(modules) == expected

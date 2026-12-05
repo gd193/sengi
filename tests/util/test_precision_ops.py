@@ -8,7 +8,7 @@ import pytest
 import warp as wp
 
 from benchmarks.ops_kernels import OPERATIONS, operation_kernel
-from sengi.util.precision import HEADERS
+from sengi.util.precision import FP32
 
 U = Fraction(1, 2**24)
 OPS = {op.name: op for op in OPERATIONS}
@@ -32,11 +32,9 @@ def run_gpu(cuda, expression, inputs, count=32, *, fast_math=False):
 
 def test_precision_headers_in_dual_device_module_on_cpu():
     @wp.func_native("""
-        #if defined(__CUDA_ARCH__)
-        return bvh::Fp32::add(x, x);
-        #else
-        return x + x;
-        #endif
+        const auto square = bvh::Cfp32::mul(bvh::Cfp32::from_float(x), x);
+        return bvh::round_value<bvh::Round::nearest>(bvh::Cfp32::sqrt(square))
+             + bvh::Fp32::add(x, 0.0f);
     """)
     def twice(x: float) -> float: ...
 
@@ -44,7 +42,7 @@ def test_precision_headers_in_dual_device_module_on_cpu():
     def kernel(values: wp.array(dtype=float)):
         values[wp.tid()] = twice(values[wp.tid()])
 
-    wp.set_module_options({"extra_build_options": HEADERS.to_build_options()}, module=kernel.module)
+    wp.set_module_options({"extra_build_options": FP32.native.to_build_options()}, module=kernel.module)
     values = wp.array([1.5], dtype=float, device="cpu")
     wp.launch(kernel, 1, inputs=[values], device="cpu")
     np.testing.assert_array_equal(values.numpy(), [3.0])

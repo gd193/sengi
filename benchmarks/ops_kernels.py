@@ -5,7 +5,7 @@ from functools import lru_cache
 
 import warp as wp
 
-from sengi.util.precision import HEADERS
+from sengi.util.precision import FP32
 
 
 @dataclass(frozen=True)
@@ -155,21 +155,7 @@ def _vector_ops():
                         f"bvh::Cfp32::sum(v, {n})", f"plain_sum(v, {n})")
 
 
-def _exact_ops():
-    specs = {"orient2d_sign": (2, 3), "orient3d_sign": (3, 4), "det3_sign": (3, 3)}
-    for name, (dimension, rows) in specs.items():
-        args = ", ".join(_vec(i * dimension, dimension) for i in range(rows))
-        public = f"bvh::{name}({args})"
-        if dimension == 2:
-            internal = f"bvh::precision_detail::orient2d_sign<RECORD>({args})"
-        elif rows == 4:
-            internal = f"bvh::precision_detail::sign3<RECORD, true>({args})"
-        else:
-            internal = f"bvh::precision_detail::sign3<RECORD, false>({{}}, {args})"
-        yield Operation("D", name, public, public, internal)
-
-
-OPERATIONS = (*_scalar_ops(), *_vector_ops(), *_exact_ops())
+OPERATIONS = (*_scalar_ops(), *_vector_ops())
 
 
 # A distinct hand-written sum shares the same input pointer and count as the policy.
@@ -256,4 +242,4 @@ def chain_kernel(expression, chains):
 
 def configure(kernel, *, fast_math=False):
     wp.set_module_options({"cuda_output": "cubin", "fast_math": fast_math,
-                           "extra_build_options": HEADERS.to_build_options()}, module=kernel.module)
+                           "extra_build_options": FP32.native.to_build_options()}, module=kernel.module)
