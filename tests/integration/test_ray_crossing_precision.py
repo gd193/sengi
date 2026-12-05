@@ -94,7 +94,8 @@ def _gamma(n):
 
 
 @pytest.mark.parametrize("dimension", [2, 3])
-def test_computed_ray_time_error_sweep(dimension):
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
+def test_computed_ray_time_error_sweep(dimension, arithmetic):
     # Exact projected geometry becomes increasingly ill-conditioned while
     # the ray passes strictly through the interior. All arithmetic is in
     # the normal range.
@@ -186,7 +187,7 @@ def test_computed_ray_time_error_sweep(dimension):
         directions[rotate] = np.roll(directions[rotate], axis + 1, axis=-1)
 
     prepare = primitive.space.prepare_ray
-    data_type, intersect = primitive.data_type, primitive.ray.specialize(FP32).intersect
+    data_type, intersect = primitive.data_type, primitive.ray.specialize(arithmetic).intersect
     if dimension == 3:
         @wp.kernel(module="unique", enable_backward=False)
         def evaluate(a: wp.array(dtype=wp.vec3), b: wp.array(dtype=wp.vec3),
@@ -213,7 +214,7 @@ def test_computed_ray_time_error_sweep(dimension):
             frame = wp.static(prepare)(origin[i], direction[i])
             output[i] = wp.static(intersect)(frame, 0., wp.inf, data, i, False, True)
 
-    configure_query_kernel(evaluate, bind(bvh.IndexSpec(primitive), "first"))
+    configure_query_kernel(evaluate, bind(bvh.IndexSpec(primitive), "first", arithmetic=arithmetic))
     vec = primitive.space.point_type
     device = "cuda:0" if wp.is_cuda_available() else "cpu"
     with wp.ScopedDevice(device):

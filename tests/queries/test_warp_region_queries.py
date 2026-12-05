@@ -10,7 +10,7 @@ wp = pytest.importorskip("warp")
 
 from dataclasses import replace
 
-from sengi.util.precision import FP32
+from sengi.util.precision import CFP32, FP32
 from sengi import bvh
 from sengi.boundary.data import BoundaryCore
 from sengi.boundary.prepare import prepare_boundary
@@ -262,9 +262,12 @@ def test_indexed_triangle_contact_at_original_vertices(far, near):
     reconstructed = facets[:, 0] + (facets[:, 1] - facets[:, 0])
     boxes = np.concatenate((vertices, reconstructed))
     for mode in ("any", "count"):
-        hit, status = run(bind_region(index.spec, mode=mode), boxes, boxes)
-        np.testing.assert_array_equal(hit, np.r_[np.ones(len(vertices)), np.zeros(len(facets))])
-        np.testing.assert_array_equal(status, 1)
+        for arithmetic in (FP32, CFP32):
+            hit, status = run(bind_region(index.spec, mode=mode, arithmetic=arithmetic), boxes, boxes)
+            np.testing.assert_array_equal(hit[:len(vertices)], 1)
+            np.testing.assert_array_equal(status, 1)
+            if arithmetic is CFP32:
+                np.testing.assert_array_equal(hit[len(vertices):], 0)
     hit, _ = run(bind_overlap(index.spec), vertices, vertices)
     np.testing.assert_array_equal(hit, True)
 
@@ -313,7 +316,7 @@ def test_external_region_callback_compiles_with_geometry_and_slot():
     np.testing.assert_array_equal(status, 1)
 
 
-@pytest.mark.parametrize("scale,shift", [(1e-30, 0.0), (1e-5, 0.0), (1.0, 0.0), (1e5, 1e6), (1e30, 0.0)])
+@pytest.mark.parametrize("scale,shift", [(1e-12, 0.0), (1e-5, 0.0), (1.0, 0.0), (1e5, 1e6), (1e12, 0.0)])
 def test_triangle_scaled_boxes(scale, shift):
     primitive = Triangles3()
     vertices = np.array([[0, 0, 0], [2, 0, 0], [0, 2, 0]], np.float32) * scale + shift

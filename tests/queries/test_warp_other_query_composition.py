@@ -38,11 +38,11 @@ def test_ray_stage_selection_and_canonical_identity():
     all_hits = bind_rays(bvh.IndexSpec(primitive), "all", ops=stateful)
     assert all_hits is bind_rays(bvh.IndexSpec(primitive), "all", ops=stateful)
     assert all_hits.describe()["components"] == {
-        "mode": "all", "ray_box": "interval", "scheduling": "flat",
+        "arithmetic": "fp32",        "mode": "all", "ray_box": "interval", "scheduling": "flat",
         "hit_evaluation": "stateful", "output": "times_and_faces",
     }
     assert bind_rays(bvh.IndexSpec(Segments2()), "any").describe()["components"] == {
-        "mode": "any", "ray_box": "interval", "scheduling": "flat",
+        "arithmetic": "fp32",        "mode": "any", "ray_box": "interval", "scheduling": "flat",
         "hit_evaluation": "single", "output": "count_and_status",
     }
     first_3d = bind_rays(bvh.IndexSpec(primitive), "first", ops=stateful)
@@ -208,14 +208,14 @@ def test_small_query_composition_descriptions():
     overlap = bind_overlap(spec)
     assert overlap.describe()["primitive"] == type(primitive).__name__
     assert overlap.describe()["components"] == {
-        "intersection": "primitive_aabb", "scheduling": "flat",
+        "arithmetic": "fp32",        "intersection": "primitive_aabb", "scheduling": "flat",
     }
     assert bind_region(spec).describe()["components"]["scheduling"] == "grouped"
     assert bind_region_classify(spec).describe()["components"]["region_scheduling"] == "grouped"
     assert overlap is bind_overlap(spec, block_dim=256, stack_capacity=STACK_CAPACITY)
     assert overlap is bind_overlap(spec, stack_capacity=STACK_CAPACITY, block_dim=256)
     assert overlap is not bind_overlap(spec, block_dim=128)
-    assert bind_classification(bvh.IndexSpec(primitive)).describe()["components"] == {"event": "policy"}
+    assert bind_classification(bvh.IndexSpec(primitive)).describe()["components"] == {"event": "policy", "arithmetic": "fp32"}
 
 
 def test_native_header_provider_validates_declarations():

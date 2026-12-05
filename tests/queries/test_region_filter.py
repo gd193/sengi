@@ -69,9 +69,10 @@ TRIANGLE_CASES = [
     ),
 ]
 
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
 @pytest.mark.parametrize("vertices,lower,upper,weights,direction", TRIANGLE_CASES)
 @pytest.mark.parametrize("scale", [Q(1), Q(1, 2**32), Q(2**30)], ids=["normal", "tiny", "wide"])
-def test_triangle_box_rational_certificates(vertices, lower, upper, weights, direction, scale):
+def test_triangle_box_rational_certificates(arithmetic, vertices, lower, upper, weights, direction, scale):
     primitive = Triangles3()
     def array_and_rationals(rows):
         rationals = [[Q(x) * scale for x in row] for row in rows]
@@ -98,8 +99,8 @@ def test_triangle_box_rational_certificates(vertices, lower, upper, weights, dir
             values.append(0)
 
     index = bvh.build(primitive, primitive.indexed(packed, [list(range(len(packed)))]))
-    any_call = bind(index.spec, mode="any")
-    count_call = bind(index.spec, mode="count")
+    any_call = bind(index.spec, mode="any", arithmetic=arithmetic)
+    count_call = bind(index.spec, mode="count", arithmetic=arithmetic)
     expected = (values, [1] * len(values))
     for query in (any_call, count_call):
         actual = jax.jit(query)(index.data, lower_array, upper_array)
@@ -169,3 +170,35 @@ def test_triangle_region_precision(arithmetic, scale, origin, edge_y, lower, upp
               wp.array(lower, dtype=wp.vec3, device=device), wp.array(upper, dtype=wp.vec3, device=device)]
     result, = run_kernel(evaluate, 1, inputs, [(2, int)], queries=(query,), device=device)
     np.testing.assert_array_equal(result, [hit, 1])
+
+
+@pytest.mark.parametrize("arithmetic,hit", [(FP32, 1), (CFP32, 0)], ids=["fp32", "cfp32"])
+def test_edge_axis_sign_resolves_rational_separation_by_mode(arithmetic, hit):
+    # Sphere/large, seed 404, query 121590 and input triangle 11914.
+    vertices = np.array([
+        [-0.37146124243736267, -0.9284484386444092, 0.0],
+        [-0.39277759194374084, -0.9190406799316406, 0.03301428258419037],
+        [-0.40335536003112793, -0.9150434136390686, 0.0],
+    ], np.float32)
+    lower = np.array([-1.2563276290893555, -1.9248086214065552, 0.012773275375366211], np.float32)
+    upper = np.array([-0.25632768869400024, -0.9248086214065552, 1.0127732753753662], np.float32)
+    lo, hi = [[Q(float(x)) for x in bounds] for bounds in (lower, upper)]
+    a, b, c = [[Q(float(x)) for x in vertex] for vertex in vertices]
+    dy, dz = b[1] - a[1], b[2] - a[2]
+
+    def project(p):
+        return dz * (p[1] - lo[1]) - dy * (p[2] - lo[2])
+
+    box_min = project((lo[0], lo[1], hi[2]))
+    box_max = project((lo[0], hi[1], lo[2]))
+    separating_gap = min(project(p) for p in (a, b, c)) - box_max
+    assert separating_gap == Q(1090917, 562949953421312)
+    permanent = max(abs(dz * (p[1] - lo[1])) + abs(dy * (p[2] - lo[2])) for p in (a, b, c))
+    permanent = max(permanent, box_max, abs(box_min))
+    unit = Q(1, 2**24)
+    assert 64 * unit**2 * permanent < separating_gap < unit * permanent
+
+    primitive = Triangles3()
+    index = bvh.build(primitive, primitive.indexed(vertices, [[0, 1, 2]]))
+    query = bind(index.spec, arithmetic=arithmetic, mode="count")
+    np.testing.assert_array_equal(query(index.data, lower, upper), [hit, 1])

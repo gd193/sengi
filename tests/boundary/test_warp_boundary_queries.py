@@ -1,6 +1,7 @@
 """Boundary measure/PDF contracts and dimension-specific Robin bounds."""
 from sengi.warp.contracts import CapabilityFamily
-from sengi.util.precision import Arithmetic, FP32
+from sengi.util.precision import Arithmetic, CFP32, FP32
+from pathlib import Path
 from dataclasses import dataclass, replace
 from collections import namedtuple
 from typing import Any, NamedTuple
@@ -100,12 +101,14 @@ def test_robin_explicit_geometry_without_native_headers_projects_features():
     index, boundary = _boundary(3)
     metric = Euclidean.with_robin_geometry(_pure_warp_robin_geometry(index.spec.primitive))
     query = bind_robin_radius(index.spec, None, metric)
-    assert "segment_distance.h" in query.build_options.extra_cuda_preamble
+    dependencies = {Path(path).name for path in query.build_options.extra_build_dependencies}
+    assert {"feature.h", "segment_distance.h"} <= dependencies
     point = jnp.array([1., -1., 0.])
     np.testing.assert_array_equal(query(prepare_robin(boundary, 0.), point, 3.), [1., 1.])
 
 
-def test_planar_robin_refinement_uses_translated_embedding_on_cuda(tmp_path):
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
+def test_planar_robin_uses_translated_embedding_on_cuda(tmp_path, arithmetic):
     if not wp.is_cuda_available():
         pytest.skip("CUDA device required")
     header = tmp_path / "embed.h"
@@ -152,7 +155,7 @@ def test_planar_robin_refinement_uses_translated_embedding_on_cuda(tmp_path):
         geometry = primitive.indexed(vertices, edges)
         index = bvh.build(primitive, geometry, config=Config(leaf_size_threshold=1))
         boundary = prepare_boundary(index, geometry)
-        query = bind_robin_radius(index.spec)
+        query = bind_robin_radius(index.spec, arithmetic=arithmetic)
         assert header in query.ops.node.native.to_build_options().extra_build_dependencies
         point = jnp.array([-2., 4.])
         for coefficient, expected in ((1., 0.), (0., 1.5)):
@@ -450,9 +453,10 @@ def test_warp_boundary_custom_measure_and_exact_region_membership():
 
 
 @pytest.mark.parametrize("dimension", [2, 3])
-def test_warp_robin_dimension_correct_bounds_and_dynamic_coefficients(dimension):
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
+def test_warp_robin_dimension_correct_bounds_and_dynamic_coefficients(dimension, arithmetic):
     index, boundary = _boundary(dimension, large=True)
-    query = jax.jit(bind_robin_radius(index.spec))
+    query = jax.jit(bind_robin_radius(index.spec, arithmetic=arithmetic))
     point = jnp.array([0., 1.] if dimension == 2 else [0., 0., 1.])
     expected = [np.sqrt(2.)*np.exp(.5), np.exp(.25)] if dimension == 2 else [1.5*np.sqrt(3.), 4./3.]
     for coefficient, radius in zip([1., 4., np.inf], [*expected, 1.], strict=True):
@@ -469,7 +473,8 @@ def test_warp_robin_dimension_correct_bounds_and_dynamic_coefficients(dimension)
 
 
 @pytest.mark.parametrize("coefficient, far_endpoint", [(2., False), (.5, True)])
-def test_segment_robin_returns_unscaled_radius_at_closed_cap(coefficient, far_endpoint):
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
+def test_segment_robin_returns_unscaled_radius_at_closed_cap(coefficient, far_endpoint, arithmetic):
     primitive = Segments2()
     vertices = [[-8, 0], [-1, 0], [1, 0], [8, 0], [8, 10], [-8, 10]]
     edges = [[i, (i + 1) % len(vertices)] for i in range(len(vertices))]
@@ -488,7 +493,7 @@ def test_segment_robin_returns_unscaled_radius_at_closed_cap(coefficient, far_en
     expected = np.sqrt(distance2) * np.exp(height / (coefficient * distance2))
     tolerance = 2. * np.finfo(np.float32).eps * expected
     caps = np.array([expected - 3. * tolerance, expected + 3. * tolerance, 6.], np.float32)
-    radii, statuses = bind_robin_radius(index.spec)(
+    radii, statuses = bind_robin_radius(index.spec, arithmetic=arithmetic)(
         metadata, np.tile([0., height], (len(caps), 1)).astype(np.float32), caps,
     )
 
@@ -634,7 +639,8 @@ class AlternateCurve:
 
 
 @pytest.mark.parametrize("primitive", [Segments2(), AlternateCurve()], ids=["segments", "alternate"])
-def test_curve_robin_oblique_far_endpoint_and_contact(primitive):
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
+def test_curve_robin_oblique_far_endpoint_and_contact(primitive, arithmetic):
     # Collinear neighbors keep the active segment's endpoints out of the
     # feature minimum for the separated query.
     vertices = [[-8., -8.], [0., 0.], [1., 1.], [8., 8.], [8., -8.]]
@@ -643,7 +649,7 @@ def test_curve_robin_oblique_far_endpoint_and_contact(primitive):
     index = bvh.build(primitive, source, config=Config(leaf_size_threshold=1))
     coefficient = .25
     metadata = prepare_robin(prepare_boundary(index, source), [0., coefficient, 0., 0., 0.])
-    query = bind_robin_radius(index.spec)
+    query = bind_robin_radius(index.spec, arithmetic=arithmetic)
 
     height, far2 = .5 / np.sqrt(2.), 1.25
     exponent = 2. * height / (coefficient * far2)
@@ -682,7 +688,8 @@ def test_curve_robin_oblique_far_endpoint_and_contact(primitive):
     inputs.extend([wp.array(points, dtype=wp.vec2, device=device), wp.array(caps, dtype=float, device=device)])
     caller_result = run_kernel(caller, len(caps), inputs, [(len(caps), float), (len(caps), int)],
                                queries=(query,), device=device)
-    np.testing.assert_array_equal(caller_result[0], radii)
+    # Array modules enable fast math. The caller's exponential can round differently.
+    np.testing.assert_allclose(caller_result[0], radii, rtol=2. * epsilon, atol=0.)
     np.testing.assert_array_equal(caller_result[1], statuses)
 
 

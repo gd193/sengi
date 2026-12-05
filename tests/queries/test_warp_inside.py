@@ -9,6 +9,7 @@ import pytest
 import trimesh
 
 from sengi import bvh, queries
+from sengi.util.precision import CFP32, FP32
 from sengi.boundary.prepare import prepare_boundary
 from tests.support._warp_helpers import BUILDERS, TRIANGLES, _mesh, _build_mesh
 
@@ -189,17 +190,21 @@ def test_warp_inside_cpu_nested_vmap_and_dynamic_geometry(builder):
     np.testing.assert_array_equal(output, [[-1, 1], [0, 1]])
 
 
-def test_warp_inside_vertex_rays_and_rotated_contacts():
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
+def test_warp_inside_vertex_rays_and_rotated_contacts(arithmetic):
     mesh = trimesh.creation.icosphere(subdivisions=2)
     a, boundary = _build(mesh)
     vertices = np.asarray(mesh.vertices, np.float32)
     points = vertices - np.array([3.0, 0.0, 0.0], np.float32)
     np.testing.assert_array_equal(
-        queries.classification.bind(a.spec)(boundary, points)[0], 1
+        queries.classification.bind(a.spec, arithmetic=arithmetic)(boundary, points)[0], 1
     )
-    np.testing.assert_array_equal(
-        queries.classification.bind(a.spec)(boundary, vertices)[0], 0
-    )
+    # Packed sphere vertices have zero real separation. Verify both
+    # sides after moving a representable distance away from contact.
+    samples = np.vstack([.999*vertices, 1.001*vertices]).astype(np.float32)
+    signs, status = queries.classification.bind(a.spec, arithmetic=arithmetic)(boundary, samples)
+    np.testing.assert_array_equal(signs, np.repeat([-1, 1], len(vertices)))
+    np.testing.assert_array_equal(status, 1)
     # Dyadic coordinates give exactly representable slanted face contacts.
     vertices = np.array([[0, 0, 0], [2, 0, 1], [0, 2, 1], [0, 0, 2]], np.float32)
     faces = np.array([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]])
@@ -210,12 +215,12 @@ def test_warp_inside_vertex_rays_and_rotated_contacts():
         [[0.5, 0.5, 0.5], [1, 1, 1], [0.25, 0.25, 1], [1, 1, 0.5]], np.float32
     )
     np.testing.assert_array_equal(
-        queries.classification.bind(a.spec)(boundary, points)[0], [0, 0, -1, 1]
+        queries.classification.bind(a.spec, arithmetic=arithmetic)(boundary, points)[0], [0, 0, -1, 1]
     )
 
 
-@pytest.mark.parametrize("aspect", [1.0e-4, 1.0, 1.0e4])
-def test_warp_inside_thin_rotated_mesh_near_faces(aspect):
+@pytest.mark.parametrize("aspect,arithmetic", [(1.0, FP32), (1.0e-4, CFP32), (1.0, CFP32), (1.0e4, CFP32)])
+def test_warp_inside_thin_rotated_mesh_near_faces(aspect, arithmetic):
     mesh = trimesh.creation.icosphere(subdivisions=1)
     mesh.vertices *= [1.0, aspect, 0.7]
     rotation = trimesh.transformations.rotation_matrix(0.83, [0.2, 0.7, 0.4])
@@ -233,6 +238,6 @@ def test_warp_inside_thin_rotated_mesh_near_faces(aspect):
         [centers + delta * normals, centers - delta * normals]
     ).astype(np.float32)
     np.testing.assert_array_equal(
-        queries.classification.bind(a.spec)(boundary, points)[0],
+        queries.classification.bind(a.spec, arithmetic=arithmetic)(boundary, points)[0],
         _winding(vertices, mesh.faces, points),
     )

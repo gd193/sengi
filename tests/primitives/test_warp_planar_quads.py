@@ -55,7 +55,8 @@ def test_unsupported_capabilities():
 
 @pytest.mark.parametrize("primitive", [Triangles3(), PlanarQuads3()])
 @pytest.mark.parametrize("builder", ["sah", "lbvh"])
-def test_closed_cube_queries(primitive, builder):
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
+def test_closed_cube_queries(primitive, builder, arithmetic):
     quad = isinstance(primitive, PlanarQuads3)
     faces = FACES if quad else FACES[:, [[0, 1, 2], [0, 2, 3]]].reshape(-1, 3)
     source = primitive.indexed(CUBE, faces[::-1].copy())
@@ -68,48 +69,51 @@ def test_closed_cube_queries(primitive, builder):
     assert len(boundary.silhouette.feature_a) == (12 if quad else 18)
 
     points = np.asarray([[.2, .3, .4], [-.2, .3, .4], [1, .3, .4], [1, 1, 1]], np.float32)
-    classify = classification.bind(spec)
-    assert classification.bind(spec, primitive.classification.specialize(FP32)) is classify
+    classify = classification.bind(spec, arithmetic=arithmetic)
+    assert classification.bind(spec, primitive.classification.specialize(arithmetic), arithmetic=arithmetic) is classify
     signs, status = jax.jit(jax.vmap(lambda point: classify(boundary, point)))(points)
     np.testing.assert_array_equal(signs, [-1, 1, 0, 0])
     np.testing.assert_array_equal(status, 1)
 
-    region_query = region.bind(spec, mode="any", policy=primitive.region.specialize(FP32))
+    region_ops = primitive.region.specialize(arithmetic)
+    classification_ops = primitive.classification.specialize(arithmetic)
+    region_query = region.bind(spec, mode="any", policy=region_ops, arithmetic=arithmetic)
     np.testing.assert_array_equal(region_query(data, points, points)[0], [0, 0, 1, 1])
-    region_class = region_classify.bind(spec, primitive.region.specialize(FP32), primitive.classification.specialize(FP32))
+    region_class = region_classify.bind(spec, region_ops, classification_ops, arithmetic=arithmetic)
     np.testing.assert_array_equal(region_class(boundary, points, points)[0], [1, -1, 0, 0])
 
-    distance = nearest.bind(spec)
+    distance = nearest.bind(spec, arithmetic=arithmetic)
     position, value, ids, status = jax.jit(distance)(data, points, np.asarray([.2, .2, 0, 0], np.float32))
     np.testing.assert_allclose(position, [[0, .3, .4], [0, .3, .4], [1, .3, .4], [1, 1, 1]], atol=2e-7)
     np.testing.assert_allclose(value, [.2, .2, 0, 0], atol=2e-7)
     np.testing.assert_array_equal(status, 1)
     assert np.all(np.asarray(ids) >= 0)
-    assert knn.bind(spec, 2)(data, points[1], .2)[2] >= 1
-    assert radius.bind(spec, mode="count")(data, points[1], .2)[0] >= 1
+    assert knn.bind(spec, 2, arithmetic=arithmetic)(data, points[1], .2)[2] >= 1
+    assert radius.bind(spec, mode="count", arithmetic=arithmetic)(data, points[1], .2)[0] >= 1
 
     o, d = np.asarray([-1, .3, .4], np.float32), np.asarray([1, 0, 0], np.float32)
-    assert rays.bind(spec, "first")(data, o, d, 1.)[0] == 1
-    assert rays.bind(spec, "any")(data, o, d, 1.)[0] == 1
-    assert rays.bind(spec, "count")(data, o, d, 2.)[0] == 2
-    times, ray_ids, count, status = rays.bind(spec, "all")(data, o, d, 2., max_hits=3)
+    assert rays.bind(spec, "first", arithmetic=arithmetic)(data, o, d, 1.)[0] == 1
+    assert rays.bind(spec, "any", arithmetic=arithmetic)(data, o, d, 1.)[0] == 1
+    assert rays.bind(spec, "count", arithmetic=arithmetic)(data, o, d, 2.)[0] == 2
+    times, ray_ids, count, status = rays.bind(spec, "all", arithmetic=arithmetic)(data, o, d, 2., max_hits=3)
     np.testing.assert_array_equal(np.sort(times), [1., 2., np.inf])
     np.testing.assert_array_equal([count, status], [2, 1])
     assert len(np.unique(ray_ids)) == 3
 
-    sampler = boundary_sample.bind(spec, primitive.measure.specialize(FP32))
-    sampling = prepare_boundary_sample(spec, boundary, primitive.measure.specialize(FP32))
+    measure = primitive.measure.specialize(arithmetic)
+    sampler = boundary_sample.bind(spec, measure, arithmetic=arithmetic)
+    sampling = prepare_boundary_sample(spec, boundary, measure, arithmetic=arithmetic)
     sample, normal, pdf, _, status = sampler(sampling, points[0], np.inf, [.4, .36, .25])
     np.testing.assert_allclose(pdf, 1 / 6, rtol=3e-6)
     np.testing.assert_allclose(np.linalg.norm(normal), 1)
     assert status == 1 and np.any(np.isin(sample, [0, 1]))
 
-    _, visible, _, visible_status = silhouette.bind(spec, features=primitive.silhouette_features)(
+    _, visible, _, visible_status = silhouette.bind(spec, features=primitive.silhouette_features, arithmetic=arithmetic)(
         boundary, [-1, -.5, .4], 4.)
-    star, star_status = star_radius.bind(spec)(boundary, [-1, -.5, .4], 4.)
+    star, star_status = star_radius.bind(spec, arithmetic=arithmetic)(boundary, [-1, -.5, .4], 4.)
     assert visible_status == star_status == 1
     np.testing.assert_allclose(star, visible)
-    robin, status = robin_radius.bind(spec)(prepare_robin(boundary, np.inf), points[1], 4.)
+    robin, status = robin_radius.bind(spec, arithmetic=arithmetic)(prepare_robin(boundary, np.inf), points[1], 4.)
     assert status == 1
     np.testing.assert_allclose(robin, .2, atol=1e-6)
 

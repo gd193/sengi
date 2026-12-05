@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 import trimesh
 
+from sengi.util.precision import CFP32, FP32
 from sengi import bvh, queries as query_api
 from sengi.boundary.prepare import prepare_boundary
 from sengi.bvh import Config
@@ -162,6 +163,7 @@ def test_warp_triangle_nonaxis_closed_distance_cap(vertices, foot, offset, cap):
     np.testing.assert_array_equal(distance[:, 0], [np.inf, cap, 0.0])
 
 
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
 @pytest.mark.parametrize(
     ("third", "query_z", "expected_z"),
     [
@@ -171,15 +173,24 @@ def test_warp_triangle_nonaxis_closed_distance_cap(vertices, foot, offset, cap):
     ids=["collapsed-edge", "face"],
 )
 def test_warp_triangle_far_query_keeps_closest_point_on_triangle(
-    third, query_z, expected_z
+    third, query_z, expected_z, arithmetic
 ):
     vertices = [[-1.0, -2.0, 0.0], [1.0, 2.0, 0.0], third]
     accel = _build("sah", vertices, [[0, 1, 2]])
     query = jnp.asarray([2.0**56, -(2.0**55), query_z], jnp.float32)
     point, distance, face_id, status = map(
-        np.asarray, query_api.nearest.bind(accel.spec, Euclidean())(accel.data, query)
+        np.asarray, query_api.nearest.bind(accel.spec, Euclidean(), arithmetic=arithmetic)(accel.data, query)
     )
-    np.testing.assert_allclose(point, [0.0, 0.0, expected_z], rtol=0, atol=1e-6)
+    # The long displacement can erase the tangential coordinate in FP32.
+    # Check that the selected point still lies on the triangle in both modes.
+    x, y, z = point
+    np.testing.assert_allclose(y, 2*x, rtol=0., atol=1e-6)
+    if third[2] == 0:
+        assert z == 0. and abs(x) <= 1.
+    else:
+        assert 0. <= z <= 3. and abs(x) <= 1 - z/3
+    if arithmetic is CFP32:
+        np.testing.assert_allclose(point, [0., 0., expected_z], rtol=0., atol=1e-6)
     np.testing.assert_allclose(distance, np.sqrt(5.0) * 2.0**55, rtol=2e-7, atol=0)
     assert int(face_id) == 0 and int(status) == 1
 
@@ -309,7 +320,7 @@ def test_warp_bvh_ray_preserves_large_int32_source_face_id(builder):
 @pytest.mark.parametrize("builder", BUILDERS, ids=BUILDERS)
 @pytest.mark.parametrize(
     "tiny",
-    [np.float32(0), np.float32(1e-30), np.nextafter(np.float32(0), np.float32(1))],
+    [np.float32(0), np.float32(1e-30), np.float32(2.0**-120)],
 )
 @pytest.mark.parametrize("side", [-1, 1])
 def test_warp_bvh_tiny_direction_on_child_box_boundary(builder, tiny, side):

@@ -392,18 +392,18 @@ def test_ray_narrow_leaf_roundoff(mode, dimension):
 
 def test_warp_factory_custom_ray_callback():
     primitive = Segments2()
-    original = primitive.ray.specialize(FP32).intersect
+    original = primitive.ray.specialize(FP32)
 
     @wp.func
     def intersect(ray: Ray, minimum: float, maximum: float,
                   data: Any, slot: int, half_open: bool, store_times: bool):
         if data.a[slot][0] == 2.0:
             return wp.vec2(0.0)
-        return wp.static(original)(ray, minimum, maximum, data, slot, half_open, store_times)
+        return wp.static(original.intersect)(ray, minimum, maximum, data, slot, half_open, store_times)
 
     geometry = primitive.data([[1., -1], [2., -1], [3., -1]], [[1., 1], [2., 1], [3., 1]])
     index = bvh.build(primitive, geometry)
-    result = bind_rays(index.spec, "all", ops=SingleRayOps(intersect))(index.data, jnp.zeros(2), jnp.array([1., 0]), max_hits=3)
+    result = bind_rays(index.spec, "all", ops=SingleRayOps(intersect, native=original.native))(index.data, jnp.zeros(2), jnp.array([1., 0]), max_hits=3)
     np.testing.assert_array_equal(result[2:], [2, 1])
     np.testing.assert_array_equal(np.sort(result[1]), [-1, 0, 2])
     np.testing.assert_array_equal(np.sort(result[0]), [1, 3, jnp.inf])

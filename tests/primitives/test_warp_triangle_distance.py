@@ -82,7 +82,8 @@ def gpu():
         pytest.param(((0, 0, 0),) * 3, (-3, -4, 0), (0, 0, 0), 5, id="collapsed-point"),
     ],
 )
-def test_triangle_projection_and_closed_cap(gpu, vertices, query, foot, distance):
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
+def test_triangle_projection_and_closed_cap(gpu, vertices, query, foot, distance, arithmetic):
     primitive = Triangles3()
     with jax.default_device(gpu):
         index = bvh.build(primitive, primitive.indexed(vertices, [[0, 1, 2]]))
@@ -90,7 +91,7 @@ def test_triangle_projection_and_closed_cap(gpu, vertices, query, foot, distance
         cap = np.float32(distance)
         caps = np.array([np.nextafter(cap, np.float32(0)), cap], np.float32)
         points, distances, ids, statuses = map(
-            np.asarray, nearest.bind(index.spec)(index.data, queries, caps)
+            np.asarray, nearest.bind(index.spec, arithmetic=arithmetic)(index.data, queries, caps)
         )
         np.testing.assert_array_equal(points[1], foot)
         np.testing.assert_array_equal(distances, [np.inf, cap])
@@ -98,7 +99,7 @@ def test_triangle_projection_and_closed_cap(gpu, vertices, query, foot, distance
         np.testing.assert_array_equal(statuses, [0, 1])
 
         distances, ids, counts, statuses = map(
-            np.asarray, knn.bind(index.spec, 1)(index.data, queries, caps)
+            np.asarray, knn.bind(index.spec, 1, arithmetic=arithmetic)(index.data, queries, caps)
         )
         np.testing.assert_array_equal(distances[:, 0], [np.inf, cap])
         np.testing.assert_array_equal(ids[:, 0], [-1, 0])
@@ -106,7 +107,7 @@ def test_triangle_projection_and_closed_cap(gpu, vertices, query, foot, distance
         np.testing.assert_array_equal(statuses, [0, 1])
 
         counts, statuses = map(
-            np.asarray, radius.bind(index.spec, mode="count")(index.data, queries, caps)
+            np.asarray, radius.bind(index.spec, mode="count", arithmetic=arithmetic)(index.data, queries, caps)
         )
         np.testing.assert_array_equal(counts, [0, 1])
         np.testing.assert_array_equal(statuses, [0, 1])

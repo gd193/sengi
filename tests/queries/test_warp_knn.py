@@ -1,5 +1,5 @@
 """Fused generic kNN contracts against independent NumPy references."""
-from sengi.util.precision import Arithmetic
+from sengi.util.precision import Arithmetic, CFP32, FP32
 from sengi import bvh
 from typing import Any
 
@@ -344,28 +344,41 @@ def test_thin_triangle_capped_queries(cache_bounds):
     np.testing.assert_allclose(cp, expected_points, rtol=0, atol=2e-6)
 
 
-def test_triangle_adjacent_float32_caps():
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
+def test_triangle_adjacent_float32_caps(arithmetic):
     vertex = np.array([-.006331482, -9.0728, -9.025907], np.float32)
     point = np.array([-6.2419786, -8.897067, -4.5006127], np.float32)
     queries = np.broadcast_to(point, (2, 3))
     # Distances use the Euclidean policy's float32 score and cap convention.
-    cap = np.float32(np.linalg.norm(point.astype(np.float64) - vertex))
+    if arithmetic is FP32:
+        x, y, z = (point - vertex).astype(np.float64)
+        xy = np.float32(y*y + np.float32(x*x))
+        score = np.float32(z*z + xy)
+    else:
+        delta = point.astype(np.float64) - vertex
+        score = np.float32(np.dot(delta, delta))
+    distance_at_vertex = np.sqrt(score)
+    cap = distance_at_vertex
+    if np.float32(cap*cap) < score:
+        cap = np.nextafter(cap, np.float32(np.inf))
     caps = np.array([np.nextafter(cap, np.float32(0)), cap], np.float32)
 
     primitive = Triangles3()
     index = bvh.build(primitive, primitive.indexed([vertex], [[0, 0, 0]]))
-    nearest = bind_nearest(index.spec, Euclidean())
+    nearest = bind_nearest(index.spec, Euclidean(), arithmetic=arithmetic)
     cp, distance, ids, status = jax.jit(nearest)(index.data, queries, caps)
-    np.testing.assert_array_equal(distance, [np.inf, cap])
+    np.testing.assert_array_equal(distance, [np.inf, distance_at_vertex])
     np.testing.assert_array_equal(ids, [-1, 0])
     np.testing.assert_array_equal(status, [0, 1])
     np.testing.assert_array_equal(cp[1], vertex)
 
-    result = bind_knn(index.spec, 1, Euclidean())(index.data, queries, caps)
-    assert_result(result, knn_reference([[cap], [cap]], 1, caps))
-    points = bind_knn(index.spec, 1, Euclidean(), return_points=True)(index.data, queries, caps)
+    result = bind_knn(index.spec, 1, Euclidean(), arithmetic=arithmetic)(index.data, queries, caps)
+    np.testing.assert_array_equal(result[0][:, 0], [np.inf, distance_at_vertex])
+    np.testing.assert_array_equal(result[2], [0, 1])
+    np.testing.assert_array_equal(result[3], [0, 1])
+    points = bind_knn(index.spec, 1, Euclidean(), return_points=True, arithmetic=arithmetic)(index.data, queries, caps)
     np.testing.assert_array_equal(points[1][:, 0], np.stack([np.zeros_like(vertex), vertex]))
-    radius_count = bind_radius(index.spec, Euclidean(), mode="count")
+    radius_count = bind_radius(index.spec, Euclidean(), mode="count", arithmetic=arithmetic)
     values, status = radius_count(index.data, queries, caps)
     np.testing.assert_array_equal(values, [0, 1])
     np.testing.assert_array_equal(status, [0, 1])

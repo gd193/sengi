@@ -14,7 +14,7 @@ from sengi import bvh
 from sengi.boundary.prepare import prepare_boundary
 from sengi.boundary.data import BoundaryPreparationOps, FeatureSchema, SilhouetteFeatureOps
 from sengi.boundary.classification import ClassificationOps  # noqa: E402
-from sengi.boundary.sampling import MeasureOps, prepare_boundary_sample
+from sengi.boundary.sampling import prepare_boundary_sample
 from sengi.queries.boundary_sample import bind as bind_boundary_sample  # noqa: E402
 from sengi.queries.classification import bind as bind_classification  # noqa: E402
 from sengi.primitives.segments import Segments2
@@ -74,7 +74,7 @@ def test_custom_build_packs_extra_arrays_and_classifies():
         return features
 
     builtin = primitive.silhouette_features
-    measure = MeasureOps(primitive.measure.specialize(FP32).sample, weights=lambda core: core.required_extra)
+    measure = replace(primitive.measure.specialize(FP32), weights=lambda core: core.required_extra)
     preparation = BoundaryPreparationOps(prepare, pack)
     schema = FeatureSchema(lambda meta: meta.extra, lambda meta: meta.extra, lambda meta: meta.extra,
                            builtin.schema.offset_at, builtin.schema.count_at, builtin.schema.reference_at,

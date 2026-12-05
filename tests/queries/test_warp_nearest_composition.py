@@ -111,6 +111,7 @@ def test_nearest_and_knn_output_policies_are_fused_and_cached():
     assert ids.kernel is bind_knn(index.spec, 2, Euclidean()).kernel
     assert ids.kernel is not points.kernel
     assert nearest.describe()["components"] == {
+        "arithmetic": "fp32",
         "node_access": "packed", "scheduling": "grouped",
         "deferred": "cached_bound", "selection": "single", "output": "coordinates",
     }

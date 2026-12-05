@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from sengi.util.precision import FP32
+from sengi.util.precision import CFP32, FP32
 from sengi.warp.contracts import CapabilityFamily
 import warp as wp
 
@@ -135,7 +135,8 @@ def _draw_device(index, query, metadata, centers, caps, uniforms):
 
 @pytest.mark.parametrize("builder", ["sah", "lbvh"])
 @pytest.mark.parametrize("kind", ["segments", "centered", "triangles", "quads"])
-def test_sampling_layouts_and_launch_forms(builder, kind):
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
+def test_sampling_layouts_and_launch_forms(builder, kind, arithmetic):
     if kind == "centered":
         primitive = CenteredSegments()
         source = CenteredArrays(jnp.array([[2., 0.], [0., 0.]]),
@@ -152,9 +153,9 @@ def test_sampling_layouts_and_launch_forms(builder, kind):
                                    np.arange(2 * corners).reshape(2, corners))
     index = bvh.build(primitive, source, builder=builder, config=bvh.Config(leaf_size_threshold=1))
     boundary = prepare_boundary(index, source, silhouettes=False)
-    metadata = prepare_boundary_sample(index.spec, boundary)
-    sampler = bind(index.spec)
-    explicit = bind(index.spec, primitive.measure.specialize(FP32))
+    metadata = prepare_boundary_sample(index.spec, boundary, arithmetic=arithmetic)
+    sampler = bind(index.spec, arithmetic=arithmetic)
+    explicit = bind(index.spec, primitive.measure.specialize(arithmetic), arithmetic=arithmetic)
     centers = np.zeros((8, primitive.space.dimension), np.float32)
     caps = np.full(8, np.inf, np.float32)
     uniforms = np.random.default_rng(42).random((8, 3), dtype=np.float32)
