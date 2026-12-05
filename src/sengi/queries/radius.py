@@ -4,6 +4,7 @@ from typing import Generic, TypeVar
 
 import warp as wp
 
+from sengi.util.precision import Arithmetic, FP32, normalize_arithmetic
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 from sengi.warp.contracts import make_struct, validate_scalar_fields
@@ -71,11 +72,12 @@ class RadiusQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, Que
         return value.astype(bool) if self.mode == "any" else value, status
 
 
-def bind(spec, metric=None, *, evaluate=None, lower_bound=None,
+def bind(spec, metric=None, *, arithmetic: Arithmetic = FP32, evaluate=None, lower_bound=None,
                 predicate=None, mode="any", accumulator=None,
                 stack_capacity=STACK_CAPACITY, block_dim=64,
                 cache_bounds=None, packed_nodes=True, group_leaves=None):
     """Build an exact closed-radius any, count or custom accumulation query."""
+    arithmetic = normalize_arithmetic(arithmetic)
     primitive = spec.primitive
     metric = resolve_metric(metric, evaluate, lower_bound, "radius.bind")
     if mode not in ("any", "count", "accumulate"):
@@ -84,8 +86,8 @@ def bind(spec, metric=None, *, evaluate=None, lower_bound=None,
         raise TypeError("accumulator is required only for mode='accumulate'")
     if accumulator is not None and not isinstance(accumulator, RadiusAccumulator):
         raise TypeError("accumulator must be a RadiusAccumulator")
-    ops = bind_metric(primitive, metric)
-    predicate = bind_predicate(primitive, predicate, ops)
+    ops = bind_metric(primitive, metric, arithmetic)
+    predicate = bind_predicate(primitive, predicate, ops, arithmetic)
     hints = ops.traversal_hints
     group_leaves = hints.grouped_leaves if group_leaves is None else bool(group_leaves)
     packed_nodes = bool(packed_nodes)
@@ -98,12 +100,12 @@ def bind(spec, metric=None, *, evaluate=None, lower_bound=None,
         deferred = "packed_metadata"
     else:
         deferred = "recomputed_bound"
-    return _make_radius(primitive, ops, predicate, mode, accumulator,
+    return _make_radius(primitive, arithmetic, ops, predicate, mode, accumulator,
                         stack_capacity, block_dim, deferred, packed_nodes, group_leaves)
 
 
 @cache_query
-def _make_radius(primitive, ops, predicate, mode, accumulator, stack_capacity,
+def _make_radius(primitive, arithmetic, ops, predicate, mode, accumulator, stack_capacity,
                  block_dim, deferred, packed_nodes, group_leaves):
     if not 1 <= stack_capacity <= STACK_CAPACITY or not 1 <= block_dim <= 1024:
         raise ValueError("invalid stack capacity or block dimension")
@@ -219,7 +221,7 @@ def _make_radius(primitive, ops, predicate, mode, accumulator, stack_capacity,
     native_providers = metric_native_providers(ops, predicate)
     if mode == "accumulate":
         return bind_device_query(RadiusReduction, primitive, block_dim,
-                                 device=radius, abi=TRAVERSAL_ABI, ops=ops, mode=mode,
+                                 device=radius, abi=TRAVERSAL_ABI, arithmetic=arithmetic, ops=ops, mode=mode,
                                  components=components, native_providers=(*native_providers, accumulator))
     inputs = [("queries", wp.array(dtype=Query)), ("caps", wp.array(dtype=wp.float32))]
     outputs = [("out_value", wp.array(dtype=wp.int32)),
@@ -227,6 +229,6 @@ def _make_radius(primitive, ops, predicate, mode, accumulator, stack_capacity,
     body = ["value, status = wp.static(radius)(read_queries(queries, i), read_caps(caps, i), tree, geometry)",
             "store_array(out_value, i, value)", "store_array(out_status, i, status)"]
     return bind_query(RadiusQuery, "radius_kernel", primitive, inputs, outputs,
-                      body, {"radius": radius}, block_dim, abi=TRAVERSAL_ABI, device=radius, ops=ops,
+                      body, {"radius": radius}, block_dim, abi=TRAVERSAL_ABI, arithmetic=arithmetic, device=radius, ops=ops,
                       mode=mode, components=components,
                       native_providers=native_providers)

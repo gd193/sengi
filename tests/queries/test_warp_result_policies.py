@@ -1,4 +1,5 @@
 """Selected-result policy device contract and native CPU compilation."""
+from sengi.util.precision import Arithmetic
 from sengi import bvh
 from dataclasses import replace
 
@@ -222,8 +223,8 @@ def test_custom_result_failure_clears_written_slots():
     class Conversion:
         native: None = None
 
-        def bind(self, primitive):
-            return replace(Euclidean().bind(primitive), to_distance=invalid_conversion)
+        def bind(self, primitive, arithmetic: Arithmetic):
+            return replace(Euclidean().bind(primitive, arithmetic), to_distance=invalid_conversion)
 
     primitive = Points3()
     points = np.array([[0., 0., 0.], [1., 0., 0.]], np.float32)

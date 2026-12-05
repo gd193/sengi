@@ -6,6 +6,7 @@ from typing import Any, Generic, Protocol, TypeVar, runtime_checkable
 
 import warp as wp
 
+from sengi.util.precision import Arithmetic
 from sengi.geometry.scalars import NAN_HEADERS, quiet_nan
 from sengi.bvh.device_tree import DeviceTree
 from sengi.warp.contracts import (
@@ -183,23 +184,23 @@ class RobinOps(Generic[Q, D, I, CD, FD]):
 
 @runtime_checkable
 class RobinMetric(NativeHeaderProvider, Protocol[PrIn, Q, D, I, CD, FD]):
-    def bind_robin(self, primitive: PrIn) -> RobinOps[Q, D, I, CD, FD]: ...
+    def bind_robin(self, primitive: PrIn, arithmetic: Arithmetic) -> RobinOps[Q, D, I, CD, FD]: ...
 
 
 _BIND_LOCK = RLock()
 
 
-def bind_robin_metric(primitive, metric):
+def bind_robin_metric(primitive, metric, arithmetic):
     """Bind each primitive and Robin metric pair once, including concurrent first binds."""
     if not isinstance(metric, RobinMetric) or not callable(metric.bind_robin):
         raise TypeError("Robin radius requires a metric with bind_robin or explicit RobinOps")
     with _BIND_LOCK:
-        return _bind_robin_metric(primitive, metric)
+        return _bind_robin_metric(primitive, metric, arithmetic)
 
 
 @lru_cache(maxsize=None)
-def _bind_robin_metric(primitive, metric):
-    ops = metric.bind_robin(primitive)
+def _bind_robin_metric(primitive, metric, arithmetic):
+    ops = metric.bind_robin(primitive, arithmetic)
     if not isinstance(ops, RobinOps):
         raise TypeError("Robin radius requires a RobinOps record")
     native = resolve_native_headers(metric)
@@ -242,6 +243,7 @@ class FlatSurfaceAssembly:
     """
     range_leaf: str
     node_visit: str
+    arithmetic: Arithmetic
 
 
 class FlatSurfaceSpecializer(Protocol[P, D, CD, FD]):
@@ -309,7 +311,6 @@ class RobinGeometryPrimitive(PrimitiveSpec[H, D, I, P], RobinGeometryDevicePrimi
     """Host-packable provider of robin geometry operations."""
 
 
-_EUCLIDEAN_SURFACE = FlatSurfaceAssembly("bvh::flat_face_robin_leaf", "bvh::surface_robin_node")
 _SURFACE_HEADERS = package_headers(
     "metrics", "surface_robin.h", dependencies=(
         "geometry/native/box_distance.h", "geometry/native/rounding.h",
@@ -319,16 +320,14 @@ _SURFACE_HEADERS = package_headers(
 )
 _CONE_HEADERS = package_headers("geometry", "cone_height.h")
 _CURVE_HEADERS = package_headers(
-    "metrics", "curve_robin.h", dependencies=(
-        "geometry/native/filtered_determinant.h", "geometry/native/determinant.h",
-    ),
+    "metrics", "curve_robin.h", dependencies=("geometry/native/box_distance.h", "geometry/native/rounding.h"),
 )
 
-_FEATURE_PROJECTION_HEADERS = package_headers("geometry", "segment_distance.h")
+_FEATURE_HEADERS = package_headers("metrics", "feature.h", dependencies=("geometry/native/segment_distance.h",))
 
 
 @lru_cache(maxsize=None)
-def bind_euclidean_robin(primitive, nearest, geometry):
+def bind_euclidean_robin(primitive, nearest, geometry, arithmetic: Arithmetic):
     """Compose Euclidean score conversions with the declared flat geometry."""
     from sengi.metrics.nearest import MetricOps
 
@@ -348,30 +347,27 @@ def bind_euclidean_robin(primitive, nearest, geometry):
     def node_bound(query: Vec, lower: wp.vec3, upper: wp.vec3, coefficients: wp.vec2):
         return wp.static(nearest.node_bound)(query, lower, upper)
 
-    @wp.func_native("return bvh::closest_segment(query, a, b);")
-    def project(query: wp.vec3, a: wp.vec3, b: wp.vec3) -> wp.vec3: ...
+    @wp.func_native(f"""
+        return bvh::robin_feature_score<{arithmetic.native_type}>(point, a, b, n0, n1);
+    """)
+    def score_feature(point: wp.vec3, a: wp.vec3, b: wp.vec3, n0: wp.vec3, n1: wp.vec3) -> float: ...
 
     @wp.func
     def feature_bound(query: Vec, a: wp.vec3, b: wp.vec3, n0: wp.vec3, n1: wp.vec3):
-        point = wp.static(embed_point)(query)
-        view = point-a
-        side0, side1 = wp.dot(view, n0), wp.dot(view, n1)
-        if (side0 < 0.0 and side1 < 0.0) or (side0 > 0.0 and side1 > 0.0):
-            return wp.inf
-        delta = point - project(point, a, b)
-        return wp.dot(delta, delta)
+        return score_feature(wp.static(embed_point)(query), a, b, n0, n1)
 
     model = geometry.model
     coarse = CoarseNode(as_warp_function(node_bound), nearest_native)
     if isinstance(model, PlanarCurve):
         if Vec is not wp.vec2 or geometry.vertex_count != 2:
             raise TypeError("PlanarCurve requires 2D points and two vertices per element")
-        node, leaf = _planar_curve_robin(geometry, primitive, nearest, coarse, model.cone)
+        node, leaf = _planar_curve_robin(geometry, primitive, nearest, coarse, model.cone, arithmetic)
     else:
         if Vec is not wp.vec3 or geometry.vertex_count < 3:
             raise TypeError("FlatSurface requires 3D points and at least three vertices per face")
         native = merge_native_headers(resolve_native_headers(model), _SURFACE_HEADERS)
-        visit, bound_range = model.specialize(_EUCLIDEAN_SURFACE)
+        visit, bound_range = model.specialize(FlatSurfaceAssembly(
+            "bvh::flat_face_robin_leaf", "bvh::surface_robin_node", arithmetic))
         as_warp_function(visit)
         Geometry, Core, Feature = primitive.data_type, geometry.core_type, geometry.feature_type
 
@@ -386,12 +382,12 @@ def bind_euclidean_robin(primitive, nearest, geometry):
         leaf = RangeLeaf(bound_range, native)
 
     feature = GeometryFeature(feature_bound, geometry.feature_points,
-                              merge_native_headers(_FEATURE_PROJECTION_HEADERS, geometry_native, space_native))
+                              merge_native_headers(_FEATURE_HEADERS, geometry_native, space_native, arithmetic.native))
     return RobinOps(Vec, space.point_shape, geometry.core_type, geometry.feature_type, geometry.references,
                     valid, node, leaf, feature,
                     ConvertedScores(nearest.to_score, nearest.to_distance, nearest_native))
 
-def _planar_curve_robin(geometry, primitive, nearest, coarse, cone):
+def _planar_curve_robin(geometry, primitive, nearest, coarse, cone, arithmetic):
     node_bound, evaluate_item = coarse.bound, nearest.evaluate_item
     embed_point = primitive.space.embed_point
     Geometry, Core, Feature = primitive.data_type, geometry.core_type, geometry.feature_type
@@ -438,7 +434,7 @@ def _planar_curve_robin(geometry, primitive, nearest, coarse, cone):
         # A positive cone height excludes opposite signs at every feature.
         return score, best, True, score < wp.inf
 
-    @wp.func_native("return bvh::curve_robin(query, a, b, coefficient, best);")
+    @wp.func_native(f"return bvh::curve_robin<{arithmetic.native_type}>(query, a, b, coefficient, best);")
     def witness(query: wp.vec2, a: wp.vec2, b: wp.vec2,
                 coefficient: float, best: float) -> float: ...
 
@@ -466,6 +462,6 @@ def _planar_curve_robin(geometry, primitive, nearest, coarse, cone):
                           native=merge_native_headers(_CONE_HEADERS, resolve_native_headers(cone), coarse.native,
                                                       resolve_native_headers(primitive.space))),
         RangeLeaf(as_warp_function(bound_range), merge_native_headers(
-            resolve_native_headers(geometry), resolve_native_headers(nearest), _CURVE_HEADERS, NAN_HEADERS)),
+            resolve_native_headers(geometry), resolve_native_headers(nearest), _CURVE_HEADERS, NAN_HEADERS, arithmetic.native)),
     )
 

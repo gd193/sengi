@@ -97,6 +97,9 @@ def _inspect_elf(path, functions):
     return digest([sorted(data), sorted(relocations, key=digest)]), sorted(callees)
 
 
+_FP64 = ("DADD", "DFMA", "DMUL", "DSET", "DMNMX", "DMMA", "MUFU.RCP64", "MUFU.RSQ64")
+
+
 def inspect_cubin(path, *, include_operations=False):
     tool = cuobjdump()
     output = subprocess.check_output(
@@ -141,6 +144,7 @@ def inspect_cubin(path, *, include_operations=False):
             "local_loads": sum(op.split(".")[0] == "LDL" for op in operations),
             "local_stores": sum(op.split(".")[0] == "STL" for op in operations),
             "instructions": len(instructions),
+            "fp64_instructions": sum(op.startswith(_FP64) or ".F64" in op for op in operations),
         })
         if include_operations:
             kernels[-1]["name"] = name
@@ -195,7 +199,8 @@ def fingerprints(jobs, options):
             label += "/" + json.dumps(params, sort_keys=True, separators=(",", ":"))
         mapping[cid] = label
         if label not in calls:
-            calls[label] = sengi.launch_query(case, bvh.IndexSpec(sengi.PRIMITIVES[primitive]), options.block_dim)
+            calls[label] = sengi.launch_query(case, bvh.IndexSpec(sengi.PRIMITIVES[primitive]),
+                                              options.block_dim, arithmetic=options.arithmetic)
 
     load_kernels(calls.values(), device)
     kernels = {}

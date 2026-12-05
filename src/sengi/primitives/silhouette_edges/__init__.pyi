@@ -6,7 +6,7 @@ import warp as wp
 from jax.typing import ArrayLike
 from numpy.typing import NDArray
 from sengi.metrics.nearest import EuclideanOps
-from sengi.warp.contracts import WarpFunction, WarpType
+from sengi.warp.contracts import CapabilityFamily, WarpFunction, WarpType
 from sengi.util.headers import NativeHeaders
 from sengi.primitives.silhouette_edges.types import SilhouetteEdgesArrays3, SilhouetteEdgesData3, SilhouetteItem3
 from sengi.geometry.space import Space3
@@ -31,7 +31,7 @@ class SilhouetteEdges3:
     def bounds_of_item(self) -> WarpFunction[[SilhouetteItem3], tuple[wp.vec3, wp.vec3]]: ...
 
     @property
-    def euclidean(self) -> EuclideanOps[SilhouetteEdgesData3, SilhouetteItem3, wp.vec3, wp.vec3]: ...
+    def euclidean(self) -> CapabilityFamily[EuclideanOps[SilhouetteEdgesData3, SilhouetteItem3, wp.vec3, wp.vec3]]: ...
 
     @property
     def native(self) -> NativeHeaders: ...

@@ -90,6 +90,8 @@ def main(argv=None, *, deadline=None):
     changed.add_argument("--binaries", type=Path, default=Path("output/benchmarks/bin"))
     changed.add_argument("--output", type=Path)
     changed.add_argument("--force-drift", action="store_true", help=argparse.SUPPRESS)
+    for cmd in (run, changed):
+        cmd.add_argument("--arithmetic", choices=("fp32", "cfp32"), default=Timing.arithmetic)
     ops = commands.add_parser("ops", help="measure native FP32 and compensated FP32 operations")
     ops.add_argument("--output", type=Path, required=True)
     ops.add_argument("--select", type=words, help="comma-separated operation names")

@@ -6,6 +6,7 @@ from typing import Any, Generic, TypeVar
 import jax.numpy as jnp
 import warp as wp
 
+from sengi.util.precision import Arithmetic, FP32, normalize_arithmetic
 from sengi.boundary.sampling import MEASURE, SamplingMeta
 from sengi.bvh.device_tree import DeviceTree
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
@@ -13,7 +14,7 @@ from sengi.bvh.traversal.weighted import make_weighted_descent
 from sengi.queries.nearest import prepare_nearest
 from sengi.warp.contracts import make_struct, resolve_capability, validate_warp_callbacks
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query
-from sengi.util.headers import NativeHeaders, resolve_native_headers
+from sengi.util.headers import NativeHeaders, merge_native_headers, resolve_native_headers
 
 H = TypeVar("H")
 D = TypeVar("D")
@@ -34,25 +35,32 @@ class RegionOps(Generic[Q, P]):
 
 
 @lru_cache(maxsize=None)
-def _ball_region(primitive):
+def _ball_region(primitive, arithmetic):
     space = primitive.space
-    Vec, box_distance_sq = space.point_type, space.box_distance_sq
+    Vec, box_score = space.point_type, space.conservative_box_score
 
     @wp.func
     def valid(query: Vec, radius: float):
         return wp.isfinite(query) and not (radius != radius) and radius >= 0.0
 
+    @wp.func_native("return bvh::Fp32::mul(radius, radius);")
+    def score_cap(radius: float) -> float: ...
+
+    @wp.func_native(f"return bvh::rounded_squared_distance<{arithmetic.native_type}>(query, point);")
+    def point_score(query: Vec, point: Vec) -> float: ...
+
     @wp.func
     def overlaps(query: Vec, radius: float, lower: wp.vec3, upper: wp.vec3):
-        distance2 = wp.static(box_distance_sq)(query, lower, upper)
-        return distance2 <= radius*radius
+        # The directed box score is admissible for the sample's rounded
+        # point score in either policy. A closed cap keeps equality.
+        return wp.static(box_score)(query, lower, upper) <= score_cap(radius)
 
     @wp.func
     def contains(query: Vec, radius: float, point: Vec):
-        delta = point-query
-        return wp.dot(delta, delta) <= radius*radius
+        return point_score(query, point) <= score_cap(radius)
 
-    return RegionOps(Vec, space.point_shape, valid, overlaps, contains, resolve_native_headers(space))
+    return RegionOps(Vec, space.point_shape, valid, overlaps, contains,
+                     merge_native_headers(resolve_native_headers(space), arithmetic.native))
 
 
 @dataclass(frozen=True)
@@ -70,15 +78,16 @@ class BoundarySampleQuery(ArrayQuery, Generic[H, D, ItemT, P, Q]):
                            metadata=(metadata,))
 
 
-def bind(spec, measure=None, region=None, *, block_dim=256):
+def bind(spec, measure=None, region=None, *, arithmetic: Arithmetic = FP32, block_dim=256):
+    arithmetic = normalize_arithmetic(arithmetic)
     primitive = spec.primitive
-    measure = resolve_capability(primitive, MEASURE, measure)
-    region = _ball_region(primitive) if region is None else region
-    return _make_boundary_sample(primitive, measure, region, block_dim)
+    measure = resolve_capability(primitive, MEASURE, measure, arithmetic=arithmetic)
+    region = _ball_region(primitive, arithmetic) if region is None else region
+    return _make_boundary_sample(primitive, arithmetic, measure, region, block_dim)
 
 
 @cache_query
-def _make_boundary_sample(primitive, measure, region, block_dim):
+def _make_boundary_sample(primitive, arithmetic, measure, region, block_dim):
     if not 1 <= block_dim <= 1024:
         raise ValueError("invalid block dimension")
     validate_warp_callbacks(measure.sample, region.valid, region.overlaps, region.contains)
@@ -141,7 +150,7 @@ def _make_boundary_sample(primitive, measure, region, block_dim):
     body = ["p, n, pdf, index, status = wp.static(sample)(read_points(points, i), read_radii(radii, i), read_randoms(randoms, i), tree, geometry, meta)",
             "store_array(out_point, i, p)", "store_array(out_normal, i, n)", "store_array(out_pdf, i, pdf)", "store_array(out_id, i, index)", "store_array(out_status, i, status)"]
     return bind_query(BoundarySampleQuery, "boundary_sample_kernel", primitive, inputs, outputs, body,
-        {"sample": sample}, block_dim, abi=TRAVERSAL_ABI,
+        {"sample": sample}, block_dim, abi=TRAVERSAL_ABI, arithmetic=arithmetic,
         device=sample, groups=(("meta", SamplingMeta),), region=region, native_providers=(measure, region),
         native_requirements=(descent.build_options,),
         components=(("selection", "packed_weighted_descent"), ("region", type(region).__name__),

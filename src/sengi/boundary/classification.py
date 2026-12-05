@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from typing import Any, Generic, Protocol, TypeVar, runtime_checkable
 
-from sengi.warp.contracts import Capability, DevicePrimitiveSpec, PrimitiveSpec, WarpFunction, WarpType, as_warp_function
+from sengi.warp.contracts import CapabilityFamily, Capability, DevicePrimitiveSpec, PrimitiveSpec, WarpFunction, WarpType, as_warp_function
 from sengi.util.headers import NativeHeaders, resolve_native_headers
 
 
@@ -32,16 +32,16 @@ class ClassificationOps(Generic[P, D, CD]):
 @runtime_checkable
 class _HasClassification(Protocol):
     @property
-    def classification(self) -> ClassificationOps[Any, Any, Any]: ...
+    def classification(self) -> CapabilityFamily[ClassificationOps[Any, Any, Any]]: ...
 
 
-CLASSIFICATION = Capability(_HasClassification, lambda provider: provider.classification, ClassificationOps)
+CLASSIFICATION = Capability(_HasClassification, lambda provider: provider.classification, ClassificationOps, specialized=True)
 
 
 @runtime_checkable
 class ClassificationDevicePrimitive(DevicePrimitiveSpec[D, I, P], Protocol[D, I, P, CD]):
     @property
-    def classification(self) -> ClassificationOps[P, D, CD]: ...
+    def classification(self) -> CapabilityFamily[ClassificationOps[P, D, CD]]: ...
 
 
 class ClassificationPrimitive(PrimitiveSpec[H, D, I, P], ClassificationDevicePrimitive[D, I, P, CD],

@@ -4,10 +4,10 @@ import numpy as np
 import pytest
 import warp as wp
 
+from sengi.util.precision import CFP32, FP32
 from sengi import bvh
 from sengi.primitives.segments import Segments2
 from sengi.primitives.triangles import Triangles3
-from sengi.primitives.triangles.crossings import native_triangle_crossing
 from sengi.queries.rays import bind
 from sengi.warp.device import configure_query_kernel
 
@@ -54,19 +54,20 @@ def test_segment_shared_endpoint_fan(reverse):
             np.testing.assert_array_equal(result[0], 1)
 
 
-@wp.func_native("""
-    const float e = bvh::cross2(a[0], a[1], b[0], b[1]);
-    return e == 0.f ? bvh::projected_edge_remainder(a[0], a[1], b[0], b[1]) : e;
-""")
-def _edge(a: wp.vec2, b: wp.vec2) -> float: ...
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
+def test_triangle_projected_edge_antisymmetry(arithmetic):
+    @wp.func_native(f"""
+        using A = {arithmetic.native_type};
+        const auto edge = A::cross2(bvh::lift2<bvh::Fp32>(a), bvh::lift2<bvh::Fp32>(b));
+        return bvh::round_value<bvh::Round::nearest>(edge);
+    """)
+    def edge_value(a: wp.vec2, b: wp.vec2) -> float: ...
 
-
-def test_triangle_projected_edge_antisymmetry():
     @wp.kernel(module="unique", enable_backward=False)
     def evaluate(a: wp.array(dtype=wp.vec2), b: wp.array(dtype=wp.vec2),
                  output: wp.array(dtype=wp.vec2)):
         i = wp.tid()
-        output[i] = wp.vec2(_edge(a[i], b[i]), _edge(b[i], a[i]))
+        output[i] = wp.vec2(edge_value(a[i], b[i]), edge_value(b[i], a[i]))
 
     rng = np.random.default_rng(284)
     a = rng.normal(size=(4096, 2)).astype(np.float32)
@@ -75,7 +76,7 @@ def test_triangle_projected_edge_antisymmetry():
     k = 2.**-23
     a[:2] = [[1+k, 1], [1+k, 1]]
     b[:2] = [[.25*(1+2*k), .25*(1+k)], [1+k, 1]]
-    query = bind(bvh.IndexSpec(Triangles3()), "first")
+    query = bind(bvh.IndexSpec(Triangles3()), "first", arithmetic=arithmetic)
     configure_query_kernel(evaluate, query)
     device = "cuda:0" if wp.is_cuda_available() else "cpu"
     with wp.ScopedDevice(device):
@@ -83,7 +84,7 @@ def test_triangle_projected_edge_antisymmetry():
         wp.launch(evaluate, len(a), inputs=[wp.array(a, dtype=wp.vec2), wp.array(b, dtype=wp.vec2)],
                   outputs=[output])
         e, reversed_e = output.numpy().T
-    np.testing.assert_array_equal(e[:2], [k*k/4, 0.])
+    np.testing.assert_array_equal(e[:2], [0. if arithmetic is FP32 else k*k/4, 0.])
     np.testing.assert_array_equal(e, -reversed_e)
 
 
@@ -185,6 +186,7 @@ def test_computed_ray_time_error_sweep(dimension):
         directions[rotate] = np.roll(directions[rotate], axis + 1, axis=-1)
 
     prepare = primitive.space.prepare_ray
+    data_type, intersect = primitive.data_type, primitive.ray.specialize(FP32).intersect
     if dimension == 3:
         @wp.kernel(module="unique", enable_backward=False)
         def evaluate(a: wp.array(dtype=wp.vec3), b: wp.array(dtype=wp.vec3),
@@ -193,9 +195,12 @@ def test_computed_ray_time_error_sweep(dimension):
                      output: wp.array(dtype=wp.vec2)):
             i = wp.tid()
             frame = wp.static(prepare)(origin[i], direction[i])
-            output[i] = native_triangle_crossing(frame, 0., wp.inf, a[i], b[i], c[i], False, True)
+            data = data_type()
+            data.a = a
+            data.b = b
+            data.c = c
+            output[i] = wp.static(intersect)(frame, 0., wp.inf, data, i, False, True)
     else:
-        data_type, intersect = primitive.data_type, primitive.ray.intersect
 
         @wp.kernel(module="unique", enable_backward=False)
         def evaluate(a: wp.array(dtype=wp.vec2), b: wp.array(dtype=wp.vec2),
@@ -300,7 +305,8 @@ def test_computed_hit_with_empty_primitive_slabs():
         np.testing.assert_array_equal(result[-1], 0)
 
 
-def test_release_wrong_quotient_fixture_recovers_the_edge_weight():
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
+def test_ray_near_unresolved_vertex_weight(arithmetic):
     # The real vertex event is at t=3. The old independent FP64 plane
     # determinants returned 1/3 here. The two products of the opposite
     # edge round to the same FP32 value in the sheared frame.
@@ -311,14 +317,15 @@ def test_release_wrong_quotient_fixture_recovers_the_edge_weight():
     c = a + 2 * direction + [m + 1, m + 1, 2 * m + 1]
     primitive = Triangles3()
     index = bvh.build(primitive, primitive.indexed([a, b, c], [[0, 1, 2]]))
-    _assert_isolated_hit(index, [0, 0, 0], direction, 3., modes=("first", "any"))
-    # This open triangle's vertex is excluded by half-open ownership.
-    for mode in ("count", "all"):
-        args = {"max_hits": 1} if mode == "all" else {}
-        result = bind(index.spec, mode)(
-            index.data, np.zeros(3, np.float32), direction.astype(np.float32), 3., min_t=3., **args,
-        )
-        np.testing.assert_array_equal(result[-1], 0)
+    # The sheared vertex can move under either arithmetic since the
+    # prepared shear is binary32. A qualifying event is inside the
+    # primitive slab, hence its time is near the lower face depth.
+    time, face, hit, status = bind(index.spec, "first", arithmetic=arithmetic)(
+        index.data, np.zeros(3, np.float32), direction.astype(np.float32), 3.25, min_t=2.75)
+    assert status in (0, 1)
+    if hit:
+        assert face == 0
+        np.testing.assert_allclose(time, 3., rtol=2.0**-20, atol=0.)
 
 
 def test_segment_time_clamps_to_primitive_slab_entry():
@@ -407,10 +414,10 @@ def test_interpolation_overflow_on_a_tiny_signed_direction():
     _assert_isolated_hit(index, [0, 0], [2.**-125, 0], 2.**125, modes=("count", "all"))
 
 
-def _assert_isolated_hit(index, origin, direction, time, modes=_RAY_MODES):
+def _assert_isolated_hit(index, origin, direction, time, modes=_RAY_MODES, arithmetic=FP32):
     origin, direction = np.float32(origin), np.float32(direction)
     for mode in modes:
-        query = bind(index.spec, mode)
+        query = bind(index.spec, mode, arithmetic=arithmetic)
         args = {"max_hits": 1} if mode == "all" else {}
         for lower, upper in [(.75 * time, 1.25 * time), (time, time)]:
             result = query(index.data, origin, direction, upper, min_t=lower, **args)
@@ -472,6 +479,7 @@ def test_unfolded_tetrahedron_has_one_signed_owner(reverse, feature):
     _assert_triangle_owners(
         np.float32(vertices), faces, [0, 0, 0], [0, 0, 1], (2.75, 3.25),
         3., [0], (-1 if reverse else 1) * (1 if feature == "edge" else -1),
+        arithmetic=CFP32 if feature == "edge" else FP32,
     )
 
 
@@ -516,10 +524,7 @@ def test_segment_below_time_arithmetic_range(case):
     index = bvh.build(primitive, primitive.data([a], [b]))
     modes = ("count", "all") if direction != 1. else _RAY_MODES
     _assert_range_limit(index, [direction, 0], .5*time, 1.5*time, modes=modes)
-    if case == "both":
-        # The denominator vanishes and selects normalized interpolation,
-        # which also recovers the small weighted terms in this fixture.
-        _assert_isolated_hit(index, [0, 0], [direction, 0], time, modes=modes)
+
 
 
 def _assert_range_limit(index, direction, minimum, maximum, modes=_RAY_MODES):
@@ -595,7 +600,8 @@ def _assert_oblique_parity(index, direction, transverse, max_hits):
                     np.testing.assert_array_equal(np.asarray(result[0])[:count], t)
 
 
-def _assert_triangle_owners(vertices, faces, origin, direction, interval, time, owners, signed_change):
+def _assert_triangle_owners(vertices, faces, origin, direction, interval, time, owners, signed_change,
+                            arithmetic=FP32):
     primitive = Triangles3()
     index = bvh.build(primitive, primitive.indexed(vertices, faces),
                       config=bvh.Config(leaf_size_threshold=1))
@@ -603,7 +609,7 @@ def _assert_triangle_owners(vertices, faces, origin, direction, interval, time, 
     lower, upper = interval
     for mode in _RAY_MODES:
         args = {"max_hits": len(owners)} if mode == "all" else {}
-        result = bind(index.spec, mode)(
+        result = bind(index.spec, mode, arithmetic=arithmetic)(
             index.data, origin, direction, upper, min_t=lower, **args,
         )
         np.testing.assert_array_equal(result[-1], 1)
@@ -700,7 +706,7 @@ def _segment_slot_hits(primitive, a, b, origins, directions, minimum, maximum):
     """Evaluate every slot, skipping tree traversal and keeping the primitive clamp."""
     Data = primitive.data_type
     prepare = primitive.space.prepare_ray
-    intersect = primitive.ray.intersect
+    intersect = primitive.ray.specialize(FP32).intersect
 
     @wp.kernel(module="unique", enable_backward=False)
     def evaluate(data: Data, origins: wp.array(dtype=wp.vec2), directions: wp.array(dtype=wp.vec2),

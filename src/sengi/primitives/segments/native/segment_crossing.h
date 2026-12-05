@@ -1,33 +1,31 @@
 #pragma once
-#include "builtin.h"
-#include "../../../geometry/native/rays.h"
+#include "../../../geometry/native/ray_precision.h"
 
 namespace bvh {
 
-template <typename Ray, typename Data>
+template <typename A, typename Ray, typename Data>
 CUDA_CALLABLE inline wp::vec2 segment_intersection(const Ray &ray, float minimum, float maximum,
                                                    const Data &data, int slot, bool half_open,
                                                    bool store_times) {
     const bool x_dominant = ray.dominant_axis == 0;
-    const wp::vec2 origin(ray.origin[0], ray.origin[1]);
-    const wp::vec2 a = data.a[slot] - origin, b = data.b[slot] - origin;
-    const float za = x_dominant ? a[0] : a[1], zb = x_dominant ? b[0] : b[1];
-    const float shear = x_dominant ? ray.shear[0] : ray.shear[1];
-    const float sa = fmaf(-shear, za, x_dominant ? a[1] : a[0]);
-    const float sb = fmaf(-shear, zb, x_dominant ? b[1] : b[0]);
-    if (half_open) {
-        if ((sa > 0.f) == (sb > 0.f))
-            return wp::vec2(0.f);
-    } else if (wp::min(sa, sb) > 0.f || wp::max(sa, sb) < 0.f || sa == sb) {
+    const auto origin = lift2<A>(ray.origin);
+    const auto first = data.a[slot], second = data.b[slot];
+    const auto a = vector_sub<A>(lift2<A>(first), origin), b = vector_sub<A>(lift2<A>(second), origin);
+    const auto za = x_dominant ? a.x : a.y, zb = x_dominant ? b.x : b.y;
+    const auto shear = A::from_float(-(x_dominant ? ray.shear[0] : ray.shear[1]));
+    // Sheared edge signs use the policy multiply-add bound.
+    const auto sa = A::madd(shear, za, x_dominant ? a.y : a.x);
+    const auto sb = A::madd(shear, zb, x_dominant ? b.y : b.x);
+    const int as = A::sign(sa), bs = A::sign(sb);
+    if (half_open ? ((as > 0) == (bs > 0)) : (as == bs))
         return wp::vec2(0.f);
-    }
 
-    const float time = weighted_ray_time(wp::vec2(-sa, sb), wp::vec2(zb, za),
-                                         ray.frame_direction[2]);
-    // Subtraction is monotone, so the endpoint offsets also bound the
-    // translated AABB. Reuse them for the slab calculation.
-    const auto lo = wp::min(a, b), hi = wp::max(a, b);
-    const float t = clamp_ray_time<2>(ray, wp::vec3(0.f), wp::vec3(lo[0], lo[1], 0.f),
+    using V = typename A::value_type;
+    const V weights[]{A::neg(sa), sb};
+    const float time = interpolated_ray_time<A>(weights, {zb, za}, ray.frame_direction[2]);
+    const auto lo = wp::min(first, second), hi = wp::max(first, second);
+    // Use the same outward padded slab interval as node traversal.
+    const float t = clamp_ray_time<2>(ray, ray.origin, wp::vec3(lo[0], lo[1], 0.f),
                                      wp::vec3(hi[0], hi[1], 0.f), time);
     if (!(minimum <= t && t <= maximum))
         return wp::vec2(0.f);

@@ -5,6 +5,7 @@ from typing import Generic, TypeVar
 
 import warp as wp
 
+from sengi.util.precision import Arithmetic, FP32, normalize_arithmetic
 from sengi.geometry.scalars import NAN_HEADERS, quiet_nan
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query
 from sengi.jax.ffi import flatten_vector_queries
@@ -40,14 +41,15 @@ class ClassifyQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, H
         return self.launch(tree, geometry, shape, queries, metadata=(boundary.core,))
 
 
-def bind(spec, policy=None, *, metadata_host_type=None, stack_capacity=STACK_CAPACITY, block_dim=128):
+def bind(spec, policy=None, *, arithmetic: Arithmetic = FP32, metadata_host_type=None, stack_capacity=STACK_CAPACITY, block_dim=128):
+    arithmetic = normalize_arithmetic(arithmetic)
     primitive = spec.primitive
-    policy = resolve_capability(primitive, CLASSIFICATION, policy)
-    return _make_classify(primitive, policy, metadata_host_type, stack_capacity, block_dim)
+    policy = resolve_capability(primitive, CLASSIFICATION, policy, arithmetic=arithmetic)
+    return _make_classify(primitive, arithmetic, policy, metadata_host_type, stack_capacity, block_dim)
 
 
 @cache_query
-def _make_classify(primitive, policy, metadata_host_type, stack_capacity, block_dim):
+def _make_classify(primitive, arithmetic, policy, metadata_host_type, stack_capacity, block_dim):
     if not 1 <= stack_capacity <= STACK_CAPACITY or not 1 <= block_dim <= 1024:
         raise ValueError("invalid stack capacity or block dimension")
     Vec, Geometry, Meta = primitive.space.point_type, primitive.data_type, policy.metadata_type
@@ -96,7 +98,7 @@ def _make_classify(primitive, policy, metadata_host_type, stack_capacity, block_
     body = ["sign, status = wp.static(classify)(read_queries(queries, i), tree, geometry, meta)",
             "store_array(out_sign, i, sign)", "store_array(out_status, i, status)"]
     return bind_query(ClassifyQuery, "classify_kernel", primitive, inputs, outputs, body,
-                      {"classify": classify}, block_dim, abi=TRAVERSAL_ABI, device=classify, groups=(("meta", Meta),), policy=policy,
+                      {"classify": classify}, block_dim, abi=TRAVERSAL_ABI, arithmetic=arithmetic, device=classify, groups=(("meta", Meta),), policy=policy,
                       metadata_host_type=metadata_host_type,
                       native_providers=(policy,), native_requirements=(NAN_HEADERS.to_build_options(),),
                       components=(("event", "policy"),))

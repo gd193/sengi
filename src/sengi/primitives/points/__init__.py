@@ -15,7 +15,7 @@ from sengi.geometry.space import Space2, Space3
 from sengi.primitives.points.types import PointsData2, PointsData3, PointsArrays2, PointsArrays3, PointItem2, PointItem3
 from sengi.queries.region import RegionIntersectionPolicy
 from sengi.warp.arrays import array_reader
-from sengi.warp.contracts import SpaceSpec, TraversalHints, WarpFunction, WarpType, as_warp_function
+from sengi.warp.contracts import CapabilityFamily, SpaceSpec, TraversalHints, WarpFunction, WarpType, as_warp_function
 
 
 H = TypeVar("H", PointsArrays2, PointsArrays3)
@@ -31,9 +31,9 @@ class _Binding(Generic[H, D, I, P]):
     item_type: WarpType[I]
     load: WarpFunction[[D, int], I]
     bounds_of_item: WarpFunction[[I], tuple[wp.vec3, wp.vec3]]
-    euclidean: EuclideanOps[D, I, P, P]
+    euclidean: CapabilityFamily[EuclideanOps[D, I, P, P]]
     endpoints: EndpointOps[I, P]
-    region: RegionIntersectionPolicy[D]
+    region: CapabilityFamily[RegionIntersectionPolicy[D]]
 
 
 def _bind(space: SpaceSpec[P], Payload: Callable[..., H], Data: WarpType[D], Item: WarpType[I]) -> _Binding[H, D, I, P]:
@@ -64,10 +64,11 @@ def _bind(space: SpaceSpec[P], Payload: Callable[..., H], Data: WarpType[D], Ite
     def closest(query: Vec, item: Item):
         return item.a
 
+    region = RegionIntersectionPolicy(as_warp_function(intersects))
     prepare = array_data(Payload, space.dimension, 1, "points")
     return _Binding(prepare, Data, Item, as_warp_function(load), as_warp_function(bounds_of_item),
-                    projected_euclidean(space, Data, load, closest),
-                    EndpointOps(as_warp_function(endpoints)), RegionIntersectionPolicy(as_warp_function(intersects)))
+                    CapabilityFamily(lambda arithmetic: projected_euclidean(space, Data, load, closest, arithmetic=arithmetic)),
+                    EndpointOps(as_warp_function(endpoints)), CapabilityFamily(lambda arithmetic: region))
 
 
 @dataclass(frozen=True)
@@ -93,7 +94,7 @@ class _Points(Generic[H, D, I, P]):
         return self._binding.bounds_of_item
 
     @property
-    def euclidean(self) -> EuclideanOps[D, I, P, P]:
+    def euclidean(self) -> CapabilityFamily[EuclideanOps[D, I, P, P]]:
         return self._binding.euclidean
 
     @property
@@ -101,7 +102,7 @@ class _Points(Generic[H, D, I, P]):
         return self._binding.endpoints
 
     @property
-    def region(self) -> RegionIntersectionPolicy[D]:
+    def region(self) -> CapabilityFamily[RegionIntersectionPolicy[D]]:
         return self._binding.region
 
     traversal_hints = TraversalHints(grouped_leaves=True)

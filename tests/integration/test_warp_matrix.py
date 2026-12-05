@@ -1,4 +1,5 @@
 """Every supported builtin combination against independent geometry oracles."""
+from sengi.util.precision import Arithmetic, CFP32, FP32
 from sengi import bvh
 from sengi.queries.domain import RayDevicePrimitive
 from sengi.metrics.nearest import EndpointDevicePrimitive
@@ -152,25 +153,26 @@ def test_resident_binding_rejects_misaligned_packed_nodes():
         bind_kernel(call.kernel, call.kernel_arguments, flat, case.batch_size, device, call.block_dim, shapes)
 
 
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
 @pytest.mark.parametrize("case,builder", [
     *[pytest.param(case, "sah", id=_case_id(case)) for case in CASES],
     *[pytest.param(Case("closest_point", name, "16", workload="builtin", batch_size=19), "lbvh", id=f"{name}/nearest/lbvh")
       for name in ("points3", "segments2", "triangles")],
 ])
-def test_builtin_query_matrix(case, builder):
+def test_builtin_query_matrix(case, builder, arithmetic):
     source = builtin_geometry(case.geometry, case.size)
     index, raw = prepare(source, builder=builder)
     boundary = prepare_boundary(index, raw, {case.query})
     inputs = make_inputs(case, source)
-    sampling = prepare_boundary_sample(index.spec, boundary) if case.query == "sample_boundary" else None
+    sampling = prepare_boundary_sample(index.spec, boundary, arithmetic=arithmetic) if case.query == "sample_boundary" else None
     robin = prepare_robin(boundary, 1.) if case.query == "robin_radius" else None
     args, kwargs = _public_arguments(case, index, boundary, inputs, sampling, robin)
     if case.query == "aabb_overlap":
         lower, upper = (array.copy() for array in args[1:])
         lower[-2], lower[-1], upper[-1] = np.nan, 2., 1.
         args = (args[0], lower, upper)
-    got = tuple(map(np.asarray, jax.jit(partial(bound_query(case, index.spec), **kwargs))(*args)))
-    call, flat, shapes = kernel_inputs(case, index, inputs, boundary=boundary, sampling=sampling, robin=robin)
+    got = tuple(map(np.asarray, jax.jit(partial(bound_query(case, index.spec, arithmetic=arithmetic), **kwargs))(*args)))
+    call, flat, shapes = kernel_inputs(case, index, inputs, boundary=boundary, sampling=sampling, robin=robin, arithmetic=arithmetic.name)
     device = wp.device_from_jax(jax.devices()[0])
     timed = bind_kernel(call.kernel, call.kernel_arguments, flat, case.batch_size, device, call.block_dim, shapes)
     timed()
@@ -304,8 +306,8 @@ def test_equivalent_static_policies_reuse_kernel(case):
     class DelegatingMetric:
         native: None = None
 
-        def bind(self, primitive):
-            return metric.bind(primitive)
+        def bind(self, primitive, arithmetic: Arithmetic):
+            return metric.bind(primitive, arithmetic)
 
     mode, primitive, metric = case.query, PRIMITIVES[case.geometry], METRICS[case.metric]
     default = bound_query(case, bvh.IndexSpec(primitive))
@@ -324,13 +326,13 @@ def test_equivalent_static_policies_reuse_kernel(case):
         assert "scalars.h" in default.build_options.extra_cpu_preamble
         return
     elif mode == "classify_point":
-        explicit = bind_classification(bvh.IndexSpec(primitive), primitive.classification)
+        explicit = bind_classification(bvh.IndexSpec(primitive), primitive.classification.specialize(FP32))
     elif mode == "sample_boundary":
-        explicit = bind_boundary_sample(bvh.IndexSpec(primitive), primitive.measure)
+        explicit = bind_boundary_sample(bvh.IndexSpec(primitive), primitive.measure.specialize(FP32))
     elif mode == "robin_radius":
-        explicit = bind_robin_radius(bvh.IndexSpec(primitive), Euclidean().bind_robin(primitive))
+        explicit = bind_robin_radius(bvh.IndexSpec(primitive), Euclidean().bind_robin(primitive, FP32))
     elif mode == "aabb_overlap":
         explicit = bind_overlap(bvh.IndexSpec(type(primitive)()))
     else:
-        explicit = bind_rays(bvh.IndexSpec(primitive), RAY_MODES[mode], ops=primitive.ray)
+        explicit = bind_rays(bvh.IndexSpec(primitive), RAY_MODES[mode], ops=primitive.ray.specialize(FP32))
     assert default.kernel is explicit.kernel

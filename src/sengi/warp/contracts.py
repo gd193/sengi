@@ -17,6 +17,7 @@ import warp as wp
 from warp.types import type_is_struct, type_size_in_bytes
 from warp.types import types_equal  # pyright: ignore[reportUnknownVariableType]
 
+from sengi.util.precision import Arithmetic, FP32
 from sengi.util.headers import NativeHeaderProvider, NativeHeaders
 
 P = ParamSpec("P")
@@ -271,11 +272,7 @@ class SpaceSpec(NativeHeaderProvider, Protocol[PointT]):
     @property
     def valid_ray(self) -> WarpFunction[[PointT, PointT, float, float, int, int, bool, bool], bool]: ...
     @property
-    def box_score(self) -> WarpFunction[[PointT, wp.vec3, wp.vec3], float]: ...
-    @property
     def conservative_box_score(self) -> WarpFunction[[PointT, wp.vec3, wp.vec3], float]: ...
-    @property
-    def box_distance_sq(self) -> WarpFunction[[PointT, wp.vec3, wp.vec3], float]: ...
     @property
     def positive_x_ray_overlaps_box(self) -> WarpFunction[[PointT, wp.vec3, wp.vec3], bool]: ...
     def embed_points_np(self, points: np.ndarray) -> np.ndarray: ...
@@ -348,12 +345,24 @@ ProviderT = TypeVar("ProviderT")
 
 
 @dataclass(frozen=True)
+class CapabilityFamily(Generic[CapabilityT]):
+    """Factory for device callbacks specialized to the selected arithmetic."""
+
+    build: Callable[[Arithmetic], CapabilityT]
+
+    @lru_cache(maxsize=None)
+    def specialize(self, arithmetic: Arithmetic) -> CapabilityT:
+        return self.build(arithmetic)
+
+
+@dataclass(frozen=True)
 class Capability(Generic[ProviderT, CapabilityT]):
     """Runtime witness and record type for a declared primitive capability."""
 
     provider_type: type[ProviderT]
-    read: Callable[[ProviderT], CapabilityT]
+    read: Callable[[ProviderT], CapabilityT | CapabilityFamily[CapabilityT]]
     record_type: type[CapabilityT]
+    specialized: bool = False
 
 
 OtherProviderT = TypeVar("OtherProviderT")
@@ -362,18 +371,19 @@ OtherRecordT = TypeVar("OtherRecordT")
 
 @overload
 def resolve_capability(primitive: object, descriptor: Capability[ProviderT, CapabilityT],
-                       explicit: CapabilityT | None = None) -> CapabilityT: ...
+                       explicit: CapabilityT | None = None, *, arithmetic: Arithmetic = FP32) -> CapabilityT: ...
 
 
 @overload
 def resolve_capability(primitive: object, descriptor: Capability[ProviderT, CapabilityT],
                        explicit: CapabilityT | OtherRecordT | None, *,
-                       alternative: Capability[OtherProviderT, OtherRecordT]) -> CapabilityT | OtherRecordT: ...
+                       alternative: Capability[OtherProviderT, OtherRecordT], arithmetic: Arithmetic = FP32) -> CapabilityT | OtherRecordT: ...
 
 
 def resolve_capability(primitive: object, descriptor: Capability[ProviderT, CapabilityT],
                        explicit: CapabilityT | OtherRecordT | None = None, *,
-                       alternative: Capability[OtherProviderT, OtherRecordT] | None = None
+                       alternative: Capability[OtherProviderT, OtherRecordT] | None = None,
+                       arithmetic: Arithmetic = FP32
                        ) -> CapabilityT | OtherRecordT:
     """Validate an explicit record or select the first declared capability."""
     expected = descriptor.record_type.__name__
@@ -390,6 +400,10 @@ def resolve_capability(primitive: object, descriptor: Capability[ProviderT, Capa
         if not isinstance(primitive, choice.provider_type):
             continue
         record = choice.read(cast(Any, primitive))
+        if choice.specialized:
+            if not isinstance(record, CapabilityFamily):
+                raise TypeError(f"primitive capability must specialize {choice.record_type.__name__}")
+            record = cast(CapabilityFamily[CapabilityT | OtherRecordT], record).specialize(arithmetic)
         if not isinstance(record, choice.record_type):
             message = f"primitive capability must be a {choice.record_type.__name__} record"
             if alternative is not None:

@@ -26,9 +26,7 @@ class Space2:
     ray_box: DirectRayBox
     forward_ray_box: DirectRayBox
     valid_ray: WarpFunction[[wp.vec2, wp.vec2, float, float, int, int, bool, bool], bool]
-    box_score: WarpFunction[[wp.vec2, wp.vec3, wp.vec3], float]
     conservative_box_score: WarpFunction[[wp.vec2, wp.vec3, wp.vec3], float]
-    box_distance_sq: WarpFunction[[wp.vec2, wp.vec3, wp.vec3], float]
     positive_x_ray_overlaps_box: WarpFunction[[wp.vec2, wp.vec3, wp.vec3], bool]
     native: NativeHeaders
 
@@ -54,9 +52,7 @@ class Space3:
     ray_box: DirectRayBox
     forward_ray_box: PreparedRayBox[wp.vec3]
     valid_ray: WarpFunction[[wp.vec3, wp.vec3, float, float, int, int, bool, bool], bool]
-    box_score: WarpFunction[[wp.vec3, wp.vec3, wp.vec3], float]
     conservative_box_score: WarpFunction[[wp.vec3, wp.vec3, wp.vec3], float]
-    box_distance_sq: WarpFunction[[wp.vec3, wp.vec3, wp.vec3], float]
     positive_x_ray_overlaps_box: WarpFunction[[wp.vec3, wp.vec3, wp.vec3], bool]
     native: NativeHeaders
 

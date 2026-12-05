@@ -1,19 +1,23 @@
 #pragma once
-#include "../../../geometry/native/determinant.h"
+#include "builtin.h"
+#include "../../../util/native/compensated.h"
 
 namespace bvh {
-template <class Meta>
+
+template <typename A, typename Meta>
 CUDA_CALLABLE inline int classify_segment(const wp::vec2 &point, const Meta &meta, int slot) {
-    const wp::vec3 a = meta.vertices[meta.indices[2 * slot]];
-    const wp::vec3 b = meta.vertices[meta.indices[2 * slot + 1]];
-    const double ax = double(a[0]) - double(point[0]), ay = double(a[1]) - double(point[1]);
-    const double bx = double(b[0]) - double(point[0]), by = double(b[1]) - double(point[1]);
-    const double cross = cross2(ax, ay, bx, by);
-    if (cross == 0.0 && wp::min(ax, bx) <= 0 && wp::max(ax, bx) >= 0 && wp::min(ay, by) <= 0 &&
-        wp::max(ay, by) >= 0)
+    const auto a = meta.vertices[meta.indices[2 * slot]];
+    const auto b = meta.vertices[meta.indices[2 * slot + 1]];
+    // orient2d inherits the policy's permanent-scaled error bound.
+    const int side = A::sign(A::orient2d(lift2<Fp32>(point), lift2<Fp32>(a), lift2<Fp32>(b)));
+    if (side == 0 && wp::min(a[0], b[0]) <= point[0] && point[0] <= wp::max(a[0], b[0]) &&
+                     wp::min(a[1], b[1]) <= point[1] && point[1] <= wp::max(a[1], b[1]))
         return 2;
-    if ((ay <= 0 && by > 0) || (by <= 0 && ay > 0))
-        return cross / (by - ay) > 0 ? 1 : 0;
+    if (a[1] <= point[1] && point[1] < b[1])
+        return side > 0;
+    if (b[1] <= point[1] && point[1] < a[1])
+        return side < 0;
     return 0;
 }
+
 } // namespace bvh

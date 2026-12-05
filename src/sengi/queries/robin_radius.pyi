@@ -4,6 +4,7 @@ from typing import Any, Generic, TypeVar, overload
 import jax
 from jax.typing import ArrayLike
 
+from sengi.util.precision import Arithmetic, FP32
 from sengi.boundary.data import BoundaryCoreData, SilhouetteData
 from sengi.boundary.robin import RobinData
 from sengi.metrics.robin import CoefficientMeta, RobinMetric, RobinOps
@@ -39,200 +40,200 @@ class RobinQuery(ArrayQuery, Generic[H, D, ItemT, Q, CH, CD, FH, FD]):
 
 @overload
 def bind(spec: IndexSpec[EuclideanRobinPrimitiveSpec[H, D, ItemT, C, P, CD, FD]],
-         policy: None = ..., metric: Euclidean | None = ..., *,
+         policy: None = ..., metric: Euclidean | None = ..., *, arithmetic: Arithmetic = FP32,
          core_host_type: type[CH], feature_host_type: type[FH],
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[H, D, ItemT, P, CH, CD, FH, FD]: ...
 
 @overload
 def bind(spec: IndexSpec[EuclideanRobinPrimitiveSpec[H, D, ItemT, C, P, CD, FD]],
-         policy: None = ..., metric: Euclidean | None = ..., *,
+         policy: None = ..., metric: Euclidean | None = ..., *, arithmetic: Arithmetic = FP32,
          core_host_type: type[CH], feature_host_type: type[SilhouetteData] = ...,
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[H, D, ItemT, P, CH, CD, SilhouetteData, FD]: ...
 
 @overload
 def bind(spec: IndexSpec[EuclideanRobinPrimitiveSpec[H, D, ItemT, C, P, CD, FD]],
-         policy: None = ..., metric: Euclidean | None = ..., *,
+         policy: None = ..., metric: Euclidean | None = ..., *, arithmetic: Arithmetic = FP32,
          core_host_type: type[BoundaryCoreData] = ..., feature_host_type: type[FH],
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[H, D, ItemT, P, BoundaryCoreData, CD, FH, FD]: ...
 
 @overload
 def bind(spec: IndexSpec[EuclideanRobinPrimitiveSpec[H, D, ItemT, C, P, CD, FD]],
-         policy: None = ..., metric: Euclidean | None = ..., *,
+         policy: None = ..., metric: Euclidean | None = ..., *, arithmetic: Arithmetic = FP32,
          core_host_type: type[BoundaryCoreData] = ..., feature_host_type: type[SilhouetteData] = ...,
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[H, D, ItemT, P, BoundaryCoreData, CD, SilhouetteData, FD]: ...
 
 @overload
 def bind(spec: IndexSpec[EuclideanRobinPrimitive[D, ItemT, C, P, CD, FD]],
-         policy: None = ..., metric: Euclidean | None = ..., *,
+         policy: None = ..., metric: Euclidean | None = ..., *, arithmetic: Arithmetic = FP32,
          core_host_type: type[CH], feature_host_type: type[FH],
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[Any, D, ItemT, P, CH, CD, FH, FD]: ...
 
 @overload
 def bind(spec: IndexSpec[EuclideanRobinPrimitive[D, ItemT, C, P, CD, FD]],
-         policy: None = ..., metric: Euclidean | None = ..., *,
+         policy: None = ..., metric: Euclidean | None = ..., *, arithmetic: Arithmetic = FP32,
          core_host_type: type[CH], feature_host_type: type[SilhouetteData] = ...,
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[Any, D, ItemT, P, CH, CD, SilhouetteData, FD]: ...
 
 @overload
 def bind(spec: IndexSpec[EuclideanRobinPrimitive[D, ItemT, C, P, CD, FD]],
-         policy: None = ..., metric: Euclidean | None = ..., *,
+         policy: None = ..., metric: Euclidean | None = ..., *, arithmetic: Arithmetic = FP32,
          core_host_type: type[BoundaryCoreData] = ..., feature_host_type: type[FH],
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[Any, D, ItemT, P, BoundaryCoreData, CD, FH, FD]: ...
 
 @overload
 def bind(spec: IndexSpec[EuclideanRobinPrimitive[D, ItemT, C, P, CD, FD]],
-         policy: None = ..., metric: Euclidean | None = ..., *,
+         policy: None = ..., metric: Euclidean | None = ..., *, arithmetic: Arithmetic = FP32,
          core_host_type: type[BoundaryCoreData] = ..., feature_host_type: type[SilhouetteData] = ...,
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[Any, D, ItemT, P, BoundaryCoreData, CD, SilhouetteData, FD]: ...
 
 @overload
-def bind(spec: HostIndexSpec[Pr, D, ItemT, Any, H], policy: None = ..., *, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD],
+def bind(spec: HostIndexSpec[Pr, D, ItemT, Any, H], policy: None = ..., *, arithmetic: Arithmetic = FP32, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD],
          core_host_type: type[CH], feature_host_type: type[FH],
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[H, D, ItemT, Q, CH, CD, FH, FD]: ...
 
 @overload
-def bind(spec: HostIndexSpec[Pr, D, ItemT, Any, H], policy: None = ..., *, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD],
+def bind(spec: HostIndexSpec[Pr, D, ItemT, Any, H], policy: None = ..., *, arithmetic: Arithmetic = FP32, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD],
          core_host_type: type[CH], feature_host_type: type[SilhouetteData] = ...,
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[H, D, ItemT, Q, CH, CD, SilhouetteData, FD]: ...
 
 @overload
-def bind(spec: HostIndexSpec[Pr, D, ItemT, Any, H], policy: None = ..., *, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD],
+def bind(spec: HostIndexSpec[Pr, D, ItemT, Any, H], policy: None = ..., *, arithmetic: Arithmetic = FP32, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD],
          core_host_type: type[BoundaryCoreData] = ..., feature_host_type: type[FH],
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[H, D, ItemT, Q, BoundaryCoreData, CD, FH, FD]: ...
 
 @overload
-def bind(spec: HostIndexSpec[Pr, D, ItemT, Any, H], policy: None = ..., *, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD],
+def bind(spec: HostIndexSpec[Pr, D, ItemT, Any, H], policy: None = ..., *, arithmetic: Arithmetic = FP32, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD],
          core_host_type: type[BoundaryCoreData] = ..., feature_host_type: type[SilhouetteData] = ...,
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[H, D, ItemT, Q, BoundaryCoreData, CD, SilhouetteData, FD]: ...
 
 @overload
-def bind(spec: HostIndexSpec[Pr, D, ItemT, Any, H], policy: None, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD], *,
+def bind(spec: HostIndexSpec[Pr, D, ItemT, Any, H], policy: None, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD], *, arithmetic: Arithmetic = FP32,
          core_host_type: type[CH], feature_host_type: type[FH],
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[H, D, ItemT, Q, CH, CD, FH, FD]: ...
 
 @overload
-def bind(spec: HostIndexSpec[Pr, D, ItemT, Any, H], policy: None, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD], *,
+def bind(spec: HostIndexSpec[Pr, D, ItemT, Any, H], policy: None, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD], *, arithmetic: Arithmetic = FP32,
          core_host_type: type[CH], feature_host_type: type[SilhouetteData] = ...,
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[H, D, ItemT, Q, CH, CD, SilhouetteData, FD]: ...
 
 @overload
-def bind(spec: HostIndexSpec[Pr, D, ItemT, Any, H], policy: None, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD], *,
+def bind(spec: HostIndexSpec[Pr, D, ItemT, Any, H], policy: None, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD], *, arithmetic: Arithmetic = FP32,
          core_host_type: type[BoundaryCoreData] = ..., feature_host_type: type[FH],
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[H, D, ItemT, Q, BoundaryCoreData, CD, FH, FD]: ...
 
 @overload
-def bind(spec: HostIndexSpec[Pr, D, ItemT, Any, H], policy: None, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD], *,
+def bind(spec: HostIndexSpec[Pr, D, ItemT, Any, H], policy: None, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD], *, arithmetic: Arithmetic = FP32,
          core_host_type: type[BoundaryCoreData] = ..., feature_host_type: type[SilhouetteData] = ...,
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[H, D, ItemT, Q, BoundaryCoreData, CD, SilhouetteData, FD]: ...
 
 @overload
-def bind(spec: DeviceIndexSpec[Pr, D, ItemT, Any], policy: None = ..., *, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD],
+def bind(spec: DeviceIndexSpec[Pr, D, ItemT, Any], policy: None = ..., *, arithmetic: Arithmetic = FP32, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD],
          core_host_type: type[CH], feature_host_type: type[FH],
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[Any, D, ItemT, Q, CH, CD, FH, FD]: ...
 
 @overload
-def bind(spec: DeviceIndexSpec[Pr, D, ItemT, Any], policy: None = ..., *, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD],
+def bind(spec: DeviceIndexSpec[Pr, D, ItemT, Any], policy: None = ..., *, arithmetic: Arithmetic = FP32, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD],
          core_host_type: type[CH], feature_host_type: type[SilhouetteData] = ...,
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[Any, D, ItemT, Q, CH, CD, SilhouetteData, FD]: ...
 
 @overload
-def bind(spec: DeviceIndexSpec[Pr, D, ItemT, Any], policy: None = ..., *, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD],
+def bind(spec: DeviceIndexSpec[Pr, D, ItemT, Any], policy: None = ..., *, arithmetic: Arithmetic = FP32, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD],
          core_host_type: type[BoundaryCoreData] = ..., feature_host_type: type[FH],
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[Any, D, ItemT, Q, BoundaryCoreData, CD, FH, FD]: ...
 
 @overload
-def bind(spec: DeviceIndexSpec[Pr, D, ItemT, Any], policy: None = ..., *, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD],
+def bind(spec: DeviceIndexSpec[Pr, D, ItemT, Any], policy: None = ..., *, arithmetic: Arithmetic = FP32, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD],
          core_host_type: type[BoundaryCoreData] = ..., feature_host_type: type[SilhouetteData] = ...,
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[Any, D, ItemT, Q, BoundaryCoreData, CD, SilhouetteData, FD]: ...
 
 @overload
-def bind(spec: DeviceIndexSpec[Pr, D, ItemT, Any], policy: None, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD], *,
+def bind(spec: DeviceIndexSpec[Pr, D, ItemT, Any], policy: None, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD], *, arithmetic: Arithmetic = FP32,
          core_host_type: type[CH], feature_host_type: type[FH],
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[Any, D, ItemT, Q, CH, CD, FH, FD]: ...
 
 @overload
-def bind(spec: DeviceIndexSpec[Pr, D, ItemT, Any], policy: None, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD], *,
+def bind(spec: DeviceIndexSpec[Pr, D, ItemT, Any], policy: None, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD], *, arithmetic: Arithmetic = FP32,
          core_host_type: type[CH], feature_host_type: type[SilhouetteData] = ...,
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[Any, D, ItemT, Q, CH, CD, SilhouetteData, FD]: ...
 
 @overload
-def bind(spec: DeviceIndexSpec[Pr, D, ItemT, Any], policy: None, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD], *,
+def bind(spec: DeviceIndexSpec[Pr, D, ItemT, Any], policy: None, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD], *, arithmetic: Arithmetic = FP32,
          core_host_type: type[BoundaryCoreData] = ..., feature_host_type: type[FH],
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[Any, D, ItemT, Q, BoundaryCoreData, CD, FH, FD]: ...
 
 @overload
-def bind(spec: DeviceIndexSpec[Pr, D, ItemT, Any], policy: None, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD], *,
+def bind(spec: DeviceIndexSpec[Pr, D, ItemT, Any], policy: None, metric: RobinMetric[Pr, Q, D, ItemT, CD, FD], *, arithmetic: Arithmetic = FP32,
          core_host_type: type[BoundaryCoreData] = ..., feature_host_type: type[SilhouetteData] = ...,
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[Any, D, ItemT, Q, BoundaryCoreData, CD, SilhouetteData, FD]: ...
 
 @overload
-def bind(spec: IndexSpec[PrimitiveSpec[H, D, ItemT, P]], policy: RobinOps[Q, D, ItemT, CD, FD], metric: None = ..., *,
+def bind(spec: IndexSpec[PrimitiveSpec[H, D, ItemT, P]], policy: RobinOps[Q, D, ItemT, CD, FD], metric: None = ..., *, arithmetic: Arithmetic = FP32,
          core_host_type: type[CH], feature_host_type: type[FH],
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[H, D, ItemT, Q, CH, CD, FH, FD]: ...
 
 @overload
-def bind(spec: IndexSpec[PrimitiveSpec[H, D, ItemT, P]], policy: RobinOps[Q, D, ItemT, CD, FD], metric: None = ..., *,
+def bind(spec: IndexSpec[PrimitiveSpec[H, D, ItemT, P]], policy: RobinOps[Q, D, ItemT, CD, FD], metric: None = ..., *, arithmetic: Arithmetic = FP32,
          core_host_type: type[CH], feature_host_type: type[SilhouetteData] = ...,
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[H, D, ItemT, Q, CH, CD, SilhouetteData, FD]: ...
 
 @overload
-def bind(spec: IndexSpec[PrimitiveSpec[H, D, ItemT, P]], policy: RobinOps[Q, D, ItemT, CD, FD], metric: None = ..., *,
+def bind(spec: IndexSpec[PrimitiveSpec[H, D, ItemT, P]], policy: RobinOps[Q, D, ItemT, CD, FD], metric: None = ..., *, arithmetic: Arithmetic = FP32,
          core_host_type: type[BoundaryCoreData] = ..., feature_host_type: type[FH],
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[H, D, ItemT, Q, BoundaryCoreData, CD, FH, FD]: ...
 
 @overload
-def bind(spec: IndexSpec[PrimitiveSpec[H, D, ItemT, P]], policy: RobinOps[Q, D, ItemT, CD, FD], metric: None = ..., *,
+def bind(spec: IndexSpec[PrimitiveSpec[H, D, ItemT, P]], policy: RobinOps[Q, D, ItemT, CD, FD], metric: None = ..., *, arithmetic: Arithmetic = FP32,
          core_host_type: type[BoundaryCoreData] = ..., feature_host_type: type[SilhouetteData] = ...,
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[H, D, ItemT, Q, BoundaryCoreData, CD, SilhouetteData, FD]: ...
 
 @overload
-def bind(spec: IndexSpec[DevicePrimitiveSpec[D, ItemT, P]], policy: RobinOps[Q, D, ItemT, CD, FD], metric: None = ..., *,
+def bind(spec: IndexSpec[DevicePrimitiveSpec[D, ItemT, P]], policy: RobinOps[Q, D, ItemT, CD, FD], metric: None = ..., *, arithmetic: Arithmetic = FP32,
          core_host_type: type[CH], feature_host_type: type[FH],
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[Any, D, ItemT, Q, CH, CD, FH, FD]: ...
 
 @overload
-def bind(spec: IndexSpec[DevicePrimitiveSpec[D, ItemT, P]], policy: RobinOps[Q, D, ItemT, CD, FD], metric: None = ..., *,
+def bind(spec: IndexSpec[DevicePrimitiveSpec[D, ItemT, P]], policy: RobinOps[Q, D, ItemT, CD, FD], metric: None = ..., *, arithmetic: Arithmetic = FP32,
          core_host_type: type[CH], feature_host_type: type[SilhouetteData] = ...,
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[Any, D, ItemT, Q, CH, CD, SilhouetteData, FD]: ...
 
 @overload
-def bind(spec: IndexSpec[DevicePrimitiveSpec[D, ItemT, P]], policy: RobinOps[Q, D, ItemT, CD, FD], metric: None = ..., *,
+def bind(spec: IndexSpec[DevicePrimitiveSpec[D, ItemT, P]], policy: RobinOps[Q, D, ItemT, CD, FD], metric: None = ..., *, arithmetic: Arithmetic = FP32,
          core_host_type: type[BoundaryCoreData] = ..., feature_host_type: type[FH],
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[Any, D, ItemT, Q, BoundaryCoreData, CD, FH, FD]: ...
 
 @overload
-def bind(spec: IndexSpec[DevicePrimitiveSpec[D, ItemT, P]], policy: RobinOps[Q, D, ItemT, CD, FD], metric: None = ..., *,
+def bind(spec: IndexSpec[DevicePrimitiveSpec[D, ItemT, P]], policy: RobinOps[Q, D, ItemT, CD, FD], metric: None = ..., *, arithmetic: Arithmetic = FP32,
          core_host_type: type[BoundaryCoreData] = ..., feature_host_type: type[SilhouetteData] = ...,
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RobinQuery[Any, D, ItemT, Q, BoundaryCoreData, CD, SilhouetteData, FD]: ...

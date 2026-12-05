@@ -5,6 +5,7 @@ from typing import Generic, TypeVar
 import jax.numpy as jnp
 import warp as wp
 
+from sengi.util.precision import Arithmetic, FP32, normalize_arithmetic
 from sengi.geometry.scalars import NAN_HEADERS, quiet_nan
 from sengi.boundary.data import SILHOUETTE_FEATURES
 from sengi.warp.contracts import resolve_capability
@@ -37,15 +38,16 @@ class StarRadiusQuery(BoundQuery, Generic[H, D, ItemT, P, CH, FH, FD, FI]):
                 jnp.where(valid, 1, -1).astype(jnp.int32))
 
 
-def bind(spec, *, features=None, stack_capacity=STACK_CAPACITY, block_dim=64):
+def bind(spec, *, arithmetic: Arithmetic = FP32, features=None, stack_capacity=STACK_CAPACITY, block_dim=64):
+    arithmetic = normalize_arithmetic(arithmetic)
     primitive = spec.primitive
-    features = resolve_capability(primitive, SILHOUETTE_FEATURES, features)
-    return _make_star_radius(primitive, features, stack_capacity, block_dim)
+    features = resolve_capability(primitive, SILHOUETTE_FEATURES, features, arithmetic=arithmetic)
+    return _make_star_radius(primitive, arithmetic, features, stack_capacity, block_dim)
 
 
 @cache_query
-def _make_star_radius(primitive, features, stack_capacity, block_dim):
-    silhouette = bind_silhouette(IndexSpec(primitive), features=features,
+def _make_star_radius(primitive, arithmetic, features, stack_capacity, block_dim):
+    silhouette = bind_silhouette(IndexSpec(primitive), features=features, arithmetic=arithmetic,
                                  stack_capacity=stack_capacity, block_dim=block_dim)
     closest = silhouette.device
     Point = silhouette.query.ops.query_type

@@ -1,4 +1,5 @@
 """Candidate-storage boundaries and metric conversion failure semantics."""
+from sengi.util.precision import Arithmetic
 from sengi import bvh
 from dataclasses import dataclass, replace
 from typing import Any
@@ -60,8 +61,8 @@ class InvalidConversion:
     value: float
     native: None = None
 
-    def bind(self, primitive):
-        return replace(Euclidean().bind(primitive), to_distance=_second_distance(self.value))
+    def bind(self, primitive, arithmetic: Arithmetic):
+        return replace(Euclidean().bind(primitive, arithmetic), to_distance=_second_distance(self.value))
 
 
 # Register-backed and heap-backed candidate storage, with full and partial rows.

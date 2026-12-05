@@ -6,6 +6,7 @@ import jax
 import warp as wp
 from jax.typing import ArrayLike
 
+from sengi.util.precision import Arithmetic, FP32
 from sengi.util.headers import NativeHeaders
 from sengi.boundary.sampling import MeasureOps, SamplingData, SamplingMeta, SamplingPrimitive, SamplingDevicePrimitive
 from sengi.bvh.device_tree import DeviceTree
@@ -42,46 +43,46 @@ class BoundarySampleQuery(ArrayQuery, Generic[H, D, ItemT, P, Q]):
 @overload
 def bind(spec: IndexSpec[PrimitiveSpec[H, D, ItemT, P]],
     measure: MeasureOps[ItemT, P, CH], region: None = ...,
-    *, block_dim: int = ...) -> BoundarySampleQuery[H, D, ItemT, P, P]: ...
+    *, arithmetic: Arithmetic = FP32, block_dim: int = ...) -> BoundarySampleQuery[H, D, ItemT, P, P]: ...
 @overload
 def bind(spec: IndexSpec[PrimitiveSpec[H, D, ItemT, P]],
     measure: MeasureOps[ItemT, P, CH], region: RegionOps[Q, P],
-    *, block_dim: int = ...) -> BoundarySampleQuery[H, D, ItemT, P, Q]: ...
+    *, arithmetic: Arithmetic = FP32, block_dim: int = ...) -> BoundarySampleQuery[H, D, ItemT, P, Q]: ...
 @overload
 def bind(spec: IndexSpec[SamplingPrimitive[H, D, ItemT, P, CH]],
     measure: None = ..., region: None = ...,
-    *, block_dim: int = ...) -> BoundarySampleQuery[H, D, ItemT, P, P]: ...
+    *, arithmetic: Arithmetic = FP32, block_dim: int = ...) -> BoundarySampleQuery[H, D, ItemT, P, P]: ...
 @overload
 def bind(spec: IndexSpec[SamplingPrimitive[H, D, ItemT, P, CH]],
-    measure: None = ..., *, region: RegionOps[Q, P],
+    measure: None = ..., *, arithmetic: Arithmetic = FP32, region: RegionOps[Q, P],
     block_dim: int = ...) -> BoundarySampleQuery[H, D, ItemT, P, Q]: ...
 
 @overload
 def bind(spec: IndexSpec[DevicePrimitiveSpec[D, ItemT, P]],
     measure: MeasureOps[ItemT, P, CH], region: None = ...,
-    *, block_dim: int = ...) -> BoundarySampleQuery[Any, D, ItemT, P, P]: ...
+    *, arithmetic: Arithmetic = FP32, block_dim: int = ...) -> BoundarySampleQuery[Any, D, ItemT, P, P]: ...
 
 @overload
 def bind(spec: IndexSpec[DevicePrimitiveSpec[D, ItemT, P]],
     measure: MeasureOps[ItemT, P, CH], region: RegionOps[Q, P],
-    *, block_dim: int = ...) -> BoundarySampleQuery[Any, D, ItemT, P, Q]: ...
+    *, arithmetic: Arithmetic = FP32, block_dim: int = ...) -> BoundarySampleQuery[Any, D, ItemT, P, Q]: ...
 
 @overload
 def bind(spec: IndexSpec[SamplingDevicePrimitive[D, ItemT, P, CH]],
     measure: None = ..., region: None = ...,
-    *, block_dim: int = ...) -> BoundarySampleQuery[Any, D, ItemT, P, P]: ...
+    *, arithmetic: Arithmetic = FP32, block_dim: int = ...) -> BoundarySampleQuery[Any, D, ItemT, P, P]: ...
 
 @overload
 def bind(spec: IndexSpec[SamplingDevicePrimitive[D, ItemT, P, CH]],
-    measure: None = ..., *, region: RegionOps[Q, P],
+    measure: None = ..., *, arithmetic: Arithmetic = FP32, region: RegionOps[Q, P],
     block_dim: int = ...) -> BoundarySampleQuery[Any, D, ItemT, P, Q]: ...
 
 @overload
 def bind(spec: IndexSpec[SamplingPrimitive[H, D, ItemT, P, CH]],
-    measure: None, region: RegionOps[Q, P], *,
+    measure: None, region: RegionOps[Q, P], *, arithmetic: Arithmetic = FP32,
     block_dim: int = ...) -> BoundarySampleQuery[H, D, ItemT, P, Q]: ...
 
 @overload
 def bind(spec: IndexSpec[SamplingDevicePrimitive[D, ItemT, P, CH]],
-    measure: None, region: RegionOps[Q, P], *,
+    measure: None, region: RegionOps[Q, P], *, arithmetic: Arithmetic = FP32,
     block_dim: int = ...) -> BoundarySampleQuery[Any, D, ItemT, P, Q]: ...

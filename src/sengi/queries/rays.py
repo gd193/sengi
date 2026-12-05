@@ -9,6 +9,7 @@ from jax.typing import ArrayLike
 import warp as wp
 from warp.types import type_size_in_bytes, types_equal
 
+from sengi.util.precision import Arithmetic, FP32, normalize_arithmetic
 from sengi.queries.domain import RAY, RAY_ITERATOR, RayIteratorOps
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query
 from sengi.jax.ffi import flatten_vector_queries
@@ -109,23 +110,24 @@ class RayQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, ModeT]
         return result
 
 
-def bind(spec, mode="first", *, ops=None, exclude=False,
+def bind(spec, mode="first", *, arithmetic: Arithmetic = FP32, ops=None, exclude=False,
                    stack_capacity=STACK_CAPACITY, block_dim=128, group_leaves=None):
+    arithmetic = normalize_arithmetic(arithmetic)
     primitive = spec.primitive
     if mode not in ("first", "any", "count", "all"):
         raise ValueError("ray mode must be first, any, count, or all")
     if mode in ("first", "any"):
-        ops = resolve_capability(primitive, RAY, ops, alternative=RAY_ITERATOR)
+        ops = resolve_capability(primitive, RAY, ops, arithmetic=arithmetic, alternative=RAY_ITERATOR)
     else:
-        ops = resolve_capability(primitive, RAY_ITERATOR, ops, alternative=RAY)
+        ops = resolve_capability(primitive, RAY_ITERATOR, ops, arithmetic=arithmetic, alternative=RAY)
     if group_leaves is None:
         group_leaves = mode == "first" and resolve_traversal_hints(primitive).grouped_leaves
-    return _make_ray_query(primitive, mode, ops, exclude, stack_capacity, block_dim,
+    return _make_ray_query(primitive, arithmetic, mode, ops, exclude, stack_capacity, block_dim,
                            bool(group_leaves))
 
 
 @cache_query
-def _make_ray_query(primitive, mode, ops, exclude, stack_capacity, block_dim, group_leaves):
+def _make_ray_query(primitive, arithmetic, mode, ops, exclude, stack_capacity, block_dim, group_leaves):
     if not 1 <= stack_capacity <= STACK_CAPACITY or not 1 <= block_dim <= 1024:
         raise ValueError("invalid stack capacity or block dimension")
     exclusion, half_open = exclude or mode in ("count", "all"), mode in ("count", "all")
@@ -343,7 +345,7 @@ def _make_ray_query(primitive, mode, ops, exclude, stack_capacity, block_dim, gr
     body = [f"wp.static(ray_query)(i, read_origins(origins, i), read_directions(directions, i), read_minimum(minimum, i), read_maximum(maximum, i), {excluded}, "
             f"tree, geometry, {times}, {faces}, out_count, out_status)"]
     return bind_query(RayQuery, "ray_kernel", primitive, inputs, outputs, body,
-                      {"ray_query": ray_query}, block_dim, abi=TRAVERSAL_ABI, device=device, mode=mode, exclusion=exclusion,
+                      {"ray_query": ray_query}, block_dim, abi=TRAVERSAL_ABI, arithmetic=arithmetic, device=device, mode=mode, exclusion=exclusion,
                       native_providers=(ops, ray_box),
                       components=(("mode", mode), ("ray_box", ray_box.name),
                                   ("scheduling", "grouped" if group_leaves else "flat"),

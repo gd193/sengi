@@ -9,6 +9,7 @@ import pytest
 
 wp = pytest.importorskip("warp")
 
+from sengi.util.precision import FP32
 from sengi import bvh
 from sengi.boundary.prepare import prepare_boundary
 from sengi.boundary.data import BoundaryPreparationOps, FeatureSchema, SilhouetteFeatureOps
@@ -73,7 +74,7 @@ def test_custom_build_packs_extra_arrays_and_classifies():
         return features
 
     builtin = primitive.silhouette_features
-    measure = MeasureOps(primitive.measure.sample, weights=lambda core: core.required_extra)
+    measure = MeasureOps(primitive.measure.specialize(FP32).sample, weights=lambda core: core.required_extra)
     preparation = BoundaryPreparationOps(prepare, pack)
     schema = FeatureSchema(lambda meta: meta.extra, lambda meta: meta.extra, lambda meta: meta.extra,
                            builtin.schema.offset_at, builtin.schema.count_at, builtin.schema.reference_at,

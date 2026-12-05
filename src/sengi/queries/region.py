@@ -5,8 +5,9 @@ from typing import Any, Generic, Protocol, TypeVar, runtime_checkable
 
 import warp as wp
 
+from sengi.util.precision import Arithmetic, FP32, normalize_arithmetic
 from sengi.util.headers import NativeHeaders, resolve_native_headers
-from sengi.warp.contracts import Capability, DevicePrimitiveSpec, PrimitiveSpec, WarpFunction, make_struct, resolve_capability
+from sengi.warp.contracts import CapabilityFamily, Capability, DevicePrimitiveSpec, PrimitiveSpec, WarpFunction, make_struct, resolve_capability
 from sengi.jax.ffi import flatten_vector_queries
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query
 from sengi.geometry.boxes import boxes_overlap
@@ -40,16 +41,16 @@ P = TypeVar("P")
 @runtime_checkable
 class _HasRegion(Protocol):
     @property
-    def region(self) -> RegionIntersectionPolicy[Any]: ...
+    def region(self) -> CapabilityFamily[RegionIntersectionPolicy[Any]]: ...
 
 
-REGION = Capability(_HasRegion, lambda provider: provider.region, RegionIntersectionPolicy)
+REGION = Capability(_HasRegion, lambda provider: provider.region, RegionIntersectionPolicy, specialized=True)
 
 
 @runtime_checkable
 class RegionDevicePrimitive(DevicePrimitiveSpec[D, I, P], Protocol[D, I, P]):
     @property
-    def region(self) -> RegionIntersectionPolicy[D]: ...
+    def region(self) -> CapabilityFamily[RegionIntersectionPolicy[D]]: ...
 
 
 class RegionPrimitive(PrimitiveSpec[H, D, I, P], RegionDevicePrimitive[D, I, P],
@@ -72,20 +73,21 @@ class RegionQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, PointT]):
         return result, status
 
 
-def bind(spec, policy: RegionIntersectionPolicy | None = None, *, mode="any", count_limit=None,
+def bind(spec, policy: RegionIntersectionPolicy | None = None, *, arithmetic: Arithmetic = FP32, mode="any", count_limit=None,
                 stack_capacity=STACK_CAPACITY, block_dim=256):
     """Count exact hits or test for any exact hit; a limit returns a saturated count."""
+    arithmetic = normalize_arithmetic(arithmetic)
     primitive = spec.primitive
     if mode not in ("any", "count"):
         raise ValueError("mode must be 'any' or 'count'")
     if count_limit is not None and (mode != "count" or type(count_limit) is not int or not 1 <= count_limit <= 2147483647):
         raise ValueError("count_limit requires count mode and a positive static int32 integer")
-    policy = resolve_capability(primitive, REGION, policy)
-    return _make_region(primitive, policy, mode, count_limit, stack_capacity, block_dim)
+    policy = resolve_capability(primitive, REGION, policy, arithmetic=arithmetic)
+    return _make_region(primitive, arithmetic, policy, mode, count_limit, stack_capacity, block_dim)
 
 
 @cache_query
-def _make_region(primitive, policy, mode, count_limit, stack_capacity, block_dim):
+def _make_region(primitive, arithmetic, policy, mode, count_limit, stack_capacity, block_dim):
     if not 1 <= stack_capacity <= STACK_CAPACITY or not 1 <= block_dim <= 1024:
         raise ValueError("invalid stack capacity or block dimension")
     Vec, Geometry = primitive.space.point_type, primitive.data_type
@@ -134,7 +136,7 @@ def _make_region(primitive, policy, mode, count_limit, stack_capacity, block_dim
     body = ["result, status = wp.static(region)(read_lower(lower, i), read_upper(upper, i), tree, geometry)",
             "store_array(out_result, i, result)", "store_array(out_status, i, status)"]
     return bind_query(RegionQuery, "region_kernel", primitive, inputs, outputs, body,
-                      {"region": region}, block_dim, abi=TRAVERSAL_ABI, device=region, mode=mode,
+                      {"region": region}, block_dim, abi=TRAVERSAL_ABI, arithmetic=arithmetic, device=region, mode=mode,
                       native_providers=(policy,),
                       components=(("intersection", "exact_policy"), ("result", mode),
                                   ("deferred", "packed_metadata"), ("scheduling", "grouped")))

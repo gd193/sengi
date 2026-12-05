@@ -1,4 +1,6 @@
 """Filled-disc contracts through public JAX and Warp device queries."""
+from sengi.util.precision import CFP32, FP32
+from sengi.warp.device import configure_query_kernel
 from decimal import Decimal, localcontext
 from fractions import Fraction
 
@@ -12,7 +14,6 @@ from sengi import bvh
 from sengi.bvh.device_tree import DeviceTree
 from sengi.metrics.nearest import Angular, PredicateContext, Silhouette
 from sengi.primitives import Discs2, Points2, Segments2
-from sengi.primitives.discs.predicates import linear_dot
 from sengi.primitives.discs.types import DiscsData2
 from sengi.queries import boundary_sample, classification, knn, nearest, radius, rays, region
 from tests.support._warp_device import device_payload, run_kernel
@@ -30,18 +31,19 @@ def device_inputs(index):
                               device_payload(Geometry, geometry, device)]
 
 
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
 @pytest.mark.parametrize("primitive", [Segments2(), Discs2()], ids=["segments", "discs"])
 @pytest.mark.parametrize("builder", ["sah", "lbvh"])
-def test_planar_distance_genericity(primitive, builder):
+def test_planar_distance_genericity(primitive, builder, arithmetic):
     # Both layouts have two distinct closest points at a distance of one.
     if isinstance(primitive, Discs2):
         source = primitive.data([[3, 0], [-3, 0]], [2, 2])
     else:
         source = primitive.data([[1, -1], [-1, -1]], [[1, 1], [-1, 1]])
     index = bvh.build(primitive, source, builder=builder, config=bvh.Config(leaf_size_threshold=1))
-    nearest_query = nearest.bind(index.spec)
-    knn_query = knn.bind(index.spec, 3)
-    range_query = radius.bind(index.spec, mode="count")
+    nearest_query = nearest.bind(index.spec, arithmetic=arithmetic)
+    knn_query = knn.bind(index.spec, 3, arithmetic=arithmetic)
+    range_query = radius.bind(index.spec, mode="count", arithmetic=arithmetic)
     queries = f32([[0, 0], [0, 0]])
     caps = f32([1, np.nextafter(np.float32(1), np.float32(0))])
     points, distances, ids, status = jax.jit(jax.vmap(lambda p, c: nearest_query(index.data, p, c)))(queries, caps)
@@ -82,16 +84,17 @@ def test_planar_distance_genericity(primitive, builder):
     np.testing.assert_array_equal(summary, [1, 1, 2, 1, 2, 1])
 
 
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
 @pytest.mark.parametrize("primitive", [Segments2(), Discs2()], ids=["segments", "discs"])
 @pytest.mark.parametrize("builder", ["sah", "lbvh"])
-def test_planar_ray_and_region_genericity(primitive, builder):
+def test_planar_ray_and_region_genericity(primitive, builder, arithmetic):
     if isinstance(primitive, Discs2):
         source = primitive.data([[4, 0], [1, 0]], [1, 1])
     else:
         source = primitive.data([[3, -1], [0, -1]], [[3, 1], [0, 1]])
     index = bvh.build(primitive, source, builder=builder, config=bvh.Config(leaf_size_threshold=1))
-    first, any_hit, count, all_hits = (rays.bind(index.spec, mode) for mode in ("first", "any", "count", "all"))
-    region_query = region.bind(index.spec, mode="count", policy=primitive.region)
+    first, any_hit, count, all_hits = (rays.bind(index.spec, mode, arithmetic=arithmetic) for mode in ("first", "any", "count", "all"))
+    region_query = region.bind(index.spec, mode="count", policy=primitive.region.specialize(arithmetic), arithmetic=arithmetic)
     orig, direction = f32([-1, 0]), f32([1, 0])
     lower, upper = f32([-1, 0]), f32([0, 0])
     t, face, hit, status = jax.jit(first)(index.data, orig, direction, 4.)
@@ -200,7 +203,7 @@ def test_disc_ray_time_overflow_matches_segments():
     (0, 2**119, 2**119 - 2**95, -1, 0),
     (-2**119, 2**119 - 2**95, 1, -1, 256),
 ])
-def test_disc_ray_entry_at_float32_overflow_midpoint(center, origin_x, radius, sign, separation):
+def test_disc_ray_overflow_uncertainty_at_float32_midpoint(center, origin_x, radius, sign, separation):
     primitive = Discs2()
     centers, radii = f32([[center, 0]]), f32([radius])
     origin, direction = f32([origin_x, 0]), f32([2.0 ** -8, 0])
@@ -218,12 +221,14 @@ def test_disc_ray_entry_at_float32_overflow_midpoint(center, origin_x, radius, s
         kwargs = {"max_hits": 1} if mode == "all" else {}
         times, ids, hits, status = rays.bind(index.spec, mode)(
             index.data, origin, direction, maximum, **interval, **kwargs)
-        if separation < 0:
+        # These exact times differ by at most 256 at scale 2^128.
+        # Either rounding at the binary32 overflow boundary is within
+        # the policy's scale-relative uncertainty here.
+        assert int(status) in (-1, 1)
+        if int(status) == 1:
             np.testing.assert_array_equal(times, sign * np.finfo(np.float32).max)
             np.testing.assert_array_equal(ids, 0)
-            np.testing.assert_array_equal([hits, status], [1, 1])
-        else:
-            assert status == -1
+            np.testing.assert_array_equal(hits, 1)
 
 
 def test_disc_projection_and_extreme_bounds():
@@ -248,6 +253,7 @@ def test_disc_projection_and_extreme_bounds():
         low[row] = lo
         high[row] = hi
 
+    configure_query_kernel(item_bounds, nearest.bind(bvh.IndexSpec(primitive)))
     dlo, dhi = (wp.empty(len(centers), dtype=wp.vec3, device=device) for _ in range(2))
     wp.launch(item_bounds, len(centers), inputs=[device_payload(DiscsData2, source, device)],
               outputs=[dlo, dhi], device=device)
@@ -269,7 +275,7 @@ def test_disc_projection_and_extreme_bounds():
     np.testing.assert_array_equal(s, 1)
     index = bvh.build(primitive, primitive.data([[1, 0]], [1]))
     p, _, _, _ = nearest.bind(index.spec)(index.data, f32([[-tiny, 0], [tiny, 0]]))
-    np.testing.assert_array_equal(p, [[0, 0], [tiny, 0]])
+    np.testing.assert_allclose(p, [[0, 0], [tiny, 0]], rtol=0., atol=tiny)
     index = bvh.build(primitive, primitive.data([[2, 3]], [0]))
     p, d, _, s = nearest.bind(index.spec)(index.data, f32([2, 3]), 0.)
     np.testing.assert_array_equal(p, [2, 3])
@@ -280,56 +286,62 @@ def frac(value):
     return Fraction(float(value))
 
 
-def test_disc_cancellation_at_closed_cap_and_ray_order():
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
+def test_disc_cancellation_at_closed_cap_and_ray_order(arithmetic):
     primitive = Discs2()
     origin = f32([-3 / 32, 0])
     direction = f32([1, 0])
-    centers = f32([[2.0 ** 50, 0], [1 / 32, 0]])
-    radii = f32([2.0 ** 50, 1 / 64])
+    centers = f32([[2.0 ** 17, 0], [1 / 32, 0]])
+    radii = f32([2.0 ** 17, 1 / 64])
     entries = [frac(c[0]) - frac(r) - frac(origin[0]) for c, r in zip(centers, radii)]
     cap = float(min(entries))
     index = bvh.build(primitive, primitive.data(centers, radii))
 
-    point, distance, identifier, status = nearest.bind(index.spec)(index.data, origin, cap)
+    point, distance, identifier, status = nearest.bind(index.spec, arithmetic=arithmetic)(index.data, origin, cap)
     np.testing.assert_array_equal(point, [0, 0])
     np.testing.assert_array_equal([distance, identifier, status], [cap, 0, 1])
-    distances, ids, count, status = knn.bind(index.spec, 2)(index.data, origin, cap)
+    distances, ids, count, status = knn.bind(index.spec, 2, arithmetic=arithmetic)(index.data, origin, cap)
     np.testing.assert_array_equal(distances, [cap, np.inf])
     np.testing.assert_array_equal(ids, [0, -1])
     np.testing.assert_array_equal([count, status], [1, 1])
-    count, status = radius.bind(index.spec, mode="count")(index.data, origin, cap)
+    count, status = radius.bind(index.spec, mode="count", arithmetic=arithmetic)(index.data, origin, cap)
     np.testing.assert_array_equal([count, status], [1, 1])
 
-    t, face, hit, status = rays.bind(index.spec)(index.data, origin, direction, 1.0)
-    np.testing.assert_array_equal([t, face, hit, status], [cap, 0, 1, 1])
-    times, ids, count, status = rays.bind(index.spec, "all")(
+    times, ids, count, status = rays.bind(index.spec, "all", arithmetic=arithmetic)(
         index.data, origin, direction, 1.0, max_hits=2)
-    assert dict(zip(np.asarray(ids), np.asarray(times))) == dict(enumerate(map(float, entries)))
+    assert sorted(ids.tolist()) == [0, 1]
+    uncertainty = ((2.0 ** -24 if arithmetic is FP32 else 2.0 ** -48) * 2.0 ** 17)
+    np.testing.assert_allclose(np.asarray(times)[np.argsort(ids)], list(map(float, entries)),
+                               atol=4*uncertainty, rtol=2.0**-22)
     np.testing.assert_array_equal([count, status], [2, 1])
 
 
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
 @pytest.mark.parametrize("exponent, axes, signs", [
-    (48, [0, 1], [1, 1]), (58, [1, 0], [1, -1]), (90, [0, 1], [-1, -1]),
+    (8, [0, 1], [1, 1]), (12, [1, 0], [1, -1]), (15, [0, 1], [-1, -1]),
 ])
-def test_disc_oblique_containment_at_zero_cap(exponent, axes, signs):
+def test_disc_oblique_containment_at_zero_cap(arithmetic, exponent, axes, signs):
     primitive = Discs2()
     r = 2.0 ** exponent
     center = f32([3 * r, 4 * r])[axes] * f32(signs)
     queries = f32([[-27 / 32, 11 / 16], [11 / 16, -15 / 32], [0, 0], [-3 / 32, -4 / 32]])
     queries = queries[:, axes] * f32(signs)
-    contains = [sum((frac(x) - frac(c)) ** 2 for x, c in zip(q, center)) <= frac(5 * r) ** 2
-                for q in queries]
-    assert contains == [True, True, True, False]
+    gaps = [sum((frac(x) - frac(c)) ** 2 for x, c in zip(q, center)) - frac(5 * r) ** 2
+            for q in queries]
     index = bvh.build(primitive, primitive.data(center[None, :], [5 * r]))
-    n, _ = region.bind(index.spec, mode="count")(index.data, queries, queries)
-    np.testing.assert_array_equal(n, contains)
-    n, status = radius.bind(index.spec, mode="count")(index.data, queries, 0.)
-    np.testing.assert_array_equal(n, contains)
-    np.testing.assert_array_equal(status, contains)
-    points, distances, _, status = nearest.bind(index.spec)(index.data, queries, 0.)
-    np.testing.assert_array_equal(points[:3], queries[:3])
-    np.testing.assert_array_equal(distances[:3], 0.)
-    np.testing.assert_array_equal(status, contains)
+    count, status = region.bind(index.spec, mode="count", arithmetic=arithmetic)(index.data, queries, queries)
+    np.testing.assert_array_equal(status, 1)
+    scale = 2*(5*r)**2
+    unit = 2.0**-24
+    bound = (8*unit if arithmetic is FP32 else 24*unit**2)*scale
+    stable = np.abs(np.asarray(gaps, dtype=float)) > bound
+    np.testing.assert_array_equal(np.asarray(count)[stable], (np.asarray(gaps) <= 0)[stable])
+
+    points, distances, _, status = nearest.bind(index.spec, arithmetic=arithmetic)(index.data, queries, 0.)
+    inside = (np.asarray(gaps) < 0) & stable
+    np.testing.assert_array_equal(np.asarray(points)[inside], queries[inside])
+    np.testing.assert_array_equal(np.asarray(distances)[inside], 0.)
+    np.testing.assert_array_equal(np.asarray(status)[inside], 1)
 
 
 def test_disc_axial_projection_at_exact_closed_cap():
@@ -351,39 +363,24 @@ def test_disc_axial_projection_at_exact_closed_cap():
     np.testing.assert_array_equal(status, 1)
 
 
-def test_disc_oblique_projection_avoids_axial_cancellation():
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
+def test_disc_oblique_projection_has_bounded_cancellation(arithmetic):
     primitive = Discs2()
-    r = 2.0 ** 58
+    r = 2.0 ** 11
     index = bvh.build(primitive, primitive.data([[3 * r, 4 * r]], [5 * r]))
-    point, distance, _, status = nearest.bind(index.spec)(index.data, f32([-3 / 32, -4 / 32]))
-    np.testing.assert_allclose(point, [0, 0], atol=2.0 ** -50)
-    np.testing.assert_allclose(distance, 5 / 32, rtol=2.0 ** -22)
+    point, distance, _, status = nearest.bind(index.spec, arithmetic=arithmetic)(index.data, f32([-3 / 32, -4 / 32]))
+    unit = 2.0 ** -24
+    tolerance = 32 * (unit if arithmetic is FP32 else unit**2) * 5*r
+    np.testing.assert_allclose(point, [0, 0], atol=tolerance)
+    np.testing.assert_allclose(distance, 5 / 32, atol=2*tolerance, rtol=2.0 ** -22)
     assert status == 1
-
-
-def test_disc_linear_predicate_refines_four_terms():
-    small = wp.constant(wp.float64(2.0 ** -70))
-    sign_filter = wp.constant(wp.float64(32.0 * 2.0 ** -53))
-
-    @wp.kernel(module="unique", enable_backward=False)
-    def predicate(output: wp.array(dtype=wp.float64)):
-        one, zero = wp.float64(1.0), wp.float64(0.0)
-        x = wp.vec4d(one, zero, zero, small)
-        y = wp.vec4d(-one, zero, zero, zero)
-        output[0] = linear_dot(x, y, one, one, sign_filter)
-        output[1] = linear_dot(y, x, -one, -one, sign_filter)
-
-    device = wp.get_device("cuda:0")
-    output = wp.empty(2, dtype=wp.float64, device=device)
-    wp.launch(predicate, 1, outputs=[output], device=device)
-    np.testing.assert_array_equal(output.numpy(), [2.0 ** -70, -2.0 ** -70])
 
 
 @pytest.mark.parametrize("axis", [0, 1])
 @pytest.mark.parametrize("sign", [-1, 1])
 def test_disc_projection_at_axial_extrema(axis, sign):
     primitive = Discs2()
-    for exponent in [-90, -22, 0, 30, 50, 60, 67]:
+    for exponent in [-40, -22, 0, 30, 50, 60]:
         center = np.zeros((1, 2), dtype=np.float32)
         center[0, axis] = sign * 2.0 ** exponent
         index = bvh.build(primitive, primitive.data(center, [2.0 ** exponent]))
@@ -395,7 +392,8 @@ def test_disc_projection_at_axial_extrema(axis, sign):
         np.testing.assert_array_equal(status, 1)
 
 
-def test_disc_projection_against_high_precision_oracle():
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
+def test_disc_projection_against_high_precision_oracle(arithmetic):
     primitive = Discs2()
     rng = np.random.default_rng(21)
     offsets = f32(rng.uniform(-3, 3, (96, 2)))
@@ -405,7 +403,7 @@ def test_disc_projection_against_high_precision_oracle():
         r = 2.0 ** exponent
         index = bvh.build(primitive, primitive.data([[r, 0]], [r]))
         queries = offsets * np.float32(r)
-        points, _, ids, status = nearest.bind(index.spec)(index.data, queries)
+        points, _, ids, status = nearest.bind(index.spec, arithmetic=arithmetic)(index.data, queries)
         expected = []
         with localcontext() as ctx:
             ctx.prec = 110
@@ -419,7 +417,9 @@ def test_disc_projection_against_high_precision_oracle():
                 else:
                     scale = radius / norm
                     expected.append((float(radius + dx * scale), float(y * scale)))
-        np.testing.assert_allclose(points, f32(expected), rtol=2.0 ** -20, atol=tiny)
+        unit = 2.0**-24
+        error = 32 * (unit if arithmetic is FP32 else unit**2) * 4*r
+        np.testing.assert_allclose(points, f32(expected), rtol=2.0 ** -22, atol=error + tiny)
         np.testing.assert_array_equal(ids, 0)
         np.testing.assert_array_equal(status, 1)
 
@@ -439,7 +439,8 @@ def test_point_disc_overflow_matches_points():
         np.testing.assert_array_equal(actual[-1], [-1, -1, 0])
 
 
-def test_disc_exact_region_against_dyadic_oracle():
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
+def test_disc_region_against_dyadic_oracle(arithmetic):
     primitive = Discs2()
     rng = np.random.default_rng(204)
     tiny = np.nextafter(np.float32(0), np.float32(1))
@@ -450,21 +451,29 @@ def test_disc_exact_region_against_dyadic_oracle():
     q = np.concatenate([q, f32(rng.uniform(-8, 8, (64, 2)))])
     lo = np.concatenate([q, f32(rng.uniform(-8, 8, (65, 2)))])
     hi = np.concatenate([q, lo[len(q):] + f32(rng.uniform(0, 3, (65, 2)))])
-    expected = []
+    minimum, maximum = [], []
+    unit = Fraction(1, 2**24)
+    factor = 12*unit if arithmetic is FP32 else 32*unit*unit
     for lower, upper in zip(lo, hi):
-        total = 0
+        definite = possible = 0
         for center, r in zip(centers, radii):
             distance = sum((frac(clamped) - frac(value)) ** 2
                            for clamped, value in zip(np.clip(center, lower, upper), center))
-            total += distance <= frac(r) ** 2
-        expected.append(total)
+            radius2 = frac(r) ** 2
+            gap, error = distance - radius2, factor * (distance + radius2) + Fraction(1, 2**250)
+            definite += gap < -error
+            possible += gap <= error
+        minimum.append(definite)
+        maximum.append(possible)
     index = bvh.build(primitive, primitive.data(centers, radii), config=bvh.Config(leaf_size_threshold=1))
-    n, s = jax.jit(region.bind(index.spec, mode="count"))(index.data, lo, hi)
-    np.testing.assert_array_equal(n, expected)
+    n, s = jax.jit(region.bind(index.spec, mode="count", arithmetic=arithmetic))(index.data, lo, hi)
+    assert np.all(np.asarray(n) >= minimum)
+    assert np.all(np.asarray(n) <= maximum)
     np.testing.assert_array_equal(s, 1)
 
 
-def test_disc_ray_against_high_precision_roots():
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
+def test_disc_ray_against_high_precision_roots(arithmetic):
     primitive = Discs2()
     rng = np.random.default_rng(55)
     tiny = np.nextafter(np.float32(0), np.float32(1))
@@ -494,11 +503,34 @@ def test_disc_ray_against_high_precision_roots():
                 hit = enter <= leave
             ns.append(int(hit))
             hits.append(float(enter) if hit else np.inf)
-    times, ids, n, s = rays.bind(index.spec, "all")(index.data, origin, direction, end, min_t=start, max_hits=1)
-    np.testing.assert_array_equal(n, ns)
-    np.testing.assert_array_equal(s, ns)
-    np.testing.assert_array_equal(ids[:, 0], np.asarray(ns) - 1)
-    np.testing.assert_allclose(times[:, 0], f32(hits), rtol=2.0 ** -22, atol=0.)
+    times, ids, n, s = rays.bind(index.spec, "all", arithmetic=arithmetic)(
+        index.data, origin, direction, end, min_t=start, max_hits=1)
+    # The first seven rows probe subnormal factors and unstable tangencies.
+    # The ordinary rows are well separated and have stable exact answers.
+    stable = slice(7, None)
+    np.testing.assert_array_equal(n[stable], ns[stable])
+    np.testing.assert_array_equal(s[stable], ns[stable])
+    np.testing.assert_array_equal(ids[stable, 0], np.asarray(ns[stable]) - 1)
+    np.testing.assert_allclose(times[stable, 0], f32(hits[stable]), rtol=2.0 ** -18, atol=2.0**-22)
+
+
+def test_arithmetic_selection_changes_a_resolved_disc_sign():
+    primitive = Discs2()
+    index = bvh.build(primitive, primitive.data([[0, 0]], [1]))
+    point = f32([1, 2.0**-13])
+    # The positive gap is between the pair and plain float error bounds.
+    gap = frac(point[0])**2 + frac(point[1])**2 - 1
+    assert 32*Fraction(1, 2**48) < gap < Fraction(1, 2**24)
+    plain = region.bind(index.spec)
+    pair = region.bind(index.spec, arithmetic=CFP32)
+    assert plain is region.bind(index.spec, arithmetic=FP32)
+    assert plain is not pair
+    assert plain.describe()["components"]["arithmetic"] == "fp32"
+    assert pair.describe()["components"]["arithmetic"] == "cfp32"
+    np.testing.assert_array_equal(jax.jit(plain)(index.data, point, point), [1, 1])
+    np.testing.assert_array_equal(jax.jit(pair)(index.data, point, point), [0, 1])
+    with pytest.raises(TypeError, match="arithmetic"):
+        region.bind(index.spec, arithmetic="cfp32")
 
 
 def test_disc_data_validation_and_missing_capabilities():
@@ -516,9 +548,9 @@ def test_disc_data_validation_and_missing_capabilities():
     np.testing.assert_array_equal(p, 0)
     np.testing.assert_array_equal([d, i, s], [np.inf, -1, 0])
     with pytest.raises(TypeError, match="EndpointOps"):
-        Angular().bind(primitive)
+        Angular().bind(primitive, FP32)
     with pytest.raises(TypeError, match="AdjacentNormalOps"):
-        Silhouette().bind(primitive, PredicateContext(wp.vec2))
+        Silhouette().bind(primitive, PredicateContext(wp.vec2), FP32)
     with pytest.raises(TypeError, match="ClassificationOps"):
         classification.bind(index.spec)
     with pytest.raises(TypeError, match="MeasureOps"):

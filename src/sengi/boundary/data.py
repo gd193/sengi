@@ -6,6 +6,7 @@ import jax
 from jax.typing import ArrayLike
 import warp as wp
 
+from sengi.util.precision import Arithmetic
 from sengi.warp.contracts import Capability, DeviceArray, DevicePrimitiveSpec, PrimitiveSpec, WarpFunction, as_warp_function, warp_struct
 from sengi.bvh.index import DeviceIndexSpec, IndexData
 from sengi.metrics.nearest import PredicateContext
@@ -123,7 +124,7 @@ class FeatureSchema(Generic[FH, FD]):
 
 @runtime_checkable
 class FeaturePredicate(NativeHeaderProvider, Protocol[PredicatePrimitive, FI]):
-    def bind(self, primitive: PredicatePrimitive, context: PredicateContext[Q]) -> WarpFunction[[Q, FI], bool]: ...
+    def bind(self, primitive: PredicatePrimitive, context: PredicateContext[Q], arithmetic: Arithmetic) -> WarpFunction[[Q, FI], bool]: ...
 
 
 def _validate_feature_predicate(predicate):

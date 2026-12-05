@@ -7,6 +7,7 @@ import warp as wp
 
 from sengi.geometry.surface import sah_measure2, sah_measure3
 from sengi.util import morton
+from sengi.util.precision import FP32
 from sengi.warp.contracts import (
     DirectRayBox, PointPair, PreparedRayBox, Ray, WarpType, as_warp_function, warp_func,
 )
@@ -16,7 +17,7 @@ from sengi.util.headers import NativeHeaders, package_headers
 _SPACE_HEADERS = package_headers(
     "geometry", "rays.h", "box_distance.h",
     dependencies=("geometry/native/rounding.h", "geometry/native/scalars.h"),
-)
+).merged(FP32.native)
 _SPACE_NATIVE = _SPACE_HEADERS.merged(morton.native)
 
 _PAIR2 = cast(WarpType[PointPair], wp.types.matrix((2, 2), wp.float32))
@@ -59,12 +60,17 @@ def _pair_row3(pair: _PAIR3, row: int) -> wp.vec3:
     return wp.vec3(pair[row, 0], pair[row, 1], pair[row, 2])
 
 
+@wp.func_native("return bvh::ray_shear(direction);")
+def _ray_shear(direction: wp.vec3) -> wp.vec2: ...
+
+
 @warp_func
 def _prepare_ray(origin: wp.vec3, direction: wp.vec3, components: wp.vec3) -> Ray:
     ray = Ray()
     ray.origin = origin
     ray.direction = direction
-    ray.fast = wp.min(wp.abs(components)) >= 1.e-20
+    magnitudes = wp.abs(components)
+    ray.fast = wp.min(magnitudes) >= 1.e-20 and wp.max(magnitudes) <= 8.507059173023462e37
     if ray.fast:
         ray.inverse = wp.cw_div(wp.vec3(1.0), components)
     ax, ay, az = wp.abs(direction[0]), wp.abs(direction[1]), wp.abs(direction[2])
@@ -83,7 +89,7 @@ def _prepare_ray(origin: wp.vec3, direction: wp.vec3, components: wp.vec3) -> Ra
         ray.frame_origin = wp.vec3(origin[1], origin[2], origin[0])
         ray.frame_direction = wp.vec3(direction[1], direction[2], direction[0])
     frame = ray.frame_direction
-    ray.shear = wp.vec2(frame[0] / frame[2], frame[1] / frame[2])
+    ray.shear = _ray_shear(frame)
     return ray
 
 
@@ -133,38 +139,12 @@ def _first_ray_needs_fallback(inverse: wp.vec3) -> bool:
     return wp.isnan(inverse[0])
 
 
-@warp_func
-def _box_score2(query: wp.vec2, lower: wp.vec3, upper: wp.vec3) -> float:
-    x = wp.min(wp.max(query[0], lower[0]), upper[0])-query[0]
-    y = wp.min(wp.max(query[1], lower[1]), upper[1])-query[1]
-    return x*x+y*y
-
-
-@warp_func
-def _box_score3(query: wp.vec3, lower: wp.vec3, upper: wp.vec3) -> float:
-    score = _box_score2(_project2(query), lower, upper)
-    z = wp.min(wp.max(query[2], lower[2]), upper[2])-query[2]
-    return score+z*z
-
-
 @wp.func_native("return bvh::conservative_box_score(query, lower, upper);")
 def _conservative_box_score2(query: wp.vec2, lower: wp.vec3, upper: wp.vec3) -> float: ...
 
 
 @wp.func_native("return bvh::conservative_box_score(query, lower, upper);")
 def _conservative_box_score3(query: wp.vec3, lower: wp.vec3, upper: wp.vec3) -> float: ...
-
-
-def _box_distance_sq(Vec, axes):
-    @warp_func
-    def distance_sq(query: Vec, lower: wp.vec3, upper: wp.vec3) -> float:
-        distance2 = float(0.0)
-        for axis in range(wp.static(axes)):
-            delta = wp.max(wp.max(lower[axis]-query[axis], 0.0), query[axis]-upper[axis])
-            distance2 += delta*delta
-        return distance2
-
-    return distance_sq
 
 
 def _positive_x_ray(Vec, axes):
@@ -199,8 +179,6 @@ class Space2:
     valid_ray = as_warp_function(_valid_ray2)
     conservative_box_score = as_warp_function(_conservative_box_score2)
     # Use the directed score for both Euclidean candidate paths in this space.
-    box_score = conservative_box_score
-    box_distance_sq = _box_distance_sq(wp.vec2, 2)
     positive_x_ray_overlaps_box = _positive_x_ray(wp.vec2, 2)
     native: NativeHeaders = _SPACE_NATIVE
     sah_measure_for = staticmethod(sah_measure2)
@@ -234,9 +212,7 @@ class Space3:
         _first_ray_needs_fallback, as_warp_function(_first_ray_box), ray_box.intersect, native=_SPACE_HEADERS,
     )
     valid_ray = as_warp_function(_valid_ray3)
-    box_score = _box_score3
     conservative_box_score = as_warp_function(_conservative_box_score3)
-    box_distance_sq = _box_distance_sq(wp.vec3, 3)
     positive_x_ray_overlaps_box = _positive_x_ray(wp.vec3, 3)
     native: NativeHeaders = _SPACE_NATIVE
     sah_measure_for = staticmethod(sah_measure3)

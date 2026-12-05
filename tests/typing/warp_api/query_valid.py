@@ -1,4 +1,5 @@
 """All query families retain concrete third-party callback and payload types."""
+from sengi.util.precision import Arithmetic, FP32
 from dataclasses import dataclass
 from typing import Any, assert_type
 
@@ -53,7 +54,7 @@ region: RegionOps[float, wp.vec3] = RegionOps(float, (), region_valid, region_ov
 primitive = ExternalPoints()
 
 
-assert_type(Triangles3().measure, MeasureOps[TriangleItem3, wp.vec3, BoundaryCoreData])
+assert_type(Triangles3().measure.specialize(FP32), MeasureOps[TriangleItem3, wp.vec3, BoundaryCoreData])
 ray = bind_rays(bvh.IndexSpec(primitive), ops=single)
 stateful_ray = bind_rays(bvh.IndexSpec(primitive), "all", ops=multiple)
 classify = bind_classification(bvh.IndexSpec(primitive), classification, metadata_host_type=MetadataArrays)
@@ -103,25 +104,25 @@ class GeometryRobinMetric:
     native = None
 
     def bind_robin(
-        self, primitive: RobinGeometryDevicePrimitive[SegmentsData2, SegmentItem2, wp.vec2, BoundaryCore, SilhouetteMeta],
+        self, primitive: RobinGeometryDevicePrimitive[SegmentsData2, SegmentItem2, wp.vec2, BoundaryCore, SilhouetteMeta], arithmetic: Arithmetic,
     ) -> RobinOps[wp.vec2, SegmentsData2, SegmentItem2, BoundaryCore, SilhouetteMeta]:
-        return Euclidean().bind_robin(Segments2())
+        return Euclidean().bind_robin(Segments2(), arithmetic)
 
 
 class EuclideanGeometryRobinMetric:
     native = None
 
     def bind_robin(
-        self, primitive: EuclideanRobinPrimitive[SegmentsData2, SegmentItem2, wp.vec2, wp.vec2, BoundaryCore, SilhouetteMeta],
+        self, primitive: EuclideanRobinPrimitive[SegmentsData2, SegmentItem2, wp.vec2, wp.vec2, BoundaryCore, SilhouetteMeta], arithmetic: Arithmetic,
     ) -> RobinOps[wp.vec2, SegmentsData2, SegmentItem2, BoundaryCore, SilhouetteMeta]:
-        return Euclidean().bind_robin(primitive)
+        return Euclidean().bind_robin(primitive, arithmetic)
 
 
 class SegmentRobinMetric:
     native = None
 
-    def bind_robin(self, primitive: Segments2) -> RobinOps[wp.vec2, SegmentsData2, SegmentItem2, BoundaryCore, SilhouetteMeta]:
-        return Euclidean().bind_robin(primitive)
+    def bind_robin(self, primitive: Segments2, arithmetic: Arithmetic) -> RobinOps[wp.vec2, SegmentsData2, SegmentItem2, BoundaryCore, SilhouetteMeta]:
+        return Euclidean().bind_robin(primitive, arithmetic)
 
 
 segment_spec = bvh.IndexSpec(Segments2())
@@ -228,9 +229,9 @@ def concrete_angular_predicate(
 class VertexPredicate:
     native = None
 
-    def bind(self, primitive: VertexFeatures, context: PredicateContext[wp.vec2]
+    def bind(self, primitive: VertexFeatures, context: PredicateContext[wp.vec2], arithmetic: Arithmetic
              ) -> WarpFunction[[wp.vec2, SilhouetteFeature], bool]:
-        return Silhouette().bind(primitive, context)
+        return Silhouette().bind(primitive, context, arithmetic)
 
 
 silhouette.bind(segment_spec, predicate=VertexPredicate())

@@ -5,6 +5,7 @@ from typing import Generic, Protocol, TypeVar
 
 import warp as wp
 
+from sengi.util.precision import Arithmetic, FP32, normalize_arithmetic
 from sengi.jax.ffi import flatten_vector_queries
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query
 from sengi.bvh.device_tree import DeviceTree, STACK_CAPACITY
@@ -58,23 +59,24 @@ class RegionClassifyQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, PointT, Ho
 
 
 def bind(spec, region_policy: RegionIntersectionPolicy | None = None, classify_policy=None,
-         *, metadata_host_type=None, stack_capacity=STACK_CAPACITY, block_dim=128):
+         *, arithmetic: Arithmetic = FP32, metadata_host_type=None, stack_capacity=STACK_CAPACITY, block_dim=128):
+    arithmetic = normalize_arithmetic(arithmetic)
     primitive = spec.primitive
-    region_policy = resolve_capability(primitive, REGION, region_policy)
-    classify_policy = resolve_capability(primitive, CLASSIFICATION, classify_policy)
-    return _make_region_classify(primitive, region_policy, classify_policy,
+    region_policy = resolve_capability(primitive, REGION, region_policy, arithmetic=arithmetic)
+    classify_policy = resolve_capability(primitive, CLASSIFICATION, classify_policy, arithmetic=arithmetic)
+    return _make_region_classify(primitive, arithmetic, region_policy, classify_policy,
                                  metadata_host_type=metadata_host_type, stack_capacity=stack_capacity, block_dim=block_dim)
 
 
 @cache_query
-def _make_region_classify(primitive, region_policy, classify_policy, *,
+def _make_region_classify(primitive, arithmetic, region_policy, classify_policy, *,
                           metadata_host_type, stack_capacity, block_dim):
     spec = IndexSpec(primitive)
     # The grouped packed region walk reduced large-batch classification time
     # on both 1.3M meshes before point classification handles the remaining boxes.
-    exact = bind_region(spec, region_policy, mode="any", stack_capacity=stack_capacity,
+    exact = bind_region(spec, region_policy, arithmetic=arithmetic, mode="any", stack_capacity=stack_capacity,
                         block_dim=block_dim)
-    point = bind_classification(spec, classify_policy, stack_capacity=stack_capacity,
+    point = bind_classification(spec, classify_policy, arithmetic=arithmetic, stack_capacity=stack_capacity,
                           block_dim=block_dim)
     Vec, Geometry, Meta = primitive.space.point_type, primitive.data_type, classify_policy.metadata_type
 
@@ -99,7 +101,7 @@ def _make_region_classify(primitive, region_policy, classify_policy, *,
     body = ["result, status = wp.static(classify_region)(read_lower(lower, i), read_upper(upper, i), tree, geometry, meta)",
             "store_array(out_class, i, result)", "store_array(out_status, i, status)"]
     return bind_query(RegionClassifyQuery, "region_classify_kernel", primitive, inputs,
-                      outputs, body, {"classify_region": classify_region}, block_dim, abi=TRAVERSAL_ABI, device=classify_region, groups=(("meta", Meta),),
+                      outputs, body, {"classify_region": classify_region}, block_dim, abi=TRAVERSAL_ABI, arithmetic=arithmetic, device=classify_region, groups=(("meta", Meta),),
                       metadata_host_type=metadata_host_type,
                       native_providers=(region_policy, classify_policy),
                       components=(("intersection", "exact_policy"), ("classification", "policy"),

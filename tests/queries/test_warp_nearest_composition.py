@@ -1,4 +1,5 @@
 """Static nearest/kNN composition keeps query identity and one fused call."""
+from sengi.util.precision import Arithmetic
 from sengi import bvh
 from dataclasses import dataclass, replace
 from typing import Any
@@ -41,8 +42,8 @@ def zero_bound(query: Any, lo: wp.vec3, hi: wp.vec3):
 class CandidateScoreMetric:
     native: None = None
 
-    def bind(self, primitive):
-        base = Euclidean().bind(primitive)
+    def bind(self, primitive, arithmetic: Arithmetic):
+        base = Euclidean().bind(primitive, arithmetic)
         Point = primitive.space.point_type
         Item = primitive.item_type
 

@@ -5,6 +5,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 import numpy as np
+from sengi.warp.contracts import CapabilityFamily
 import warp as wp
 
 from sengi import bvh, queries
@@ -58,7 +59,7 @@ class PlanarSites:
     item_type = Site
     load = load_site
     bounds_of_item = site_bounds
-    euclidean = projected_euclidean(space, Sites, load_site, site_projection)
+    euclidean = CapabilityFamily(lambda arithmetic, space=space: projected_euclidean(space, Sites, load_site, site_projection, arithmetic=arithmetic))
 
     def bounds(self, data):
         positions = np.asarray(data.positions)
@@ -124,7 +125,7 @@ class SiteFeatures:
     item_type = Site
     load = load_feature
     bounds_of_item = site_bounds
-    euclidean = projected_euclidean(space, Features, load_feature, site_projection)
+    euclidean = CapabilityFamily(lambda arithmetic, space=space: projected_euclidean(space, Features, load_feature, site_projection, arithmetic=arithmetic))
     adjacent_normals = AdjacentNormalOps(normal_sides)
 
 

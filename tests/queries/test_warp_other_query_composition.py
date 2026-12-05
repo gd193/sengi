@@ -1,5 +1,6 @@
 """Host-resolved query stages retain the public CPU result contract."""
 
+from sengi.util.precision import Arithmetic
 from sengi import bvh
 import jax
 import jax.numpy as jnp
@@ -122,8 +123,8 @@ def test_metric_bind_rejects_invalid_traversal_hints():
     class InvalidHints:
         native = None
 
-        def bind(self, primitive):
-            return replace(Euclidean().bind(primitive), traversal_hints=None)
+        def bind(self, primitive, arithmetic: Arithmetic):
+            return replace(Euclidean().bind(primitive, arithmetic), traversal_hints=None)
 
     with pytest.raises(TypeError, match="MetricOps.traversal_hints must be a TraversalHints record"):
         bind_nearest(bvh.IndexSpec(Points3()), InvalidHints())
@@ -158,9 +159,9 @@ def test_uncached_metric_binds_once_under_concurrent_first_binds():
     class FreshMetric:
         native = None
 
-        def bind(self, primitive):
+        def bind(self, primitive, arithmetic: Arithmetic):
             calls.append(primitive)
-            ops = Euclidean().bind(primitive)
+            ops = Euclidean().bind(primitive, arithmetic)
 
             @wp.func
             def fresh_score(value: float):
@@ -242,7 +243,7 @@ def test_metric_bind_requires_metric_ops(bind):
     class InvalidOperations:
         native = None
 
-        def bind(self, primitive):
+        def bind(self, primitive, arithmetic: Arithmetic):
             return object()
 
     with pytest.raises(TypeError, match="Metric.bind must return MetricOps"):
@@ -288,7 +289,7 @@ def test_robin_policy_validation():
     class InvalidOperations:
         native = None
 
-        def bind_robin(self, primitive):
+        def bind_robin(self, primitive, arithmetic: Arithmetic):
             return object()
 
     spec = bvh.IndexSpec(Segments2())

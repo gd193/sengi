@@ -173,7 +173,8 @@ def validate_outputs(config, geometry, job, outputs, row, references):
 def main():
     mode, raw_config, raw_output = sys.argv[1:]
     config = json.loads(Path(raw_config).read_text())
-    options = Timing(repeats=5, warmups=3, binaries=Path(config["binaries"]))
+    options = Timing(repeats=5, warmups=3, binaries=Path(config["binaries"]),
+                     arithmetic=config.get("arithmetic", "fp32"))
     if mode == "codegen":
         from types import SimpleNamespace
         from benchmarks.codegen import fingerprints

@@ -42,6 +42,7 @@ class Timing:
     block_dim: int | None = None
     binaries: Path = Path("output/benchmarks/bin")
     reference_leaf_size: int = 4
+    arithmetic: str = "fp32"
 
     def __post_init__(self):
         require_cuda_device(self.device)

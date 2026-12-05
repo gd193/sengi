@@ -1,5 +1,6 @@
 """Sengi query bindings over indexes and Warp arrays resident on the target device."""
 
+from sengi.util.precision import Arithmetic, CFP32, FP32
 from dataclasses import dataclass, replace
 from time import perf_counter
 from typing import Any
@@ -57,8 +58,8 @@ def _squared_units(value: float):
 class _SquaredEuclidean(Euclidean):
     """Use the point kNN benchmark's squared caps and scores."""
 
-    def bind(self, primitive):
-        ops = super().bind(primitive)
+    def bind(self, primitive, arithmetic: Arithmetic):
+        ops = super().bind(primitive, arithmetic)
         return replace(ops, to_score=_squared_units, to_distance=_squared_units)
 
 
@@ -238,17 +239,17 @@ def _weight_finish(state: WeightState):
     return state.total
 
 
-def bound_query(case, spec, block_dim=None):
+def bound_query(case, spec, block_dim=None, *, arithmetic=FP32):
     query, params = case.query, case.parameters
     block = block_dim or _BLOCK_DIMS[query]
     metric = METRICS[case.metric]
     if query == "closest_point":
-        return nearest.bind(spec, metric, block_dim=block)
+        return nearest.bind(spec, metric, arithmetic=arithmetic, block_dim=block)
     if query == "nearest_selected":
         return nearest.bind(
             spec,
             metric,
-            block_dim=block,
+            arithmetic=arithmetic, block_dim=block,
             result_policy=ResultPolicy(Selected, _selected),
         )
     if query == "knn":
@@ -258,27 +259,27 @@ def bound_query(case, spec, block_dim=None):
         for key in ("cache_bounds", "packed_nodes", "group_leaves"):
             if key in params:
                 kwargs[key] = params[key]
-        return knn.bind(spec, params.get("k", 4), metric, block_dim=block, **kwargs)
+        return knn.bind(spec, params.get("k", 4), metric, arithmetic=arithmetic, block_dim=block, **kwargs)
     if query in RAY_MODES:
-        return rays.bind(spec, RAY_MODES[query], block_dim=block)
+        return rays.bind(spec, RAY_MODES[query], arithmetic=arithmetic, block_dim=block)
     if query == "radius_accumulate":
         accumulator = radius.RadiusAccumulator(
             WeightState, _weight_init, _weight_update, _weight_finish
         )
         return radius.bind(
-            spec, metric, mode="accumulate", accumulator=accumulator, block_dim=block
+            spec, metric, mode="accumulate", accumulator=accumulator, arithmetic=arithmetic, block_dim=block
         )
     if query in ("radius_any", "radius_count"):
-        return radius.bind(spec, metric, mode=query.split("_")[1], block_dim=block)
+        return radius.bind(spec, metric, mode=query.split("_")[1], arithmetic=arithmetic, block_dim=block)
     if query in ("region_any", "region_count"):
         return region.bind(
             spec,
             mode=query.split("_")[1],
-            block_dim=block,
+            arithmetic=arithmetic, block_dim=block,
             count_limit=params.get("count_limit"),
         )
     if query == "closest_silhouette":
-        return silhouette.bind(spec, metric, block_dim=block)
+        return silhouette.bind(spec, metric, arithmetic=arithmetic, block_dim=block)
     binder = {
         "aabb_overlap": overlap.bind,
         "classify_point": classification.bind,
@@ -287,11 +288,11 @@ def bound_query(case, spec, block_dim=None):
         "sample_boundary": boundary_sample.bind,
         "robin_radius": robin_radius.bind,
     }[query]
-    return binder(spec, block_dim=block)
+    return binder(spec, arithmetic=arithmetic, block_dim=block)
 
 
 @cache_query
-def _composed_kernel(call, geometry, query, point_type, result_type):
+def _composed_kernel(call, geometry, query, point_type, result_type, arithmetic):
     fn = call.device
     inputs = [("points", wp.array(dtype=point_type)), ("caps", wp.array(dtype=float))]
     outputs = [("values", wp.array(dtype=result_type)), ("statuses", wp.array(dtype=int))]
@@ -318,29 +319,31 @@ def _composed_kernel(call, geometry, query, point_type, result_type):
         call.block_dim,
         device=fn,
         abi=TRAVERSAL_ABI,
+        arithmetic=arithmetic,
         native_requirements=(call.build_options,),
     )
 
 
-def launch_query(case, spec, block_dim=None):
+def launch_query(case, spec, block_dim=None, *, arithmetic="fp32"):
     """Bind the exact array kernel used by the resident benchmark."""
-    call = bound_query(case, spec, block_dim)
+    policy = {"fp32": FP32, "cfp32": CFP32}[arithmetic]
+    call = bound_query(case, spec, block_dim, arithmetic=policy)
     query = case.query
     if query == "closest_silhouette":
         return call.query
     if query == "star_radius":
         feature = call.silhouette.query
-        return _composed_kernel(call, feature.primitive, query, feature.ops.query_type, wp.float32)
+        return _composed_kernel(call, feature.primitive, query, feature.ops.query_type, wp.float32, policy)
     if query == "radius_accumulate":
-        return _composed_kernel(call, call.primitive, query, call.ops.query_type, wp.float32)
+        return _composed_kernel(call, call.primitive, query, call.ops.query_type, wp.float32, policy)
     if query == "nearest_selected":
-        return _composed_kernel(call, call.primitive, query, call.ops.query_type, call.result_policy.result_type)
+        return _composed_kernel(call, call.primitive, query, call.ops.query_type, call.result_policy.result_type, policy)
     return call
 
 
-def kernel_inputs(case, index, inputs, *, block_dim=None, boundary=None, sampling=None, robin=None):
+def kernel_inputs(case, index, inputs, *, block_dim=None, boundary=None, sampling=None, robin=None, arithmetic="fp32"):
     query = case.query
-    call = launch_query(case, index.spec, block_dim)
+    call = launch_query(case, index.spec, block_dim, arithmetic=arithmetic)
     tree, geometry = index.data
     metadata, shapes = (), None
     values = [
@@ -385,26 +388,6 @@ def kernel_inputs(case, index, inputs, *, block_dim=None, boundary=None, samplin
     return call, flat, shapes
 
 
-def _query_precision(case, primitive):
-    query = case.query
-    if case.metric == "angular":
-        return "float32 with float64 angle evaluation"
-    if query in ("region_count", "region_any"):
-        return (
-            "float32"
-            if primitive.startswith("points")
-            else "float32 with float64 primitive intersection"
-        )
-    if query in RAY_MODES and primitive in ("triangles", "segments2"):
-        return "float32"
-    if query in RAY_MODES or query in ("classify_point", "classify_box"):
-        return "float32 with float64 predicates"
-    if primitive == "triangles":
-        if query == "sample_boundary":
-            return "float32 with float64 triangle sampling"
-    return "float32"
-
-
 def execute(geometry, jobs, options, *, launches=None, record_clocks=False, record_index=False):
     if not jobs:
         return
@@ -437,7 +420,8 @@ def execute(geometry, jobs, options, *, launches=None, record_clocks=False, reco
             case = job.case
             robin = robins.get(case.parameters.get("robin_coefficient", 1.0))
             call, inputs, shapes = kernel_inputs(
-                case, index, job.inputs, block_dim=options.block_dim, boundary=boundary, sampling=sampling, robin=robin
+                case, index, job.inputs, block_dim=options.block_dim, boundary=boundary, sampling=sampling, robin=robin,
+                arithmetic=options.arithmetic,
             )
             launch = bind_kernel(
                 call.kernel, call.kernel_arguments, inputs, case.batch_size, device, call.block_dim, shapes
@@ -462,10 +446,11 @@ def execute(geometry, jobs, options, *, launches=None, record_clocks=False, reco
                 builder=options.builder,
                 jax_device_id=jax_device.id,
                 leaf_size=options.leaf_size,
+                arithmetic=options.arithmetic,
                 precision={
                     "input": dtypes(job.inputs),
                     "output": dtypes(outputs),
-                    "internal": _query_precision(case, geometry.primitive),
+                    "internal": options.arithmetic,
                 },
             )
             if case.query in BOUNDARY_MODES and boundary_ms is not None:

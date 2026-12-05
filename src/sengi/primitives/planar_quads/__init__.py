@@ -19,7 +19,7 @@ from sengi.primitives.planar_quads.validation import validate_faces
 from sengi.queries.domain import SingleRayOps
 from sengi.queries.region import RegionIntersectionPolicy
 from sengi.warp.arrays import array_reader
-from sengi.warp.contracts import Ray, TraversalHints, as_warp_function
+from sengi.warp.contracts import CapabilityFamily, Ray, TraversalHints, as_warp_function
 from sengi.util.headers import package_headers
 
 
@@ -42,55 +42,69 @@ def bounds_of_item(item: PlanarQuadItem3) -> tuple[wp.vec3, wp.vec3]:
             wp.max(wp.max(item.a, item.b), wp.max(item.c, item.d)))
 
 
-@wp.func_native("return bvh::planar_quad_candidate(query, {item.a, item.b, item.c, item.d}, limit);")
-def nearest_item(query: wp.vec3, item: PlanarQuadItem3, limit: float) -> wp.vec4: ...
+def _euclidean(arithmetic):
+    policy = arithmetic.native_type
+
+    @wp.func_native(f"return bvh::planar_quad_candidate<{policy}>(query, {{item.a, item.b, item.c, item.d}}, limit);")
+    def nearest_item(query: wp.vec3, item: PlanarQuadItem3, limit: float) -> wp.vec4: ...
+
+    @wp.func_native(f"return bvh::planar_quad_candidate<{policy}>(query, bvh::load_planar_quad(data, slot), limit);")
+    def nearest_at(query: wp.vec3, data: PlanarQuadsData3, slot: int, limit: float) -> wp.vec4: ...
+
+    @wp.func
+    def candidate_at(query: wp.vec3, data: PlanarQuadsData3, slot: int, limit: float):
+        value = nearest_at(query, data, slot, limit)
+        return wp.vec3(value[0], value[1], value[2]), value[3]
+
+    @wp.func
+    def candidate_item(query: wp.vec3, item: PlanarQuadItem3, limit: float):
+        value = nearest_item(query, item, limit)
+        return wp.vec3(value[0], value[1], value[2]), value[3]
+
+    return EuclideanOps(wp.vec3, _SPACE.conservative_box_score, as_warp_function(candidate_at),
+                        as_warp_function(candidate_item), point_finalizer(wp.vec3, PlanarQuadsData3, wp.vec3),
+                        native=_DISTANCE_HEADERS.merged(arithmetic.native))
 
 
-@wp.func_native("return bvh::planar_quad_candidate(query, bvh::load_planar_quad(data, slot), limit);")
-def nearest_at(query: wp.vec3, data: PlanarQuadsData3, slot: int, limit: float) -> wp.vec4: ...
+def _ray(arithmetic):
+    @wp.func_native(f"""
+        return bvh::planar_quad_crossing<{arithmetic.native_type}>(
+            ray, bvh::load_planar_quad(data, slot), lo, hi, half_open, store_times);
+    """)
+    def intersect(ray: Ray, lo: float, hi: float, data: PlanarQuadsData3, slot: int,
+                  half_open: bool, store_times: bool) -> wp.vec2: ...
+
+    return SingleRayOps(as_warp_function(intersect), native=boundary.CROSSING_HEADERS.merged(arithmetic.native))
 
 
-@wp.func
-def candidate_at(query: wp.vec3, data: PlanarQuadsData3, slot: int, limit: float):
-    value = nearest_at(query, data, slot, limit)
-    return wp.vec3(value[0], value[1], value[2]), value[3]
+def _region(arithmetic):
+    @wp.func_native(f"""
+        return bvh::planar_quad_intersects<{arithmetic.native_type}>(
+            {{item.a, item.b, item.c, item.d}}, lo, hi);
+    """)
+    def test(item: PlanarQuadItem3, lo: wp.vec3, hi: wp.vec3) -> bool: ...
 
+    @wp.func
+    def intersects(data: PlanarQuadsData3, slot: int, lo: wp.vec3, hi: wp.vec3) -> bool:
+        item = load(data, slot)
+        return (box_contains_point(item.a, lo, hi) or box_contains_point(item.b, lo, hi)
+                or box_contains_point(item.c, lo, hi) or box_contains_point(item.d, lo, hi)
+                or test(item, lo, hi))
 
-@wp.func
-def candidate_item(query: wp.vec3, item: PlanarQuadItem3, limit: float):
-    value = nearest_item(query, item, limit)
-    return wp.vec3(value[0], value[1], value[2]), value[3]
-
-
-@wp.func_native("return bvh::planar_quad_crossing(ray, bvh::load_planar_quad(data, slot), lo, hi, half_open, store_times);")
-def intersect(ray: Ray, lo: float, hi: float, data: PlanarQuadsData3, slot: int,
-              half_open: bool, store_times: bool) -> wp.vec2: ...
-
-
-@wp.func_native("return bvh::planar_quad_intersects({item.a, item.b, item.c, item.d}, lo, hi);")
-def _intersects_sat(item: PlanarQuadItem3, lo: wp.vec3, hi: wp.vec3) -> bool: ...
-
-
-@wp.func
-def intersects_box(data: PlanarQuadsData3, slot: int, lo: wp.vec3, hi: wp.vec3) -> bool:
-    item = load(data, slot)
-    if (box_contains_point(item.a, lo, hi) or box_contains_point(item.b, lo, hi)
-            or box_contains_point(item.c, lo, hi) or box_contains_point(item.d, lo, hi)):
-        return True
-    return _intersects_sat(item, lo, hi)
+    return RegionIntersectionPolicy(as_warp_function(intersects), native=_REGION_HEADERS.merged(arithmetic.native))
 
 
 _DISTANCE_HEADERS = package_headers(
     "primitives/planar_quads", "planar_quad_distance.h",
     dependencies=("primitives/planar_quads/native/planar_quad.h",
-                  "geometry/native/filtered_determinant.h", "geometry/native/determinant.h",
+                  "geometry/native/polygon.h",
                   "geometry/native/box_distance.h", "geometry/native/rounding.h",
                   "geometry/native/segment_distance.h"),
 )
 _REGION_HEADERS = package_headers(
     "primitives/planar_quads", "planar_quad_region.h",
     dependencies=("primitives/planar_quads/native/planar_quad.h",
-                  "geometry/native/filtered_determinant.h", "geometry/native/determinant.h"),
+                  "geometry/native/polygon.h", "geometry/native/segment_distance.h"),
 )
 _SPACE = Space3()
 
@@ -104,11 +118,9 @@ class PlanarQuads3:
     item_type = PlanarQuadItem3
     load = as_warp_function(load)
     bounds_of_item = as_warp_function(bounds_of_item)
-    euclidean = EuclideanOps(wp.vec3, space.conservative_box_score, as_warp_function(candidate_at),
-                             as_warp_function(candidate_item), point_finalizer(wp.vec3, data_type, wp.vec3),
-                             native=_DISTANCE_HEADERS)
-    ray = SingleRayOps(as_warp_function(intersect), native=boundary.CROSSING_HEADERS)
-    region = RegionIntersectionPolicy(as_warp_function(intersects_box), native=_REGION_HEADERS)
+    euclidean = CapabilityFamily(_euclidean)
+    ray = CapabilityFamily(_ray)
+    region = CapabilityFamily(_region)
     boundary_preparation = boundary.PREPARATION
     silhouette_features = boundary.FEATURES
     classification = boundary.CLASSIFY

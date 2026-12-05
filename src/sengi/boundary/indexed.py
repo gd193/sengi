@@ -11,7 +11,7 @@ import warp as wp
 from sengi.boundary.data import BoundaryCore, BoundaryCoreData, FeatureSchema, SilhouetteData, SilhouetteMeta
 from sengi.metrics.robin import CoefficientMeta, ConeGeometry, FlatSurfaceAssembly
 from sengi.metrics.nearest import AdjacentNormalOps, EndpointOps, EuclideanOps, projected_euclidean
-from sengi.warp.contracts import SpaceSpec, WarpFunction, WarpType, as_warp_function, warp_struct
+from sengi.warp.contracts import CapabilityFamily, SpaceSpec, WarpFunction, WarpType, as_warp_function, warp_struct
 from sengi.warp.arrays import array_reader
 from sengi.util.headers import package_headers, resolve_native_headers
 from sengi.bvh.device_tree import DeviceTree, TreeData
@@ -140,7 +140,7 @@ class _FeatureBinding(Generic[P]):
     item_type: WarpType[SilhouetteFeature]
     load: WarpFunction[[SilhouetteMeta, int], SilhouetteFeature]
     bounds_of_item: WarpFunction[[SilhouetteFeature], tuple[wp.vec3, wp.vec3]]
-    euclidean: EuclideanOps[SilhouetteMeta, SilhouetteFeature, P, P]
+    euclidean: CapabilityFamily[EuclideanOps[SilhouetteMeta, SilhouetteFeature, P, P]]
     endpoints: EndpointOps[SilhouetteFeature, P]
     adjacent_normals: AdjacentNormalOps[SilhouetteFeature]
 
@@ -172,19 +172,22 @@ def _bind_feature(space: SpaceSpec[P], edge_feature: bool) -> _FeatureBinding[P]
             b = _read_vector(item.data.feature_b, item.index)
         return wp.min(a, b), wp.max(a, b)
 
-    if edge_feature:
-        @wp.func_native("return bvh::closest_segment(query, a, b);")
-        def project(query: Vec, a: Vec, b: Vec) -> Vec: ...
+    def euclidean(arithmetic):
+        if edge_feature:
+            @wp.func_native(f"return bvh::closest_segment<{arithmetic.native_type}>(query, a, b);")
+            def project(query: Vec, a: Vec, b: Vec) -> Vec: ...
 
-        @wp.func
-        def closest(query: Vec, item: SilhouetteFeature):
-            a, b = endpoints(item)
-            return project(query, a, b)
-    else:
-        @wp.func
-        def closest(query: Vec, item: SilhouetteFeature):
-            point, _ = endpoints(item)
-            return point
+            @wp.func
+            def closest(query: Vec, item: SilhouetteFeature):
+                a, b = endpoints(item)
+                return project(query, a, b)
+        else:
+            @wp.func
+            def closest(query: Vec, item: SilhouetteFeature):
+                point, _ = endpoints(item)
+                return point
+        return projected_euclidean(space, SilhouetteMeta, load, closest, arithmetic=arithmetic,
+                                   native=_SEGMENT_DISTANCE_HEADERS if edge_feature else None)
 
     @wp.func
     def sides(item: SilhouetteFeature):
@@ -192,8 +195,7 @@ def _bind_feature(space: SpaceSpec[P], edge_feature: bool) -> _FeatureBinding[P]
                 _read_vector(item.data.feature_n1, item.index))
 
     return _FeatureBinding(SilhouetteFeature, as_warp_function(load), as_warp_function(bounds),
-                           projected_euclidean(space, SilhouetteMeta, load, closest,
-                                               native=_SEGMENT_DISTANCE_HEADERS if edge_feature else None),
+                           CapabilityFamily(euclidean),
                            EndpointOps(as_warp_function(endpoints), resolve_native_headers(space)),
                            AdjacentNormalOps(as_warp_function(sides)))
 
@@ -221,7 +223,7 @@ class _FeaturePrimitive(Generic[P]):
         return self._binding.bounds_of_item
 
     @property
-    def euclidean(self) -> EuclideanOps[SilhouetteMeta, SilhouetteFeature, P, P]:
+    def euclidean(self) -> CapabilityFamily[EuclideanOps[SilhouetteMeta, SilhouetteFeature, P, P]]:
         return self._binding.euclidean
 
     @property
@@ -326,7 +328,7 @@ def specialize_indexed_surface(assembly: FlatSurfaceAssembly, geometry, policy: 
     """Instantiate a flat face policy with the shared indexed cone schema."""
     Geometry = geometry
 
-    @wp.func_native(f"return {assembly.range_leaf}<{policy}>(query, geometry, core, coefficients, offset, count, best);")
+    @wp.func_native(f"return {assembly.range_leaf}<{assembly.arithmetic.native_type}, {policy}>(query, geometry, core, coefficients, offset, count, best);")
     def leaf_with_data(query: wp.vec3, geometry: Geometry, core: BoundaryCore,
                        coefficients: CoefficientMeta, offset: int, count: int, best: float) -> float: ...
 

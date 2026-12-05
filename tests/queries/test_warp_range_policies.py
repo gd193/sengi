@@ -1,4 +1,6 @@
 """Typed traversal and exact radius policy composition on CPU."""
+from sengi.warp.contracts import CapabilityFamily
+from sengi.util.precision import Arithmetic
 from sengi import bvh
 from collections import namedtuple
 import ctypes
@@ -74,9 +76,9 @@ def test_packed_count_deferral_precedence_and_cache(cached_hint):
     class Metric:
         native = None
 
-        def bind(self, primitive):
+        def bind(self, primitive, arithmetic: Arithmetic):
             cached = frozenset({"radius"}) if cached_hint else frozenset()
-            return replace(Euclidean().bind(primitive), traversal_hints=TraversalHints(cached_bounds_for=cached))
+            return replace(Euclidean().bind(primitive, arithmetic), traversal_hints=TraversalHints(cached_bounds_for=cached))
 
     spec, metric = bvh.IndexSpec(Points3()), Metric()
     default = bind_radius(spec, metric, mode="count")
@@ -137,8 +139,8 @@ def test_radius_count_preserves_node_admission_on_both_entry_points(primitive, m
     class FilteredMetric:
         native = None
 
-        def bind(self, primitive):
-            return replace(Euclidean().bind(primitive), node_filters=(NodeFilter(allowed),),
+        def bind(self, primitive, arithmetic: Arithmetic):
+            return replace(Euclidean().bind(primitive, arithmetic), node_filters=(NodeFilter(allowed),),
                            node_refinements=(NodeRefinement(refinement),))
 
     dim = primitive.space.dimension
@@ -435,7 +437,7 @@ class ExternalPoints:
     load: object = external_load
     bounds_of_item: object = external_bounds
     item_type = wp.vec3
-    euclidean = projected_euclidean(Space3(), ExternalData, external_load, external_closest)
+    euclidean = CapabilityFamily(lambda arithmetic: projected_euclidean(Space3(), ExternalData, external_load, external_closest, arithmetic=arithmetic))
 
     def bounds(self, data):
         points = np.asarray(data.vertices)[np.asarray(data.indices)]

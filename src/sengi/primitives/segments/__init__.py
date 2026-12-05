@@ -10,7 +10,6 @@ from jax.typing import ArrayLike
 from numpy.typing import NDArray
 
 from sengi.metrics.nearest import EndpointOps, EuclideanOps, projected_euclidean
-from sengi.geometry.boxes import box_contains_point
 from sengi.geometry.packing import array_bounds, indexed_items, validate_arrays, validate_finite
 from sengi.geometry.space import Space2, Space3
 from sengi.primitives.segments.types import (
@@ -18,31 +17,10 @@ from sengi.primitives.segments.types import (
 )
 from sengi.queries.region import RegionIntersectionPolicy
 from sengi.warp.arrays import array_reader
-from sengi.warp.contracts import Ray, SpaceSpec, WarpFunction, WarpType, as_warp_function
+from sengi.warp.contracts import CapabilityFamily, Ray, SpaceSpec, WarpFunction, WarpType, as_warp_function
 from sengi.util.headers import package_headers
 from sengi.queries.domain import SingleRayOps
 from sengi.primitives.segments import boundary
-
-@wp.func
-def _segment(a: wp.vec3, b: wp.vec3, lo: wp.vec3, hi: wp.vec3) -> bool:
-    if box_contains_point(a, lo, hi) or box_contains_point(b, lo, hi):
-        return True
-    low = wp.float64(0.0)
-    high = wp.float64(1.0)
-    for axis in range(3):
-        d = wp.float64(b[axis]) - wp.float64(a[axis])
-        if d == 0.0:
-            if a[axis] < lo[axis] or a[axis] > hi[axis]:
-                return False
-        else:
-            t0 = (wp.float64(lo[axis]) - wp.float64(a[axis])) / d
-            t1 = (wp.float64(hi[axis]) - wp.float64(a[axis])) / d
-            low = wp.max(low, wp.min(t0, t1))
-            high = wp.min(high, wp.max(t0, t1))
-            if low > high:
-                return False
-    return True
-
 
 H = TypeVar("H", SegmentsArrays2, SegmentsArrays3)
 D = TypeVar("D")
@@ -57,12 +35,13 @@ class _Binding(Generic[H, D, I, P]):
     item_type: WarpType[I]
     load: WarpFunction[[D, int], I]
     bounds_of_item: WarpFunction[[I], tuple[wp.vec3, wp.vec3]]
-    euclidean: EuclideanOps[D, I, P, P]
+    euclidean: CapabilityFamily[EuclideanOps[D, I, P, P]]
     endpoints: EndpointOps[I, P]
-    region: RegionIntersectionPolicy[D]
+    region: CapabilityFamily[RegionIntersectionPolicy[D]]
 
 
 _SEGMENT_DISTANCE_HEADERS = package_headers("geometry", "segment_distance.h")
+_SEGMENT_REGION_HEADERS = package_headers("primitives/segments", "segment_region.h")
 
 
 def _bind(space: SpaceSpec[P], Payload: Callable[..., H], Data: WarpType[D], Item: WarpType[I]) -> _Binding[H, D, I, P]:
@@ -82,21 +61,29 @@ def _bind(space: SpaceSpec[P], Payload: Callable[..., H], Data: WarpType[D], Ite
         return wp.min(a, b), wp.max(a, b)
 
     @wp.func
-    def intersects(data: Data, slot: int, lo: wp.vec3, hi: wp.vec3) -> bool:
-        a = embed(read_point(data.a, slot))
-        b = embed(read_point(data.b, slot))
-        return _segment(a, b, lo, hi)
-
-    @wp.func
     def endpoints(item: Item):
         return item.a, item.b
 
-    @wp.func_native("return bvh::closest_segment(query, item.a, item.b);")
-    def closest(query: Vec, item: Item) -> Vec: ...
+    def region(arithmetic):
+        @wp.func_native(f"return bvh::segment_intersects<{arithmetic.native_type}>(a, b, lo, hi);")
+        def test(a: wp.vec3, b: wp.vec3, lo: wp.vec3, hi: wp.vec3) -> bool: ...
+
+        @wp.func
+        def intersects(data: Data, slot: int, lo: wp.vec3, hi: wp.vec3) -> bool:
+            return test(embed(read_point(data.a, slot)), embed(read_point(data.b, slot)), lo, hi)
+
+        return RegionIntersectionPolicy(as_warp_function(intersects), native=_SEGMENT_REGION_HEADERS)
+
+    def euclidean(arithmetic):
+        @wp.func_native(f"return bvh::closest_segment<{arithmetic.native_type}>(query, item.a, item.b);")
+        def closest(query: Vec, item: Item) -> Vec: ...
+
+        return projected_euclidean(space, Data, load, closest, arithmetic=arithmetic,
+                                   native=_SEGMENT_DISTANCE_HEADERS)
 
     return _Binding(Payload, Data, Item, as_warp_function(load), as_warp_function(bounds_of_item),
-                    projected_euclidean(space, Data, load, closest, native=_SEGMENT_DISTANCE_HEADERS),
-                    EndpointOps(as_warp_function(endpoints)), RegionIntersectionPolicy(as_warp_function(intersects)))
+                    CapabilityFamily(euclidean), EndpointOps(as_warp_function(endpoints)),
+                    CapabilityFamily(region))
 
 
 @dataclass(frozen=True)
@@ -122,7 +109,7 @@ class _Segments(Generic[H, D, I, P]):
         return self._binding.bounds_of_item
 
     @property
-    def euclidean(self) -> EuclideanOps[D, I, P, P]:
+    def euclidean(self) -> CapabilityFamily[EuclideanOps[D, I, P, P]]:
         return self._binding.euclidean
 
     @property
@@ -130,7 +117,7 @@ class _Segments(Generic[H, D, I, P]):
         return self._binding.endpoints
 
     @property
-    def region(self) -> RegionIntersectionPolicy[D]:
+    def region(self) -> CapabilityFamily[RegionIntersectionPolicy[D]]:
         return self._binding.region
 
     def data(self, starts: ArrayLike, ends: ArrayLike) -> H:
@@ -153,14 +140,20 @@ class _Segments(Generic[H, D, I, P]):
         return self._binding.payload(data.a[ids], data.b[ids], data.vertices, indices)
 
 
-@wp.func_native("return bvh::segment_intersection(ray, minimum, maximum, data, slot, half_open, store_times);")
-def intersect(ray: Ray, minimum: float, maximum: float,
-              data: SegmentsData2, slot: int, half_open: bool, store_times: bool) -> wp.vec2: ...
+def _ray(arithmetic):
+    @wp.func_native(f"""
+        return bvh::segment_intersection<{arithmetic.native_type}>(
+            ray, minimum, maximum, data, slot, half_open, store_times);
+    """)
+    def intersect(ray: Ray, minimum: float, maximum: float,
+                  data: SegmentsData2, slot: int, half_open: bool, store_times: bool) -> wp.vec2: ...
+
+    return SingleRayOps(as_warp_function(intersect), native=_SEGMENT_RAY_HEADERS.merged(arithmetic.native))
 
 
 _SEGMENT_RAY_HEADERS = package_headers(
     "primitives/segments", "segment_crossing.h",
-    dependencies=("geometry/native/rays.h", "geometry/native/scalars.h"),
+    dependencies=("geometry/native/ray_precision.h", "geometry/native/rays.h", "geometry/native/scalars.h"),
 )
 
 
@@ -180,8 +173,8 @@ class Segments2(_Segments[SegmentsArrays2, SegmentsData2, SegmentItem2, wp.vec2]
     def space(self) -> Space2:
         return _SPACE2
 
-    native = _SEGMENT_DISTANCE_HEADERS.merged(_SEGMENT_RAY_HEADERS)
-    ray = SingleRayOps(as_warp_function(intersect), native=_SEGMENT_RAY_HEADERS)
+    native = None
+    ray = CapabilityFamily(_ray)
     boundary_preparation = boundary.PREPARATION
     silhouette_features = boundary.FEATURES
     classification = boundary.CLASSIFY
@@ -205,4 +198,4 @@ class Segments3(_Segments[SegmentsArrays3, SegmentsData3, SegmentItem3, wp.vec3]
     def space(self) -> Space3:
         return _SPACE3
 
-    native = _SEGMENT_DISTANCE_HEADERS
+    native = None

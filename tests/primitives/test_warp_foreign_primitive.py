@@ -11,6 +11,7 @@ import pytest
 
 wp = pytest.importorskip("warp")
 
+from sengi.util.precision import FP32
 from sengi import bvh
 from sengi.boundary.prepare import prepare_boundary
 from sengi.queries import boundary_sample, classification, region
@@ -135,7 +136,7 @@ def test_external_native_quads_and_helper_edit(tmp_path, monkeypatch, device_nam
     knn = bind_knn(index.spec, 1, Euclidean(), return_points=True)
     assert bind_nearest(index.spec) is nearest
     explicit_spec = bvh.IndexSpec(foreign.PlanarQuads())
-    explicit_metric = Euclidean.with_ops(primitive.euclidean)
+    explicit_metric = Euclidean.with_ops(primitive.euclidean.specialize(FP32))
     explicit_nearest = bind_nearest(explicit_spec, explicit_metric)
     closest, neighbors = nearest.device, knn.device
 

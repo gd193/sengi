@@ -6,6 +6,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from sengi.util.precision import FP32
+from sengi.warp.contracts import CapabilityFamily
 import warp as wp
 
 from sengi import bvh
@@ -73,7 +75,7 @@ class CenteredSegments:
     load = _load
     bounds_of_item = _bounds
     native = None
-    measure = MeasureOps(_sample, lambda half_lengths: 2 * half_lengths)
+    measure = CapabilityFamily(lambda arithmetic: MeasureOps(_sample, lambda half_lengths: 2 * half_lengths))
     boundary_preparation = BoundaryPreparationOps(
         lambda source: source.half_lengths,
         lambda half_lengths, source, tree, geometry: half_lengths[tree.prim_ids],
@@ -152,7 +154,7 @@ def test_sampling_layouts_and_launch_forms(builder, kind):
     boundary = prepare_boundary(index, source, silhouettes=False)
     metadata = prepare_boundary_sample(index.spec, boundary)
     sampler = bind(index.spec)
-    explicit = bind(index.spec, primitive.measure)
+    explicit = bind(index.spec, primitive.measure.specialize(FP32))
     centers = np.zeros((8, primitive.space.dimension), np.float32)
     caps = np.full(8, np.inf, np.float32)
     uniforms = np.random.default_rng(42).random((8, 3), dtype=np.float32)
@@ -162,9 +164,12 @@ def test_sampling_layouts_and_launch_forms(builder, kind):
     batched = jax.jit(jax.vmap(jax.vmap(explicit, in_axes=(None, 0, 0, 0)), in_axes=(None, 0, 0, 0)))(
         metadata, centers.reshape(2, 4, -1), caps.reshape(2, 4), uniforms.reshape(2, 4, 3))
     device = _draw_device(index, explicit, metadata, centers, caps, uniforms)
-    for expected, via_batch, via_device in zip(array, batched, device, strict=True):
+    for i, (expected, via_batch, via_device) in enumerate(zip(array, batched, device, strict=True)):
         np.testing.assert_array_equal(expected, via_batch.reshape(expected.shape))
-        np.testing.assert_array_equal(expected, via_device)
+        if i < 3:
+            np.testing.assert_allclose(expected, via_device, rtol=2.0**-20, atol=2.0**-22)
+        else:
+            np.testing.assert_array_equal(expected, via_device)
 
 
 @pytest.mark.parametrize("builder", ["sah", "lbvh"])
@@ -277,8 +282,8 @@ def test_weighted_quad_sampling_distribution():
     index = bvh.build(primitive, source, config=bvh.Config(leaf_size_threshold=2))
     boundary = prepare_boundary(index, source, silhouettes=False)
     measure = MeasureOps(
-        primitive.measure.sample, lambda _: np.array([8., 1., 3.])[np.asarray(index.data.tree.prim_ids)],
-        primitive.measure.native,
+        primitive.measure.specialize(FP32).sample, lambda _: np.array([8., 1., 3.])[np.asarray(index.data.tree.prim_ids)],
+        primitive.measure.specialize(FP32).native,
     )
     metadata = prepare_boundary_sample(index.spec, boundary, measure)
     np.testing.assert_array_equal(np.sort(np.asarray(metadata.node_weight)), [4., 8., 12.])
@@ -331,7 +336,7 @@ def test_native_region_reaches_array_and_device_samplers(tmp_path, builder):
     boundary = prepare_boundary(index, source, silhouettes=False)
     metadata = prepare_boundary_sample(index.spec, boundary)
     region = RegionOps(wp.float32, (), _valid, overlaps, contains, native)
-    sampler = bind(index.spec, primitive.measure, region)
+    sampler = bind(index.spec, primitive.measure.specialize(FP32), region)
     draws = 64
     uniforms = np.random.default_rng(7).random((draws, 3), dtype=np.float32)
     centers, caps = np.full(draws, 1., np.float32), np.full(draws, .5, np.float32)

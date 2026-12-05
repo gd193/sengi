@@ -1,4 +1,5 @@
 """Concrete structural and explicit metric bindings retain their type axes."""
+from sengi.util.precision import FP32
 from sengi import bvh
 from typing import assert_type
 
@@ -26,7 +27,7 @@ metric_provider: NativeHeaderProvider = Euclidean()
 assert_type(resolve_native_headers(metric_provider), NativeHeaders | None)
 ops = projected_euclidean(Space3(), Device, external_load, closest)
 metric = Euclidean.with_ops(ops)
-assert_type(callbacks.bind(structural), MetricOps[wp.vec3, Device, Item, wp.vec3, wp.vec3])
-assert_type(metric.bind(structural), MetricOps[wp.vec3, Device, Item, wp.vec3, wp.vec3])
+assert_type(callbacks.bind(structural, FP32), MetricOps[wp.vec3, Device, Item, wp.vec3, wp.vec3])
+assert_type(metric.bind(structural, FP32), MetricOps[wp.vec3, Device, Item, wp.vec3, wp.vec3])
 bind_nearest(bvh.IndexSpec(structural), callbacks)
 bind_nearest(bvh.IndexSpec(structural), metric)

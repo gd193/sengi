@@ -397,6 +397,7 @@ def run(args, jobs):
         args.block_dim,
         args.binaries.resolve(),
         args.reference_leaf_size,
+        args.arithmetic,
     )
     hw = hardware(options.device)
     settings = {**asdict(options), "binaries": str(options.binaries)}

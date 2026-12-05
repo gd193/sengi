@@ -1,4 +1,5 @@
 """Each implicit capability rejects a provider with the required attribute absent."""
+from sengi.util.precision import Arithmetic, FP32
 from typing import Protocol
 
 from sengi import bvh
@@ -26,9 +27,9 @@ import warp as wp
 def missing(source: ExternalArrays) -> None:
     primitive = ExternalPoints()
     spec = bvh.IndexSpec(primitive)
-    Euclidean().bind(primitive)  # expect: reportArgumentType
-    Angular().bind(primitive)  # expect: reportArgumentType
-    Silhouette().bind(primitive, PredicateContext(wp.vec3))  # expect: reportArgumentType
+    Euclidean().bind(primitive, FP32)  # expect: reportArgumentType
+    Angular().bind(primitive, FP32)  # expect: reportArgumentType
+    Silhouette().bind(primitive, PredicateContext(wp.vec3), FP32)  # expect: reportArgumentType
     rays.bind(spec)  # expect: reportCallIssue # expect: reportArgumentType
     region.bind(spec)  # expect: reportCallIssue # expect: reportArgumentType
     classification.bind(spec)  # expect: reportArgumentType # expect: reportCallIssue
@@ -57,14 +58,14 @@ def invalid_overrides() -> None:
     Euclidean.with_robin_geometry(None)  # expect: reportArgumentType
     silhouette.bind(bvh.IndexSpec(Triangles3()), predicate=Angular())  # expect: reportCallIssue # expect: reportArgumentType
     boundary_sample.bind(segment, None, boundary_sample.bind(bvh.IndexSpec(Triangles3())).region)  # expect: reportCallIssue # expect: reportArgumentType
-    robin_radius.bind(segment, Euclidean().bind_robin(Triangles3()))  # expect: reportCallIssue # expect: reportArgumentType
+    robin_radius.bind(segment, Euclidean().bind_robin(Triangles3(), FP32))  # expect: reportCallIssue # expect: reportArgumentType
 
 
 class WrongRobinMetric:
     native = None
 
-    def bind_robin(self, primitive: DevicePrimitiveSpec[SegmentsData2, SegmentItem2, wp.vec2]):
-        return Euclidean().bind_robin(Triangles3())
+    def bind_robin(self, primitive: DevicePrimitiveSpec[SegmentsData2, SegmentItem2, wp.vec2], arithmetic: Arithmetic):
+        return Euclidean().bind_robin(Triangles3(), arithmetic)
 
 
 def incompatible_robin_result() -> None:
@@ -76,15 +77,15 @@ def incompatible_robin_result() -> None:
 
 def invalid_robin_nearest_ops() -> None:
     primitive = Segments2()
-    bind_euclidean_robin(primitive, object(), primitive.robin_geometry)  # expect: reportArgumentType
-    bind_euclidean_robin(primitive, Euclidean().bind(Triangles3()), primitive.robin_geometry)  # expect: reportArgumentType
+    bind_euclidean_robin(primitive, object(), primitive.robin_geometry, FP32)  # expect: reportArgumentType
+    bind_euclidean_robin(primitive, Euclidean().bind(Triangles3(), FP32), primitive.robin_geometry, FP32)  # expect: reportArgumentType
 
 
 class WrongMetric:
     native = None
 
-    def bind(self, primitive: Segments2):
-        return Euclidean().bind(Triangles3())
+    def bind(self, primitive: Segments2, arithmetic: Arithmetic):
+        return Euclidean().bind(Triangles3(), arithmetic)
 
 
 def incompatible_metric_results() -> None:

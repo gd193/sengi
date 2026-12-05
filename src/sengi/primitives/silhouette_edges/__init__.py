@@ -15,7 +15,7 @@ from sengi.primitives.silhouette_edges.types import (
     SilhouetteEdgesArrays3, SilhouetteEdgesData3, SilhouetteItem3,
 )
 from sengi.warp.arrays import array_reader
-from sengi.warp.contracts import as_warp_function
+from sengi.warp.contracts import CapabilityFamily, as_warp_function
 from sengi.util.headers import package_headers
 
 
@@ -37,8 +37,13 @@ def bounds_of_item(item: SilhouetteItem3) -> tuple[wp.vec3, wp.vec3]:
     return wp.min(item.a, item.b), wp.max(item.a, item.b)
 
 
-@wp.func_native("return bvh::closest_segment(query, item.a, item.b);")
-def closest(query: wp.vec3, item: SilhouetteItem3) -> wp.vec3: ...
+def _euclidean(arithmetic):
+    @wp.func_native(f"return bvh::closest_segment<{arithmetic.native_type}>(query, item.a, item.b);")
+    def closest(query: wp.vec3, item: SilhouetteItem3) -> wp.vec3: ...
+
+    return projected_euclidean(_SPACE, SilhouetteEdgesData3, load, closest,
+                               arithmetic=arithmetic, native=_SEGMENT_DISTANCE_HEADERS)
+
 
 @wp.func
 def endpoints(item: SilhouetteItem3):
@@ -62,10 +67,10 @@ class SilhouetteEdges3:
     item_type = SilhouetteItem3
     load = as_warp_function(load)
     bounds_of_item = as_warp_function(bounds_of_item)
-    euclidean = projected_euclidean(space, data_type, load, closest, native=_SEGMENT_DISTANCE_HEADERS)
+    euclidean = CapabilityFamily(_euclidean)
     endpoints = EndpointOps(as_warp_function(endpoints))
     adjacent_normals = AdjacentNormalOps(as_warp_function(normal_sides))
-    native = _SEGMENT_DISTANCE_HEADERS
+    native = None
 
     def data(self, starts: ArrayLike, ends: ArrayLike, normal0: ArrayLike, normal1: ArrayLike) -> SilhouetteEdgesArrays3:
         return _PREPARE_DATA(starts, ends, normal0, normal1)

@@ -3,6 +3,8 @@
 The tiny point policy deliberately has two events per primitive, making it
 possible to test stateful iteration independently of built-in intersections.
 """
+from sengi.warp.contracts import CapabilityFamily
+from sengi.util.precision import Arithmetic
 from sengi.geometry.space import Space3
 from sengi.warp.contracts import as_warp_function, Ray
 from sengi.warp.contracts import warp_func, warp_struct
@@ -173,7 +175,7 @@ class ExternalFeatures:
     load: WarpFunction[[FeatureData, int], ExternalItem] = feature_load
     bounds_of_item: WarpFunction[[ExternalItem], tuple[wp.vec3, wp.vec3]] = external_bounds
     item_type: WarpType[ExternalItem] = ExternalItem
-    euclidean = projected_euclidean(space, data_type, load, feature_closest)
+    euclidean = CapabilityFamily(lambda arithmetic, space=space, data_type=data_type, load=load: projected_euclidean(space, data_type, load, feature_closest, arithmetic=arithmetic))
 
 
 
@@ -259,7 +261,7 @@ class ExternalRobinMetric:
 
     native: None = None
 
-    def bind_robin(self, primitive: PrimitiveSpec[HostT, ExternalData, ExternalItem, wp.vec3]
+    def bind_robin(self, primitive: PrimitiveSpec[HostT, ExternalData, ExternalItem, wp.vec3], arithmetic: Arithmetic
                    ) -> RobinOps[wp.vec3, ExternalData, ExternalItem, BoundaryCore, SilhouetteMeta]:
         return make_robin_ops()
 

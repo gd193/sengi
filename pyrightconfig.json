@@ -4,7 +4,6 @@
     "src/sengi/util/precision.pyi",
     "src/sengi/primitives/points/types.py",
     "src/sengi/primitives/discs/types.py",
-    "src/sengi/primitives/discs/predicates.py",
     "src/sengi/primitives/segments/types.py",
     "src/sengi/primitives/triangles/types.py",
     "src/sengi/primitives/planar_quads/types.py",

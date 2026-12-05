@@ -4,7 +4,9 @@ from typing import Any, Generic, Protocol, TypeVar, runtime_checkable
 
 import warp as wp
 
+from sengi.util.precision import Arithmetic, FP32
 from sengi.warp.contracts import (
+    CapabilityFamily,
     Capability, DevicePrimitiveSpec, PrimitiveSpec, TraversalHints, WarpFunction, WarpType, PointPair, SpaceSpec,
 )
 from sengi.metrics.robin import RobinGeometryDevicePrimitive, RobinGeometryOps, RobinOps
@@ -78,12 +80,12 @@ class MetricOps(Generic[QueryT, DeviceDataT, ItemT, CandidateT, PointT]):
 
 @runtime_checkable
 class Metric(NativeHeaderProvider, Protocol[PrimitiveIn, QueryT, DeviceDataT, ItemT, CandidateT, PointT]):
-    def bind(self, primitive: PrimitiveIn) -> MetricOps[QueryT, DeviceDataT, ItemT, CandidateT, PointT]: ...
+    def bind(self, primitive: PrimitiveIn, arithmetic: Arithmetic) -> MetricOps[QueryT, DeviceDataT, ItemT, CandidateT, PointT]: ...
 
 
 @runtime_checkable
 class Predicate(NativeHeaderProvider, Protocol[PrimitiveIn, QueryT, ItemT]):
-    def bind(self, primitive: PrimitiveIn, context: PredicateContext[QueryT]) -> WarpFunction[[QueryT, ItemT], bool]: ...
+    def bind(self, primitive: PrimitiveIn, context: PredicateContext[QueryT], arithmetic: Arithmetic) -> WarpFunction[[QueryT, ItemT], bool]: ...
 
 
 @dataclass(frozen=True)
@@ -103,7 +105,7 @@ class EuclideanOps(Generic[DeviceDataT, ItemT, CandidateT, PointT]):
 class EuclideanPrimitive(DevicePrimitiveSpec[DeviceDataT, ItemT, PointT],
                          Protocol[DeviceDataT, ItemT, CandidateT, PointT]):
     @property
-    def euclidean(self) -> EuclideanOps[DeviceDataT, ItemT, CandidateT, PointT]: ...
+    def euclidean(self) -> CapabilityFamily[EuclideanOps[DeviceDataT, ItemT, CandidateT, PointT]]: ...
 
 
 class EuclideanPrimitiveSpec(PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT],
@@ -125,7 +127,7 @@ class EuclideanRobinPrimitive(EuclideanPrimitive[DeviceDataT, ItemT, CandidateT,
 @runtime_checkable
 class _HasEuclidean(Protocol):
     @property
-    def euclidean(self) -> EuclideanOps[Any, Any, Any, Any]: ...
+    def euclidean(self) -> CapabilityFamily[EuclideanOps[Any, Any, Any, Any]]: ...
 
 
 EUCLIDEAN = Capability(_HasEuclidean, lambda provider: provider.euclidean, EuclideanOps)
@@ -220,13 +222,13 @@ class NearestCallbacks(Generic[ItemT, PointT]):
     lower_bound: WarpFunction[[PointT, wp.vec3, wp.vec3], float]
     native: NativeHeaders | None = None
 
-    def bind(self, primitive: DevicePrimitiveSpec[DeviceDataT, ItemT, PointT]) -> MetricOps[PointT, DeviceDataT, ItemT, PointT, PointT]: ...
+    def bind(self, primitive: DevicePrimitiveSpec[DeviceDataT, ItemT, PointT], arithmetic: Arithmetic) -> MetricOps[PointT, DeviceDataT, ItemT, PointT, PointT]: ...
 
 @dataclass(frozen=True)
 class Euclidean:
     native: NativeHeaders | None = field(default=None, init=False)
-    def bind(self, primitive: EuclideanPrimitive[D, I, CandidateT, P]) -> MetricOps[P, D, I, CandidateT, P]: ...
-    def bind_robin(self, primitive: EuclideanRobinPrimitive[D, I, CandidateT, P, CD, FD]) -> RobinOps[P, D, I, CD, FD]: ...
+    def bind(self, primitive: EuclideanPrimitive[D, I, CandidateT, P], arithmetic: Arithmetic) -> MetricOps[P, D, I, CandidateT, P]: ...
+    def bind_robin(self, primitive: EuclideanRobinPrimitive[D, I, CandidateT, P, CD, FD], arithmetic: Arithmetic) -> RobinOps[P, D, I, CD, FD]: ...
     @staticmethod
     def with_ops(ops: EuclideanOps[D, I, CandidateT, P]) -> Metric[DevicePrimitiveSpec[D, I, P], P, D, I, CandidateT, P]: ...
     @staticmethod
@@ -236,27 +238,27 @@ class Euclidean:
 
 class _ExplicitRobinGeometry(Generic[D, I, P, CD, FD]):
     native: NativeHeaders | None
-    def bind_robin(self, primitive: EuclideanPrimitive[D, I, CandidateT, P]) -> RobinOps[P, D, I, CD, FD]: ...
+    def bind_robin(self, primitive: EuclideanPrimitive[D, I, CandidateT, P], arithmetic: Arithmetic) -> RobinOps[P, D, I, CD, FD]: ...
 
 
 @dataclass(frozen=True)
 class Angular:
     native: NativeHeaders | None = field(default=None, init=False)
-    def bind(self, primitive: EndpointDevicePrimitive[D, I, P]) -> MetricOps[PointPair, D, I, P, P]: ...
+    def bind(self, primitive: EndpointDevicePrimitive[D, I, P], arithmetic: Arithmetic) -> MetricOps[PointPair, D, I, P, P]: ...
     @staticmethod
     def with_endpoints(ops: EndpointOps[I, P]) -> _ExplicitAngular[I, P]: ...
 
 
 class _ExplicitAngular(Generic[I, P]):
     native: NativeHeaders | None
-    def bind(self, primitive: DevicePrimitiveSpec[D, I, P]) -> MetricOps[PointPair, D, I, P, P]: ...
+    def bind(self, primitive: DevicePrimitiveSpec[D, I, P], arithmetic: Arithmetic) -> MetricOps[PointPair, D, I, P, P]: ...
 
 
 @dataclass(frozen=True)
 class Silhouette:
     native: NativeHeaders | None = field(default=None, init=False)
     def bind(self, primitive: AdjacentNormalDevicePrimitive[D, I, P],
-             context: PredicateContext[QueryT]) -> WarpFunction[[QueryT, I], bool]: ...
+             context: PredicateContext[QueryT], arithmetic: Arithmetic) -> WarpFunction[[QueryT, I], bool]: ...
     @staticmethod
     def with_adjacent_normals(ops: AdjacentNormalOps[I]) -> _ExplicitSilhouette[I]: ...
 
@@ -264,12 +266,12 @@ class Silhouette:
 class _ExplicitSilhouette(Generic[I]):
     native: NativeHeaders | None
     def bind(self, primitive: DevicePrimitiveSpec[D, I, P],
-             context: PredicateContext[QueryT]) -> WarpFunction[[QueryT, I], bool]: ...
+             context: PredicateContext[QueryT], arithmetic: Arithmetic) -> WarpFunction[[QueryT, I], bool]: ...
 
 
 def projected_euclidean(space: SpaceSpec[PointT], Geometry: WarpType[DeviceDataT],
                         load: WarpFunction[[DeviceDataT, int], ItemT],
-                        closest: WarpFunction[[PointT, ItemT], PointT], *,
+                        closest: WarpFunction[[PointT, ItemT], PointT], *, arithmetic: Arithmetic = FP32,
                         native: NativeHeaders | None = ...) -> EuclideanOps[DeviceDataT, ItemT, PointT, PointT]: ...
 def slot_evaluator(Query: WarpType[QueryT], Geometry: WarpType[DeviceDataT],
                    load: WarpFunction[[DeviceDataT, int], ItemT],

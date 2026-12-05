@@ -6,6 +6,7 @@ from typing import Any, Generic, TypeVar
 import jax.numpy as jnp
 import warp as wp
 
+from sengi.util.precision import Arithmetic, FP32, normalize_arithmetic
 from sengi.boundary.data import SILHOUETTE_FEATURES, ConeFeatures, ConePredicateFeatures, PredicateFeatures
 from sengi.warp.contracts import resolve_capability
 from sengi.metrics.nearest import MetricOps, NodeFilter
@@ -40,7 +41,7 @@ class _SilhouetteMetric:
         return self.feature_native if self.visibility is None else None
 
     @lru_cache(maxsize=None)
-    def bind(self, primitive):
+    def bind(self, primitive, arithmetic):
         ops = self.ops
         visibility = self.visibility
         if visibility is None:
@@ -75,11 +76,12 @@ class SilhouetteQuery(BoundQuery, Generic[H, D, ItemT, P, Q, CH, FH, FD, FI]):
         return self.query(IndexData(feature_tree, meta), queries, max_distance)
 
 
-def bind(spec, metric=None, *, features=None, predicate=None, stack_capacity=STACK_CAPACITY, block_dim=64):
+def bind(spec, metric=None, *, arithmetic: Arithmetic = FP32, features=None, predicate=None, stack_capacity=STACK_CAPACITY, block_dim=64):
+    arithmetic = normalize_arithmetic(arithmetic)
     primitive = spec.primitive
 
     metric = resolve_metric(metric, None, None, "silhouette.bind")
-    features = resolve_capability(primitive, SILHOUETTE_FEATURES, features)
+    features = resolve_capability(primitive, SILHOUETTE_FEATURES, features, arithmetic=arithmetic)
     visibility = None
     if predicate is None:
         if isinstance(features, (PredicateFeatures, ConePredicateFeatures)):
@@ -89,18 +91,18 @@ def bind(spec, metric=None, *, features=None, predicate=None, stack_capacity=STA
         if isinstance(features, ConeFeatures):
             visibility = features.visibility
     feature = features.feature_spec.primitive
-    ops = bind_metric(feature, metric)
-    predicate = bind_predicate(feature, predicate, ops)
-    return _make_silhouette(primitive, ops, features, predicate, visibility, stack_capacity, block_dim)
+    ops = bind_metric(feature, metric, arithmetic)
+    predicate = bind_predicate(feature, predicate, ops, arithmetic)
+    return _make_silhouette(primitive, arithmetic, ops, features, predicate, visibility, stack_capacity, block_dim)
 
 
 @cache_query
-def _make_silhouette(primitive, ops, features, predicate, visibility, stack_capacity, block_dim):
+def _make_silhouette(primitive, arithmetic, ops, features, predicate, visibility, stack_capacity, block_dim):
     from sengi.queries.nearest import bind as bind_nearest
 
     feature = features.feature_spec.primitive
     metric = _SilhouetteMetric(ops, visibility, resolve_native_headers(features))
-    query = bind_nearest(features.feature_spec, metric, predicate=predicate,
+    query = bind_nearest(features.feature_spec, metric, predicate=predicate, arithmetic=arithmetic,
                          stack_capacity=stack_capacity, block_dim=block_dim, cache_bounds=False,
                          packed_nodes=False, group_leaves=False)
     nearest = query.device

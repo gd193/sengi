@@ -6,6 +6,7 @@ import pytest
 import warp as wp
 
 from sengi import bvh
+from sengi.util.precision import CFP32, FP32
 from sengi.bvh.device_tree import DeviceTree
 from sengi.primitives.triangles import Triangles3
 from sengi.queries import knn, nearest, radius
@@ -111,17 +112,18 @@ def test_triangle_projection_and_closed_cap(gpu, vertices, query, foot, distance
         np.testing.assert_array_equal(statuses, [0, 1])
 
 
-def test_far_triangle_cancellation(gpu):
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
+def test_far_triangle_cancellation(gpu, arithmetic):
     # The exact A-to-B dot is +3/8. Rounding P - A to float32 before
     # taking the dot gives -1/8, which would incorrectly select A.
     vertices = ((-0.5, 0, 0), (0.5, 1, 1), (-0.5, 1, 0))
     point = np.array([[2**24, -2**24, -0.125]], dtype=np.float32)
-    foot = [[-0.375, 0.125, 0.125]]
+    foot = [[-0.5, 0, 0]] if arithmetic is FP32 else [[-0.375, 0.125, 0.125]]
     primitive = Triangles3()
     Geometry = primitive.data_type
     with jax.default_device(gpu):
         index = bvh.build(primitive, primitive.indexed(vertices, [[0, 1, 2]]))
-        query = nearest.bind(index.spec)
+        query = nearest.bind(index.spec, arithmetic=arithmetic)
         points, _, ids, statuses = map(np.asarray, query(index.data, point))
     np.testing.assert_array_equal(points, foot)
     np.testing.assert_array_equal(ids, [0])

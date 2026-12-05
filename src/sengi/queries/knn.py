@@ -7,6 +7,7 @@ from typing import Generic, TypeVar
 import jax.numpy as jnp
 import warp as wp
 
+from sengi.util.precision import Arithmetic, FP32, normalize_arithmetic
 from sengi.warp.launch import ArrayQuery, BoundQuery, bind_device_query, bind_query, cache_query
 from sengi.queries.nearest import prepare_nearest
 from sengi.metrics.specialization import (
@@ -63,7 +64,7 @@ def validate_batch_size(rows: int, k: int) -> None:
                          "Split the queries into smaller batches.")
 
 
-def bind(spec, k, metric=None, *, evaluate=None, lower_bound=None, predicate=None,
+def bind(spec, k, metric=None, *, arithmetic: Arithmetic = FP32, evaluate=None, lower_bound=None, predicate=None,
              stack_capacity=STACK_CAPACITY, block_dim=64, cache_bounds=None,
              packed_nodes=True, group_leaves=None, return_points=False, result_policy=None):
     """Specialize a fused k-nearest query using a metric or two static Warp callbacks.
@@ -78,6 +79,7 @@ def bind(spec, k, metric=None, *, evaluate=None, lower_bound=None, predicate=Non
     k is a positive Python int.
     With return_points=True, coordinates replace IDs and use zero padding.
     """
+    arithmetic = normalize_arithmetic(arithmetic)
     primitive = spec.primitive
     if isinstance(k, bool) or not isinstance(k, int):
         raise TypeError("k must be a positive static Python int")
@@ -87,15 +89,15 @@ def bind(spec, k, metric=None, *, evaluate=None, lower_bound=None, predicate=Non
     if result_policy is not None and return_points:
         raise ValueError("result_policy and return_points are mutually exclusive")
     metric = resolve_metric(metric, evaluate, lower_bound, "knn.bind")
-    ops = bind_metric(primitive, metric)
-    predicate = bind_predicate(primitive, predicate, ops)
+    ops = bind_metric(primitive, metric, arithmetic)
+    predicate = bind_predicate(primitive, predicate, ops, arithmetic)
     hints = ops.traversal_hints
     cache_bounds = "knn" in hints.cached_bounds_for if cache_bounds is None else bool(cache_bounds)
     group_leaves = hints.grouped_leaves if group_leaves is None else bool(group_leaves)
     packed_nodes = bool(packed_nodes)
     if result_policy is not None:
         result_policy = resolve_result(result_policy, primitive)
-    return _make_knn(primitive, k, ops, predicate=predicate,
+    return _make_knn(primitive, arithmetic, k, ops, predicate=predicate,
                      stack_capacity=stack_capacity, block_dim=block_dim,
                      cache_bounds=cache_bounds, packed_nodes=packed_nodes,
                      group_leaves=group_leaves, return_points=return_points,
@@ -108,7 +110,7 @@ def _payload_type(fields):
 
 
 @cache_query
-def _make_knn(primitive, k, ops, *, predicate=None,
+def _make_knn(primitive, arithmetic, k, ops, *, predicate=None,
               stack_capacity=STACK_CAPACITY, block_dim=64, cache_bounds=True,
               packed_nodes=True, group_leaves=False, return_points=False,
               result_policy=None):
@@ -213,7 +215,7 @@ def _make_knn(primitive, k, ops, *, predicate=None,
     native_requirements = (candidates.build_options,)
     if result_policy is not None:
         return bind_device_query(SelectedKnnQuery, primitive, block_dim,
-                                 device=knn, abi=TRAVERSAL_ABI,
+                                 device=knn, abi=TRAVERSAL_ABI, arithmetic=arithmetic,
                                  ops=ops, k=k, result_policy=result_policy,
                                  components=components,
                                  native_providers=(*metric_native_providers(ops, predicate), result_policy),
@@ -225,7 +227,7 @@ def _make_knn(primitive, k, ops, *, predicate=None,
     body = ["count, status = wp.static(knn)(read_queries(queries, i), read_caps(caps, i), tree, geometry, out_score, out_id, i)",
             "store_array(out_count, i, count)", "store_array(out_status, i, status)"]
     return bind_query(KnnQuery, "knn_kernel", primitive, inputs, outputs, body, {"knn": knn},
-                      block_dim, abi=TRAVERSAL_ABI, device=knn, check_batch=partial(validate_batch_size, k=k),
+                      block_dim, abi=TRAVERSAL_ABI, arithmetic=arithmetic, device=knn, check_batch=partial(validate_batch_size, k=k),
                       ops=ops, k=k, return_points=return_points, components=components,
                       native_providers=metric_native_providers(ops, predicate),
                       native_requirements=native_requirements)

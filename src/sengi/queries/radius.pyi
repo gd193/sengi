@@ -3,6 +3,7 @@ from typing import Any, Generic, Literal, TypeVar, overload
 import jax
 from jax.typing import ArrayLike
 import warp as wp
+from sengi.util.precision import Arithmetic, FP32
 from sengi.bvh.device_tree import DeviceTree
 from sengi.util.headers import NativeHeaders
 from sengi.warp.contracts import DevicePrimitiveSpec, WarpFunction, WarpRef, WarpType
@@ -47,7 +48,7 @@ class RadiusReduction(BoundQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT,
 
 @overload
 def bind(spec: IndexSpec[EuclideanNormalPrimitive[HostDataT, DeviceDataT, ItemT, CandidateT, PointT]],
-                metric: Euclidean | None = ..., *,
+                metric: Euclidean | None = ..., *, arithmetic: Arithmetic = FP32,
                 evaluate: None = ...,
                 lower_bound: None = ...,
                 predicate: Silhouette,
@@ -58,7 +59,7 @@ def bind(spec: IndexSpec[EuclideanNormalPrimitive[HostDataT, DeviceDataT, ItemT,
 
 @overload
 def bind(spec: IndexSpec[EndpointNormalPrimitive[HostDataT, DeviceDataT, ItemT, PointT]],
-                metric: Angular, *,
+                metric: Angular, *, arithmetic: Arithmetic = FP32,
                 evaluate: None = ...,
                 lower_bound: None = ...,
                 predicate: Silhouette,
@@ -69,7 +70,7 @@ def bind(spec: IndexSpec[EndpointNormalPrimitive[HostDataT, DeviceDataT, ItemT, 
 
 @overload
 def bind(spec: IndexSpec[EndpointPrimitive[HostDataT, DeviceDataT, ItemT, PointT]],
-                metric: Angular, *,
+                metric: Angular, *, arithmetic: Arithmetic = FP32,
                 evaluate: None = ...,
                 lower_bound: None = ...,
                 predicate: WarpFunction[[PointPair, ItemT], bool]
@@ -82,7 +83,7 @@ def bind(spec: IndexSpec[EndpointPrimitive[HostDataT, DeviceDataT, ItemT, PointT
 
 @overload
 def bind(spec: HostIndexSpec[EuclideanPr, DeviceDataT, ItemT, PointT, HostDataT],
-                metric: Euclidean | None = ..., *,
+                metric: Euclidean | None = ..., *, arithmetic: Arithmetic = FP32,
                 evaluate: None = ...,
                 lower_bound: None = ...,
                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[EuclideanPr, PointT, ItemT] | None = ...,
@@ -93,7 +94,7 @@ def bind(spec: HostIndexSpec[EuclideanPr, DeviceDataT, ItemT, PointT, HostDataT]
 
 @overload
 def bind(spec: IndexSpec[EuclideanNormalPrimitive[HostDataT, DeviceDataT, ItemT, CandidateT, PointT]],
-                metric: Euclidean | None = ..., *,
+                metric: Euclidean | None = ..., *, arithmetic: Arithmetic = FP32,
                 evaluate: None = ...,
                 lower_bound: None = ...,
                 predicate: Silhouette,
@@ -105,7 +106,7 @@ def bind(spec: IndexSpec[EuclideanNormalPrimitive[HostDataT, DeviceDataT, ItemT,
 
 @overload
 def bind(spec: IndexSpec[EndpointNormalPrimitive[HostDataT, DeviceDataT, ItemT, PointT]],
-                metric: Angular, *,
+                metric: Angular, *, arithmetic: Arithmetic = FP32,
                 evaluate: None = ...,
                 lower_bound: None = ...,
                 predicate: Silhouette,
@@ -117,7 +118,7 @@ def bind(spec: IndexSpec[EndpointNormalPrimitive[HostDataT, DeviceDataT, ItemT, 
 
 @overload
 def bind(spec: IndexSpec[EndpointPrimitive[HostDataT, DeviceDataT, ItemT, PointT]],
-                metric: Angular, *,
+                metric: Angular, *, arithmetic: Arithmetic = FP32,
                 evaluate: None = ...,
                 lower_bound: None = ...,
                 predicate: WarpFunction[[PointPair, ItemT], bool]
@@ -131,7 +132,7 @@ def bind(spec: IndexSpec[EndpointPrimitive[HostDataT, DeviceDataT, ItemT, PointT
 
 @overload
 def bind(spec: HostIndexSpec[EuclideanPr, DeviceDataT, ItemT, PointT, HostDataT],
-                metric: Euclidean | None = ..., *,
+                metric: Euclidean | None = ..., *, arithmetic: Arithmetic = FP32,
                 evaluate: None = ...,
                 lower_bound: None = ...,
                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[EuclideanPr, PointT, ItemT] | None = ...,
@@ -143,7 +144,7 @@ def bind(spec: HostIndexSpec[EuclideanPr, DeviceDataT, ItemT, PointT, HostDataT]
 
 @overload
 def bind(spec: HostIndexSpec[Pr, DeviceDataT, ItemT, PointT, HostDataT],
-                metric: Metric[Pr, QueryT, DeviceDataT, ItemT, CandidateT, PointT], *,
+                metric: Metric[Pr, QueryT, DeviceDataT, ItemT, CandidateT, PointT], *, arithmetic: Arithmetic = FP32,
                 predicate: WarpFunction[[QueryT, ItemT], bool] | Predicate[Pr, QueryT, ItemT] | None = ...,
                 mode: Literal["any", "count"] = ..., accumulator: None = ...,
                 stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
@@ -152,7 +153,7 @@ def bind(spec: HostIndexSpec[Pr, DeviceDataT, ItemT, PointT, HostDataT],
 
 @overload
 def bind(spec: HostIndexSpec[Pr, DeviceDataT, ItemT, PointT, HostDataT],
-                metric: Metric[Pr, QueryT, DeviceDataT, ItemT, CandidateT, PointT], *,
+                metric: Metric[Pr, QueryT, DeviceDataT, ItemT, CandidateT, PointT], *, arithmetic: Arithmetic = FP32,
                 predicate: WarpFunction[[QueryT, ItemT], bool] | Predicate[Pr, QueryT, ItemT] | None = ...,
                 mode: Literal["accumulate"],
                 accumulator: RadiusAccumulator[QueryT, ItemT, PointT, StateT, ResultT],
@@ -162,7 +163,7 @@ def bind(spec: HostIndexSpec[Pr, DeviceDataT, ItemT, PointT, HostDataT],
 
 @overload
 def bind(spec: HostIndexSpec[Pr, DeviceDataT, ItemT, PointT, HostDataT],
-                metric: None = ..., *,
+                metric: None = ..., *, arithmetic: Arithmetic = FP32,
                 evaluate: WarpFunction[[PointT, ItemT], tuple[PointT, float]],
                 lower_bound: WarpFunction[[PointT, wp.vec3, wp.vec3], float],
                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[Pr, PointT, ItemT] | None = ...,
@@ -173,7 +174,7 @@ def bind(spec: HostIndexSpec[Pr, DeviceDataT, ItemT, PointT, HostDataT],
 
 @overload
 def bind(spec: HostIndexSpec[Pr, DeviceDataT, ItemT, PointT, HostDataT],
-                metric: None = ..., *,
+                metric: None = ..., *, arithmetic: Arithmetic = FP32,
                 evaluate: WarpFunction[[PointT, ItemT], tuple[PointT, float]],
                 lower_bound: WarpFunction[[PointT, wp.vec3, wp.vec3], float],
                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[Pr, PointT, ItemT] | None = ...,
@@ -185,7 +186,7 @@ def bind(spec: HostIndexSpec[Pr, DeviceDataT, ItemT, PointT, HostDataT],
 
 @overload
 def bind(spec: IndexSpec[EuclideanNormalDevicePrimitive[DeviceDataT, ItemT, CandidateT, PointT]],
-                metric: Euclidean | None = ..., *,
+                metric: Euclidean | None = ..., *, arithmetic: Arithmetic = FP32,
                 evaluate: None = ...,
                 lower_bound: None = ...,
                 predicate: Silhouette,
@@ -196,7 +197,7 @@ def bind(spec: IndexSpec[EuclideanNormalDevicePrimitive[DeviceDataT, ItemT, Cand
 
 @overload
 def bind(spec: DeviceIndexSpec[EuclideanPr, DeviceDataT, ItemT, PointT],
-                metric: Euclidean | None = ..., *,
+                metric: Euclidean | None = ..., *, arithmetic: Arithmetic = FP32,
                 evaluate: None = ...,
                 lower_bound: None = ...,
                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[EuclideanPr, PointT, ItemT] | None = ...,
@@ -207,7 +208,7 @@ def bind(spec: DeviceIndexSpec[EuclideanPr, DeviceDataT, ItemT, PointT],
 
 @overload
 def bind(spec: IndexSpec[EuclideanNormalDevicePrimitive[DeviceDataT, ItemT, CandidateT, PointT]],
-                metric: Euclidean | None = ..., *,
+                metric: Euclidean | None = ..., *, arithmetic: Arithmetic = FP32,
                 evaluate: None = ...,
                 lower_bound: None = ...,
                 predicate: Silhouette,
@@ -219,7 +220,7 @@ def bind(spec: IndexSpec[EuclideanNormalDevicePrimitive[DeviceDataT, ItemT, Cand
 
 @overload
 def bind(spec: DeviceIndexSpec[EuclideanPr, DeviceDataT, ItemT, PointT],
-                metric: Euclidean | None = ..., *,
+                metric: Euclidean | None = ..., *, arithmetic: Arithmetic = FP32,
                 evaluate: None = ...,
                 lower_bound: None = ...,
                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[EuclideanPr, PointT, ItemT] | None = ...,
@@ -231,7 +232,7 @@ def bind(spec: DeviceIndexSpec[EuclideanPr, DeviceDataT, ItemT, PointT],
 
 @overload
 def bind(spec: DeviceIndexSpec[Pr, DeviceDataT, ItemT, PointT],
-                metric: Metric[Pr, QueryT, DeviceDataT, ItemT, CandidateT, PointT], *,
+                metric: Metric[Pr, QueryT, DeviceDataT, ItemT, CandidateT, PointT], *, arithmetic: Arithmetic = FP32,
                 predicate: WarpFunction[[QueryT, ItemT], bool] | Predicate[Pr, QueryT, ItemT] | None = ...,
                 mode: Literal["any", "count"] = ..., accumulator: None = ...,
                 stack_capacity: int = ..., block_dim: int = ..., cache_bounds: bool | None = ...,
@@ -240,7 +241,7 @@ def bind(spec: DeviceIndexSpec[Pr, DeviceDataT, ItemT, PointT],
 
 @overload
 def bind(spec: DeviceIndexSpec[Pr, DeviceDataT, ItemT, PointT],
-                metric: Metric[Pr, QueryT, DeviceDataT, ItemT, CandidateT, PointT], *,
+                metric: Metric[Pr, QueryT, DeviceDataT, ItemT, CandidateT, PointT], *, arithmetic: Arithmetic = FP32,
                 predicate: WarpFunction[[QueryT, ItemT], bool] | Predicate[Pr, QueryT, ItemT] | None = ...,
                 mode: Literal["accumulate"],
                 accumulator: RadiusAccumulator[QueryT, ItemT, PointT, StateT, ResultT],
@@ -250,7 +251,7 @@ def bind(spec: DeviceIndexSpec[Pr, DeviceDataT, ItemT, PointT],
 
 @overload
 def bind(spec: DeviceIndexSpec[Pr, DeviceDataT, ItemT, PointT],
-                metric: None = ..., *,
+                metric: None = ..., *, arithmetic: Arithmetic = FP32,
                 evaluate: WarpFunction[[PointT, ItemT], tuple[PointT, float]],
                 lower_bound: WarpFunction[[PointT, wp.vec3, wp.vec3], float],
                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[Pr, PointT, ItemT] | None = ...,
@@ -261,7 +262,7 @@ def bind(spec: DeviceIndexSpec[Pr, DeviceDataT, ItemT, PointT],
 
 @overload
 def bind(spec: DeviceIndexSpec[Pr, DeviceDataT, ItemT, PointT],
-                metric: None = ..., *,
+                metric: None = ..., *, arithmetic: Arithmetic = FP32,
                 evaluate: WarpFunction[[PointT, ItemT], tuple[PointT, float]],
                 lower_bound: WarpFunction[[PointT, wp.vec3, wp.vec3], float],
                 predicate: WarpFunction[[PointT, ItemT], bool] | Predicate[Pr, PointT, ItemT] | None = ...,

@@ -1,49 +1,30 @@
 #pragma once
 #include "triangle_nearest.h"
-#include "../../../geometry/native/plane_height.h"
 
+#include "../../../geometry/native/polygon.h"
 namespace bvh {
 
 struct TriangleRobinGeometry {
-    struct Face {
-        wp::vec3 a, b, c;
-    };
+    struct Face { wp::vec3 a, b, c; };
 
     template <class Geometry>
     CUDA_CALLABLE static inline Face load(const Geometry &geometry, int slot) {
-        const wp::vec3 a = geometry.a[slot];
-        const wp::vec3i ids = geometry.indices[slot];
-        return {a, geometry.vertices[ids[1]], geometry.vertices[ids[2]]};
+        return {geometry.a[slot], geometry.b[slot], geometry.c[slot]};
     }
 
-    CUDA_CALLABLE static inline wp::vec3 anchor(const Face &face) { return face.a; }
-
-    CUDA_CALLABLE static double refine_height(const wp::vec3 &p, const Face &face, double relative_error) {
-        return refine_plane_height(p, face.a, face.b, face.c, relative_error);
+    template <typename A>
+    CUDA_CALLABLE static inline auto height(const wp::vec3 &p, const Face &face) {
+        return polygon_height<A>(p, face.a, face.b, face.c);
     }
 
-    template <class Core>
-    CUDA_CALLABLE static inline wp::vec3 normal(const Core &core, int slot) {
-        return core.primitive_normal[slot];
+    template <typename A>
+    CUDA_CALLABLE static inline auto farthest_score(const wp::vec3 &p, const Face &face) {
+        return polygon_farthest_score<A>(p, {face.a, face.b, face.c});
     }
 
-    template <typename T>
-    CUDA_CALLABLE static inline wp::vec_t<2, T> vertex_distances(
-        const wp::vec_t<3, T> &p, const wp::vec_t<3, T> &view, const Face &face) {
-        const auto db = wp::vec_t<3, T>(face.b) - p;
-        const auto dc = wp::vec_t<3, T>(face.c) - p;
-        const T a = wp::dot(view, view), b = wp::dot(db, db), c = wp::dot(dc, dc);
-        return {wp::min(a, wp::min(b, c)), wp::max(a, wp::max(b, c))};
-    }
-
-    template <typename T = float>
-    CUDA_CALLABLE static inline T farthest_score(const wp::vec3 &p, const Face &face) {
-        const wp::vec_t<3, T> point(p);
-        return vertex_distances(point, point - wp::vec_t<3, T>(face.a), face)[1];
-    }
-
+    template <typename A>
     CUDA_CALLABLE static inline float closest_score(const wp::vec3 &p, const Face &face) {
-        return triangle_nearest_candidate(p, face.a, face.b, face.c, INFINITY)[3];
+        return triangle_nearest_candidate<A>(p, face.a, face.b, face.c, INFINITY)[3];
     }
 };
 

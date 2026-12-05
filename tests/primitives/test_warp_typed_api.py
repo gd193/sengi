@@ -1,4 +1,5 @@
 """External structural primitives and typed callbacks use the public API."""
+from sengi.util.precision import FP32
 from sengi import bvh
 from dataclasses import FrozenInstanceError
 
@@ -29,7 +30,7 @@ def test_external_primitive_callback_parity_and_canonical_cache():
     sugar = bind_nearest(bvh.IndexSpec(primitive), evaluate=external_evaluate, lower_bound=external_bound)
     assert explicit is sugar
     assert explicit.kernel is sugar.kernel
-    assert policy.bind(primitive).node_bound is external_bound
+    assert policy.bind(primitive, FP32).node_bound is external_bound
     with pytest.raises(FrozenInstanceError):
         policy.evaluate = external_evaluate
     positions = jnp.array([[0., 1., 0.], [5., 0., 0.], [2., 2., 2.]], dtype=jnp.float32)

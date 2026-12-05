@@ -4,6 +4,7 @@ from typing import Any, Generic, Protocol, TypeVar, overload, runtime_checkable
 
 import warp as wp
 
+from sengi.util.precision import Arithmetic
 from sengi.bvh.device_tree import DeviceTree
 from sengi.metrics.nearest import MetricOps
 from sengi.warp.contracts import (
@@ -118,7 +119,7 @@ class RobinOps(Generic[Q, D, I, CD, FD]):
 
 @runtime_checkable
 class RobinMetric(NativeHeaderProvider, Protocol[PrIn, Q, D, I, CD, FD]):
-    def bind_robin(self, primitive: PrIn) -> RobinOps[Q, D, I, CD, FD]: ...
+    def bind_robin(self, primitive: PrIn, arithmetic: Arithmetic) -> RobinOps[Q, D, I, CD, FD]: ...
 
 def bind_robin_metric(primitive: PrIn, metric: RobinMetric[PrIn, Q, D, I, CD, FD]) -> RobinOps[Q, D, I, CD, FD]: ...
 
@@ -141,6 +142,7 @@ class FlatSurfaceAssembly:
     """Metric-owned native templates to instantiate with the geometry policies."""
     range_leaf: str
     node_visit: str
+    arithmetic: Arithmetic
 
 
 class FlatSurfaceSpecializer(Protocol[P, D, CD, FD]):
@@ -211,6 +213,6 @@ class RobinGeometryPrimitive(PrimitiveSpec[H, D, I, P], RobinGeometryDevicePrimi
 
 
 def bind_euclidean_robin(primitive: DevicePrimitiveSpec[D, I, P], nearest: MetricOps[P, D, I, C, P],
-                         geometry: RobinGeometryOps[D, I, P, CD, FD]
+                         geometry: RobinGeometryOps[D, I, P, CD, FD], arithmetic: Arithmetic
                          ) -> RobinOps[P, D, I, CD, FD]: ...
 

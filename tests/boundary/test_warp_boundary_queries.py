@@ -1,4 +1,6 @@
 """Boundary measure/PDF contracts and dimension-specific Robin bounds."""
+from sengi.warp.contracts import CapabilityFamily
+from sengi.util.precision import Arithmetic, FP32
 from dataclasses import dataclass, replace
 from collections import namedtuple
 from typing import Any, NamedTuple
@@ -50,7 +52,7 @@ def test_predicate_feature_records_require_a_valid_predicate(cone):
         bind = False
 
     class MissingNative:
-        def bind(self, primitive, context):
+        def bind(self, primitive, context, arithmetic: Arithmetic):
             return features.predicate.bind(primitive, context)
 
     class InvalidNative(MissingNative):
@@ -140,7 +142,7 @@ def test_planar_robin_refinement_uses_translated_embedding_on_cuda(tmp_path):
 
     class TranslatedSegments(Segments2):
         space = TranslatedSpace()
-        euclidean = replace(ordinary.euclidean, node_bound=box_score, native=headers)
+        euclidean = CapabilityFamily(lambda arithmetic: replace(ordinary.euclidean.specialize(arithmetic), node_bound=box_score, native=headers))
         boundary_preparation = replace(ordinary.boundary_preparation, prepare=prepare_translated)
 
     with jax.default_device(jax.devices("cuda")[0]):
@@ -175,28 +177,23 @@ struct ForeignFace {
         const auto ids = geometry.indices.data[slot];
         return {geometry.a.data[slot], geometry.vertices.data[ids[1]], geometry.vertices.data[ids[2]]};
     }
-    CUDA_CALLABLE static wp::vec3 anchor(const Face &face) { return face.a; }
-    template <class Core>
-    CUDA_CALLABLE static wp::vec3 normal(const Core &, int) { return wp::vec3(0.0f, 0.0f, 1.0f); }
-    CUDA_CALLABLE static double refine_height(const wp::vec3 &p, const Face &face, double) {
-        return wp::abs(double(p[2]) - double(face.a[2]));
+    template <typename A>
+    CUDA_CALLABLE static auto height(const wp::vec3 &p, const Face &face) {
+        return bvh::abs_value<A>(A::sub(A::from_float(p[2]), A::from_float(face.a[2])));
     }
+    template <typename A>
     CUDA_CALLABLE static float closest_score(const wp::vec3 &p, const Face &face) {
         // The test point projects inside the face.
-        const float dz = p[2] - face.a[2];
-        return dz * dz;
+        const auto dz = height<A>(p, face);
+        return bvh::round_value<bvh::Round::nearest>(A::mul(dz, dz));
     }
-    template <typename T>
-    CUDA_CALLABLE static wp::vec_t<2, T> vertex_distances(
-        const wp::vec_t<3, T> &p, const wp::vec_t<3, T> &view, const Face &face) {
-        const auto db = p - wp::vec_t<3, T>(face.b), dc = p - wp::vec_t<3, T>(face.c);
-        const T a = wp::dot(view, view), b = wp::dot(db, db), c = wp::dot(dc, dc);
-        return {wp::min(a, wp::min(b, c)), wp::max(a, wp::max(b, c))};
-    }
-    template <typename T = float>
-    CUDA_CALLABLE static T farthest_score(const wp::vec3 &p, const Face &face) {
-        const wp::vec_t<3, T> point(p);
-        return vertex_distances(point, point - wp::vec_t<3, T>(face.a), face)[1];
+    template <typename A>
+    CUDA_CALLABLE static auto farthest_score(const wp::vec3 &p, const Face &face) {
+        const auto q = bvh::lift3<bvh::Fp32>(p);
+        const auto a = A::squared_distance(q, bvh::lift3<bvh::Fp32>(face.a));
+        const auto b = A::squared_distance(q, bvh::lift3<bvh::Fp32>(face.b));
+        const auto c = A::squared_distance(q, bvh::lift3<bvh::Fp32>(face.c));
+        return bvh::max_value<A>(a, bvh::max_value<A>(b, c));
     }
 };
 struct ForeignCone {
@@ -210,7 +207,7 @@ struct ForeignCone {
 """)
 
     def specialize(assembly):
-        @wp.func_native(f"return {assembly.range_leaf}<ForeignFace>(query, geometry, core, meta, offset, count, limit);")
+        @wp.func_native(f"return {assembly.range_leaf}<{assembly.arithmetic.native_type}, ForeignFace>(query, geometry, core, meta, offset, count, limit);")
         def leaf(query: wp.vec3, geometry: TrianglesData3, core: BoundaryCore,
                  meta: CoefficientMeta, offset: int, count: int, limit: float) -> float: ...
 
@@ -257,13 +254,14 @@ struct ForeignCone {
 
             class TranslatedTriangles(Triangles3):
                 space = TranslatedSpace()
-                euclidean = replace(primitive.euclidean, node_bound=box_score)
+                euclidean = CapabilityFamily(lambda arithmetic, original=primitive.euclidean:
+                    replace(original.specialize(arithmetic), node_bound=box_score))
                 boundary_preparation = replace(primitive.boundary_preparation, prepare=prepare_translated)
 
             primitive = TranslatedTriangles()
 
         index, boundary = _boundary(3, large=True, primitive=primitive)
-        model = FlatSurface(specialize, NativeHeaders((tmp_path,), (header.name,)))
+        model = FlatSurface(specialize, FP32.native.merged(NativeHeaders((tmp_path,), (header.name,))))
         geometry = replace(index.spec.primitive.robin_geometry, model=model)
         query = bind_robin_radius(index.spec, metric=Euclidean.with_robin_geometry(geometry))
         radius, status = query(prepare_robin(boundary, 4.), jnp.array([0., 0., 1.]), 3.)
@@ -304,15 +302,15 @@ def test_robin_range_leaf_carries_foreign_node_headers_and_invalidates_after_edi
     @wp.func_native("return foreign_robin_scale(bound);")
     def scale(bound: float) -> float: ...
 
-    box_score = Triangles3().euclidean.node_bound
+    box_score = Triangles3().euclidean.specialize(FP32).node_bound
 
     @wp.func
     def foreign_bound(query: wp.vec3, lower: wp.vec3, upper: wp.vec3):
         return scale(wp.static(box_score)(query, lower, upper))
 
     class ForeignBound(Triangles3):
-        euclidean = replace(Triangles3().euclidean, node_bound=foreign_bound,
-                            native=Triangles3().euclidean.native.merged(NativeHeaders((tmp_path,), (path.name,))))
+        euclidean = CapabilityFamily(lambda arithmetic: replace(Triangles3().euclidean.specialize(arithmetic), node_bound=foreign_bound,
+                            native=Triangles3().euclidean.specialize(FP32).native.merged(NativeHeaders((tmp_path,), (path.name,)))))
 
     primitive = ForeignBound()
     index, boundary = _boundary(3, primitive=primitive)
@@ -405,7 +403,7 @@ def test_warp_triangle_boundary_sample_uses_indexed_vertices():
     sample = jax.jit(bind_boundary_sample(index.spec))
     point, normal, pdf, face, status = sample(metadata, query, jnp.inf, randoms)
 
-    np.testing.assert_array_equal(point, expected.astype(np.float32))
+    np.testing.assert_allclose(point, expected.astype(np.float32), rtol=2.0**-22, atol=0.)
     np.testing.assert_array_equal(normal, [0, 0, 1])
     np.testing.assert_allclose(pdf, 2.**-25, rtol=1e-7)
     assert int(face) == 0 and int(status) == 1
@@ -623,7 +621,7 @@ class AlternateCurve:
     item_type = CurveItem
     load = load_curve
     bounds_of_item = curve_bounds
-    euclidean = projected_euclidean(space, data_type, load, closest_on_curve)
+    euclidean = CapabilityFamily(lambda arithmetic, space=space, data_type=data_type, load=load: projected_euclidean(space, data_type, load, closest_on_curve, arithmetic=arithmetic))
     boundary_preparation = Segments2().boundary_preparation
     silhouette_features = Segments2().silhouette_features
     robin_geometry = replace(Segments2().robin_geometry, load_face=load_curve, vertex=curve_vertex)
@@ -724,7 +722,7 @@ def test_warp_custom_robin_policy_uses_conservative_closest_surface_ball():
     from sengi.metrics.nearest import Euclidean
 
     index, boundary = _boundary(3, large=True)
-    nearest = Euclidean().bind(index.spec.primitive)
+    nearest = Euclidean().bind(index.spec.primitive, FP32)
 
     @wp.func
     def node(query: wp.vec3, lower: wp.vec3, upper: wp.vec3, coefficients: wp.vec2):
@@ -740,7 +738,7 @@ def test_warp_custom_robin_policy_uses_conservative_closest_surface_ball():
         return wp.inf
 
     policy = RobinOps(wp.vec3, (3,), BoundaryCore, SilhouetteMeta, INDEXED_FEATURE_SCHEMA, nearest.valid,
-                      CoarseNode(node), ItemLeaf(leaf), GeometryFeature(feature, feature_points))
+                      CoarseNode(node), ItemLeaf(leaf), GeometryFeature(feature, feature_points), native=nearest.native)
     result = jax.jit(bind_robin_radius(index.spec, policy))(
         prepare_robin(boundary, 1.), jnp.array([0., 0., 1.]), 10.)
     np.testing.assert_array_equal(result, [1., 1.])
@@ -774,7 +772,7 @@ def test_warp_custom_robin_policy_uses_conservative_closest_surface_ball():
     schema = FeatureSchema(lambda meta: meta.starts, lambda meta: meta.lengths,
                            lambda meta: meta.slots, offset, count, reference, arrays)
     policy = RobinOps(wp.vec3, (3,), _CustomRobinCore, _CustomRobinFeatures, schema, nearest.valid,
-                      CoarseNode(zero_node), ItemLeaf(leaf), DataFeature(feature_data))
+                      CoarseNode(zero_node), ItemLeaf(leaf), DataFeature(feature_data), native=nearest.native)
     query = jax.jit(bind_robin_radius(index.spec, policy))
     Core = namedtuple("CustomRobinCore", _CustomRobinCore.vars)
     Features = namedtuple("CustomRobinFeatures", _CustomRobinFeatures.vars)

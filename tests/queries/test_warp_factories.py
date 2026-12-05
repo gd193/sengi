@@ -1,4 +1,6 @@
 """Factory specialization against independent geometry and metric oracles."""
+from sengi.warp.contracts import CapabilityFamily
+from sengi.util.precision import Arithmetic, FP32
 from sengi import bvh
 from sengi.queries.domain import SingleRayOps
 from collections import namedtuple
@@ -50,7 +52,7 @@ class WeightedMetric:
     native: None = field(default=None, init=False)
     weights: tuple = (1., 25., .2)
 
-    def bind(self, primitive):
+    def bind(self, primitive, arithmetic: Arithmetic):
         weights = wp.vec3(*self.weights)
 
         @wp.func
@@ -63,7 +65,7 @@ class WeightedMetric:
             delta = q-item.a
             return item.a, wp.dot(wp.cw_mul(delta, delta), wp.static(weights))
 
-        return replace(Euclidean().bind(primitive), node_bound=bound, evaluate_item=evaluate_item,
+        return replace(Euclidean().bind(primitive, arithmetic), node_bound=bound, evaluate_item=evaluate_item,
                        evaluate=slot_evaluator(wp.vec3, primitive.data_type, primitive.load, evaluate_item))
 
 
@@ -160,7 +162,8 @@ class IndexedPoints:
 
     @property
     def euclidean(self):
-        return projected_euclidean(self.space, self.data_type, self.load, _point_closest)
+        return CapabilityFamily(lambda arithmetic: projected_euclidean(
+            self.space, self.data_type, self.load, _point_closest, arithmetic=arithmetic))
 
     def bounds(self, data):
         points = np.asarray(data.vertices)[np.asarray(data.indices)]
@@ -389,7 +392,7 @@ def test_ray_narrow_leaf_roundoff(mode, dimension):
 
 def test_warp_factory_custom_ray_callback():
     primitive = Segments2()
-    original = primitive.ray.intersect
+    original = primitive.ray.specialize(FP32).intersect
 
     @wp.func
     def intersect(ray: Ray, minimum: float, maximum: float,
@@ -456,12 +459,12 @@ def test_warp_factory_numeric_and_stack_failures():
     class InvalidCandidate:
         native: None = None
 
-        def bind(self, primitive):
+        def bind(self, primitive, arithmetic: Arithmetic):
             @wp.func
             def evaluate_item(query: wp.vec3, item: Any, limit: float):
                 score = wp.length_sq(query-item.a)
                 return item.a, wp.where(item.a[0] == 0.0 and query[0] == 0.0, wp.nan, score)
-            return replace(Euclidean().bind(primitive), evaluate_item=evaluate_item,
+            return replace(Euclidean().bind(primitive, arithmetic), evaluate_item=evaluate_item,
                            evaluate=slot_evaluator(wp.vec3, primitive.data_type, primitive.load, evaluate_item))
 
     index = bvh.build(primitive, primitive.data([[0., 0, 0], [1., 0, 0]]))
@@ -485,8 +488,8 @@ def test_warp_factory_negative_infinite_bound_disables_pruning():
     class Unpruned:
         native: None = None
 
-        def bind(self, primitive):
-            return replace(Euclidean().bind(primitive), node_bound=bound)
+        def bind(self, primitive, arithmetic: Arithmetic):
+            return replace(Euclidean().bind(primitive, arithmetic), node_bound=bound)
 
     primitive = Points3()
     index = bvh.build(primitive, primitive.data(np.random.default_rng(4).normal(size=(83, 3))))
@@ -544,8 +547,8 @@ def test_warp_factory_metric_uses_dynamic_node_data(cache_bounds):
     class MaskedMetric:
         native: None = None
 
-        def bind(self, primitive):
-            base = Euclidean().bind(primitive)
+        def bind(self, primitive, arithmetic: Arithmetic):
+            base = Euclidean().bind(primitive, arithmetic)
 
             @wp.func
             def bound(q: wp.vec3, tree: Any, data: Any, node: int):
@@ -578,8 +581,8 @@ def test_warp_factory_scalar_query_type():
     class AxisQuery:
         native: None = None
 
-        def bind(self, primitive):
-            base = Euclidean().bind(primitive)
+        def bind(self, primitive, arithmetic: Arithmetic):
+            base = Euclidean().bind(primitive, arithmetic)
 
             @wp.func
             def valid(query: float):

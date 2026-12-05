@@ -112,7 +112,7 @@ def _array_geometry_scope(cases):
 
 def _timings(source, staging, cases, binaries, runs, *, lock_fd, anchor,
              baseline_cases=None, references=None, refresh=None, recording=None,
-             launches=None, expected_inputs=None, warm_retry=False):
+             launches=None, expected_inputs=None, warm_retry=False, arithmetic="fp32"):
     if not cases:
         return [], []
     config = {
@@ -124,6 +124,7 @@ def _timings(source, staging, cases, binaries, runs, *, lock_fd, anchor,
         "recording": recording is not None,
         "reference_root": str(recording) if recording else None,
         "control_anchor": anchor,
+        "arithmetic": arithmetic,
     }
     refs = dict(references or {})
     results = []
@@ -536,6 +537,8 @@ def main(args):
     baseline_env = {key: value for key, value in env.items() if key != "gpu1"}
     commit = (git("rev-parse", "--verify", f"{args.base}^{{commit}}")
               if args.base else git("merge-base", "HEAD", "main"))
+    if args.record_baseline and args.arithmetic != "fp32":
+        raise ValueError("the stored main baseline uses FP32")
     if args.record_baseline:
         git("merge-base", "--is-ancestor", commit, "main")
     path = work_root() / "sengi-baselines" / commit
@@ -559,7 +562,7 @@ def main(args):
             raise ValueError(f"baseline does not match the commit, GPU UUID and environment: {manifest}")
         if not args.codegen_only and base.get("control_launches") != _control_launches():
             raise ValueError(f"baseline GPU controls use an old graph size; re-record {commit} from a main worktree")
-        suffix = "codegen" if args.codegen_only else f"runs-{args.runs}"
+        suffix = f"codegen-{args.arithmetic}" if args.codegen_only else f"runs-{args.runs}-{args.arithmetic}"
         if args.force_drift:
             suffix += "-forced-drift"
         state = record_path(suite_env=env) / "changed" / commit / file_hash(manifest)
@@ -582,12 +585,12 @@ def _compare(args, base, path, baseline_env, binaries, staging, started, state, 
             _report(args.output, previous)
         return previous["summary"]["exit_status"]
 
-    codegen_file = state / "codegen.json"
+    codegen_file = state / f"codegen-{args.arithmetic}.json"
     if codegen_file.is_file():
         current = json.loads(codegen_file.read_text())
         codegen_seconds = 0.0
     else:
-        current = _worker("codegen", {"binaries": str(binaries)}, ROOT, staging, gpu=1)
+        current = _worker("codegen", {"binaries": str(binaries), "arithmetic": args.arithmetic}, ROOT, staging, gpu=1)
         if tree_hash() != source_tree:
             raise ValueError("the candidate tree changed during code generation")
         write_json(codegen_file, current)
@@ -621,6 +624,7 @@ def _compare(args, base, path, baseline_env, binaries, staging, started, state, 
                     ROOT, staging, in_scope, binaries, args.runs, lock_fd=lock_fd,
                     anchor=base["controls"], baseline_cases=base["cases"],
                     references=references, launches=launches, warm_retry=bool(attempt),
+                    arithmetic=args.arithmetic,
                 )
                 if args.force_drift:
                     issues.append({"forced": True})
@@ -641,6 +645,7 @@ def _compare(args, base, path, baseline_env, binaries, staging, started, state, 
         raise ValueError("the candidate tree changed during measurement")
     record = {
         "tree": source_tree,
+        "arithmetic": args.arithmetic,
         "summary": {"changed_kernels": len(changes), "scoped_cases": len(in_scope), "exit_status": status},
         "base": commit, "candidate": git("rev-parse", "HEAD"),
         "dirty": source_tree != git("rev-parse", "HEAD^{tree}"), "environment": baseline_env,

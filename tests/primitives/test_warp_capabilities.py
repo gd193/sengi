@@ -1,4 +1,6 @@
 """Exercise capability resolution through the public bind and prepare entry points."""
+from sengi.warp.contracts import CapabilityFamily
+from sengi.util.precision import FP32
 from dataclasses import dataclass, replace
 
 import jax
@@ -46,7 +48,7 @@ _MEASURE = MeasureOps(sample, _weights)
 @dataclass(frozen=True)
 class SamplingPoints(ExternalPoints):
     boundary_preparation = _PREPARATION
-    measure = _MEASURE
+    measure = CapabilityFamily(lambda arithmetic: _MEASURE)
 
 
 def test_sampling_only_uses_the_same_declared_and_explicit_records():
@@ -70,22 +72,22 @@ def test_sampling_only_uses_the_same_declared_and_explicit_records():
 
 @dataclass(frozen=True)
 class DualRayPoints(ExternalPoints):
-    ray = SingleRayOps(intersect)
-    ray_iterator = RayIteratorOps(Cursor, next_hit)
+    ray = CapabilityFamily(lambda arithmetic: SingleRayOps(intersect))
+    ray_iterator = CapabilityFamily(lambda arithmetic: RayIteratorOps(Cursor, next_hit))
 
 
 @pytest.mark.parametrize("mode", ["first", "any", "all", "count"])
 def test_ray_auto_selection_prioritizes_the_record_for_each_mode(mode):
     primitive = DualRayPoints()
     spec = bvh.IndexSpec(primitive)
-    preferred = primitive.ray if mode in ("first", "any") else primitive.ray_iterator
-    other = primitive.ray_iterator if preferred is primitive.ray else primitive.ray
+    preferred = primitive.ray.specialize(FP32) if mode in ("first", "any") else primitive.ray_iterator.specialize(FP32)
+    other = primitive.ray_iterator.specialize(FP32) if preferred is primitive.ray.specialize(FP32) else primitive.ray.specialize(FP32)
     query = queries.rays.bind(spec, mode)
     assert query is queries.rays.bind(spec, mode, ops=preferred)
     assert query is not queries.rays.bind(spec, mode, ops=other)
 
     # The presence of another valid record cannot hide the malformed preferred one.
-    attribute = "ray" if preferred is primitive.ray else "ray_iterator"
+    attribute = "ray" if preferred is primitive.ray.specialize(FP32) else "ray_iterator"
     malformed = type("MalformedRayPoints", (DualRayPoints,), {attribute: None})()
     with pytest.raises(TypeError, match=type(preferred).__name__):
         queries.rays.bind(bvh.IndexSpec(malformed), mode)
@@ -98,10 +100,10 @@ def _prepare_core(primitive):
 
 
 @pytest.mark.parametrize(("attribute", "record", "bind"), [
-    ("euclidean", "EuclideanOps", Euclidean().bind),
-    ("endpoints", "EndpointOps", Angular().bind),
+    ("euclidean", "EuclideanOps", lambda p: Euclidean().bind(p, FP32)),
+    ("endpoints", "EndpointOps", lambda p: Angular().bind(p, FP32)),
     ("adjacent_normals", "AdjacentNormalOps",
-     lambda p: Silhouette().bind(p, PredicateContext(wp.vec3))),
+     lambda p: Silhouette().bind(p, PredicateContext(wp.vec3), FP32)),
     ("region", "RegionIntersectionPolicy", lambda p: queries.region.bind(bvh.IndexSpec(p))),
     ("classification", "ClassificationOps", lambda p: queries.classification.bind(bvh.IndexSpec(p))),
     ("measure", "MeasureOps", lambda p: queries.boundary_sample.bind(bvh.IndexSpec(p))),
@@ -153,10 +155,10 @@ def test_capability_records_reject_invalid_native_at_construction():
     feature = features.feature_spec.primitive
     args = features.build, features.feature_spec, features.schema
     records = (
-        Euclidean().bind(primitive).viewpoint[0],
-        primitive.euclidean, primitive.endpoints, feature.adjacent_normals,
-        DualRayPoints.ray, DualRayPoints.ray_iterator,
-        primitive.region, primitive.classification, primitive.measure, primitive.robin_geometry, features.schema,
+        Euclidean().bind(primitive, FP32).viewpoint[0],
+        primitive.euclidean.specialize(FP32), primitive.endpoints, feature.adjacent_normals,
+        DualRayPoints.ray.specialize(FP32), DualRayPoints.ray_iterator.specialize(FP32),
+        primitive.region.specialize(FP32), primitive.classification.specialize(FP32), primitive.measure.specialize(FP32), primitive.robin_geometry, features.schema,
         SilhouetteFeatureOps(*args), PredicateFeatures(*args, predicate=features.predicate),
         cone_features, features,
     )

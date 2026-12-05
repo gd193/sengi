@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import Generic, TypeVar, overload
 import jax
 from jax.typing import ArrayLike
+from sengi.util.precision import Arithmetic, FP32
 from sengi.warp.contracts import DevicePrimitiveSpec, PrimitiveSpec, WarpFunction
 from sengi.warp.launch import BoundQuery
 from sengi.boundary.data import BoundaryData, SilhouetteFeatureDevicePrimitive, SilhouetteFeatureOps, SilhouetteFeaturePrimitive
@@ -28,20 +29,20 @@ class StarRadiusQuery(BoundQuery, Generic[H, D, ItemT, P, CH, FH, FD, FI]):
 
 
 @overload
-def bind(spec: IndexSpec[SilhouetteFeaturePrimitive[H, D, ItemT, P, CH, FH, FD, FI, EuclideanPrimitive[FD, FI, FC, P]]], *,
+def bind(spec: IndexSpec[SilhouetteFeaturePrimitive[H, D, ItemT, P, CH, FH, FD, FI, EuclideanPrimitive[FD, FI, FC, P]]], *, arithmetic: Arithmetic = FP32,
          features: None = ..., stack_capacity: int = ..., block_dim: int = ...
          ) -> StarRadiusQuery[H, D, ItemT, P, CH, FH, FD, FI]: ...
 @overload
-def bind(spec: IndexSpec[PrimitiveSpec[H, D, ItemT, P]], *,
+def bind(spec: IndexSpec[PrimitiveSpec[H, D, ItemT, P]], *, arithmetic: Arithmetic = FP32,
          features: SilhouetteFeatureOps[H, CH, FH, FD, FI, P, EuclideanPrimitive[FD, FI, FC, P]], stack_capacity: int = ..., block_dim: int = ...
          ) -> StarRadiusQuery[H, D, ItemT, P, CH, FH, FD, FI]: ...
 
 @overload
-def bind(spec: IndexSpec[SilhouetteFeatureDevicePrimitive[D, ItemT, P, H, CH, FH, FD, FI, EuclideanPrimitive[FD, FI, FC, P]]], *,
+def bind(spec: IndexSpec[SilhouetteFeatureDevicePrimitive[D, ItemT, P, H, CH, FH, FD, FI, EuclideanPrimitive[FD, FI, FC, P]]], *, arithmetic: Arithmetic = FP32,
          features: None = ..., stack_capacity: int = ..., block_dim: int = ...
          ) -> StarRadiusQuery[H, D, ItemT, P, CH, FH, FD, FI]: ...
 
 @overload
-def bind(spec: IndexSpec[DevicePrimitiveSpec[D, ItemT, P]], *,
+def bind(spec: IndexSpec[DevicePrimitiveSpec[D, ItemT, P]], *, arithmetic: Arithmetic = FP32,
          features: SilhouetteFeatureOps[H, CH, FH, FD, FI, P, EuclideanPrimitive[FD, FI, FC, P]], stack_capacity: int = ..., block_dim: int = ...
          ) -> StarRadiusQuery[H, D, ItemT, P, CH, FH, FD, FI]: ...

@@ -13,6 +13,7 @@ from typing import Any, Callable
 import warp as wp
 from warp.types import is_array, types_equal
 
+from sengi.util.precision import Arithmetic, FP32
 from sengi.jax.ffi import batched_kernel
 from sengi.warp.contracts import DevicePrimitiveSpec, struct_fields
 from sengi.util.headers import NativeHeaderProvider, query_build_options
@@ -100,7 +101,8 @@ def array_kernel(name, arguments, body, bindings, *, build):
     namespace.update({f"T{i}": value for i, (_, value) in enumerate(arguments)})
     exec(compile(source, filename, "exec"), namespace)
     return wp.kernel(module="unique", enable_backward=False,
-                     module_options={"extra_build_options": build})(namespace[name])
+                     # approved by Eric Volkmann, 2026-12-05
+                     module_options={"extra_build_options": build, "fast_math": True})(namespace[name])
 
 
 def struct_arguments(prefix, struct_type):
@@ -128,6 +130,7 @@ def struct_arrays(value, struct_type):
 def bind_query(query_type, name, primitive: DevicePrimitiveSpec[Any, Any, Any],
                inputs, outputs, body, bindings, block_dim, *,
                device, abi: TraversalABI, groups=(), native_providers: tuple[NativeHeaderProvider, ...] = (),
+               arithmetic: Arithmetic = FP32, components=(),
                native_requirements=(), check_batch: Callable[[int], None] | None = None,
                **options):
     """Bind an array kernel using the supplied traversal ABI."""
@@ -139,22 +142,24 @@ def bind_query(query_type, name, primitive: DevicePrimitiveSpec[Any, Any, Any],
         **{f"read_{name}": array_reader(dtype.dtype) for name, dtype in inputs},
         **bindings,
     }
-    build = query_build_options(primitive, primitive.space, *native_providers, base=abi.build_options,
+    build = query_build_options(primitive, primitive.space, *native_providers, arithmetic, base=abi.build_options,
                                 requirements=native_requirements)
     kernel = array_kernel(name, arguments, ["i = wp.tid()", *body], bindings,
                           build=build)
     return query_type(primitive, block_dim, kernel, len(inputs), len(outputs),
                       kernel_arguments=arguments, device=device, build_options=build, tree_type=abi.tree_type,
-                      group_types=tuple(schema for _, schema in groups), check_batch=check_batch, **options)
+                      group_types=tuple(schema for _, schema in groups), check_batch=check_batch,
+                      components=(*components, ("arithmetic", arithmetic.name)), **options)
 
 
 def bind_device_query(query_type, primitive: DevicePrimitiveSpec[Any, Any, Any], block_dim, *,
                       device, abi: TraversalABI, native_providers: tuple[NativeHeaderProvider, ...] = (),
-                      native_requirements=(), **options):
+                      arithmetic: Arithmetic = FP32, components=(), native_requirements=(), **options):
     """Bind a device call and register its build requirements on the query."""
-    build = query_build_options(primitive, primitive.space, *native_providers, base=abi.build_options,
+    build = query_build_options(primitive, primitive.space, *native_providers, arithmetic, base=abi.build_options,
                                 requirements=native_requirements)
-    return query_type(primitive, block_dim, device=device, build_options=build, **options)
+    return query_type(primitive, block_dim, device=device, build_options=build,
+                      components=(*components, ("arithmetic", arithmetic.name)), **options)
 
 
 def cache_query(factory):

@@ -5,6 +5,7 @@ from typing import Generic, TypeVar
 import jax.numpy as jnp
 import warp as wp
 
+from sengi.util.precision import Arithmetic, FP32, normalize_arithmetic
 from sengi.warp.launch import ArrayQuery, BoundQuery, bind_device_query, bind_query, cache_query
 from sengi.warp.arrays import array_reader
 from sengi.bvh.traversal.scheduling import make_walk
@@ -55,7 +56,7 @@ class SelectedNearestQuery(BoundQuery, Generic[HostDataT, DeviceDataT, ItemT, Po
     result_policy: ResolvedResultBuilder[QueryT, ItemT, PointT, ResultT]
 
 
-def bind(spec, metric=None, *, evaluate=None, lower_bound=None, predicate=None,
+def bind(spec, metric=None, *, arithmetic: Arithmetic = FP32, evaluate=None, lower_bound=None, predicate=None,
                  stack_capacity=STACK_CAPACITY, block_dim=64, cache_bounds=None,
                  packed_nodes=True, group_leaves=None, result_policy=None):
     """Specialize a fused nearest query using a metric or two static Warp callbacks.
@@ -66,24 +67,25 @@ def bind(spec, metric=None, *, evaluate=None, lower_bound=None, predicate=None,
     score, including float32 rounding. Box endpoints are always ``wp.vec3``.
     By default the query uses the Euclidean metric and the primitive's space.
     """
+    arithmetic = normalize_arithmetic(arithmetic)
     primitive = spec.primitive
     metric = resolve_metric(metric, evaluate, lower_bound, "nearest.bind")
-    ops = bind_metric(primitive, metric)
-    predicate = bind_predicate(primitive, predicate, ops)
+    ops = bind_metric(primitive, metric, arithmetic)
+    predicate = bind_predicate(primitive, predicate, ops, arithmetic)
     hints = ops.traversal_hints
     cache_bounds = "nearest" in hints.cached_bounds_for if cache_bounds is None else bool(cache_bounds)
     group_leaves = hints.grouped_leaves if group_leaves is None else bool(group_leaves)
     packed_nodes = bool(packed_nodes)
     if result_policy is not None:
         result_policy = resolve_result(result_policy, primitive)
-    return _make_nearest(primitive, ops, predicate=predicate,
+    return _make_nearest(primitive, arithmetic, ops, predicate=predicate,
                          stack_capacity=stack_capacity, block_dim=block_dim,
                          cache_bounds=cache_bounds, packed_nodes=packed_nodes,
                          group_leaves=group_leaves, result_policy=result_policy)
 
 
 @cache_query
-def _make_nearest(primitive, ops, *, predicate=None,
+def _make_nearest(primitive, arithmetic, ops, *, predicate=None,
                   stack_capacity=STACK_CAPACITY, block_dim=64, cache_bounds=True,
                   packed_nodes=True, group_leaves=False, result_policy=None):
     if not 1 <= stack_capacity <= STACK_CAPACITY or not 1 <= block_dim <= 1024:
@@ -171,7 +173,7 @@ def _make_nearest(primitive, ops, *, predicate=None,
             return result, 1
 
         return bind_device_query(SelectedNearestQuery, primitive, block_dim,
-                                 device=selected, abi=TRAVERSAL_ABI,
+                                 device=selected, abi=TRAVERSAL_ABI, arithmetic=arithmetic,
                                  ops=ops, result_policy=result_policy,
                                  components=(*components, ("output", "custom_struct")),
                                  native_providers=(*metric_native_providers(ops, predicate), result_policy))
@@ -206,6 +208,6 @@ def _make_nearest(primitive, ops, *, predicate=None,
     body = ["p, d, index, status = wp.static(nearest)(read_queries(queries, i), read_caps(caps, i), tree, geometry)",
             "store_array(out_point, i, p)", "store_array(out_distance, i, d)", "store_array(out_id, i, index)", "store_array(out_status, i, status)"]
     return bind_query(NearestQuery, "nearest_kernel", primitive, inputs, outputs, body, {"nearest": nearest},
-                       block_dim, abi=TRAVERSAL_ABI,
+                       block_dim, abi=TRAVERSAL_ABI, arithmetic=arithmetic,
                        device=nearest, ops=ops, components=(*components, ("output", "coordinates")),
                        native_providers=metric_native_providers(ops, predicate))

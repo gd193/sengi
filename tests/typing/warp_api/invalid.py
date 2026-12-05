@@ -1,4 +1,5 @@
 """Each marked line must produce a real diagnostic; no ignore comments."""
+from sengi.util.precision import FP32
 from sengi import bvh
 from sengi.bvh.device_tree import TreeData
 from sengi.bvh.tree import validate_tree
@@ -55,7 +56,7 @@ def mismatches(primitive: PrimitiveSpec[Host, Device, Item, wp.vec3],
                other: PrimitiveSpec[Host, Device, OtherItem, wp.vec3],
                policy: Metric[DevicePrimitiveSpec[Device, OtherItem, wp.vec3], wp.vec3, Device, OtherItem, wp.vec3, wp.vec3]) -> None:
     callbacks: NearestCallbacks[Item, wp.vec3] = NearestCallbacks(evaluate, lower_bound)
-    callbacks.bind(other)  # expect: reportArgumentType
+    callbacks.bind(other, FP32)  # expect: reportArgumentType
     bind_nearest(bvh.IndexSpec(primitive), policy)  # expect: reportArgumentType # expect: reportCallIssue
     bind_nearest(bvh.IndexSpec(primitive), evaluate=wrong_item, lower_bound=lower_bound)  # expect: reportArgumentType # expect: reportCallIssue
     bind_nearest(bvh.IndexSpec(primitive), evaluate=wrong_query, lower_bound=lower_bound)  # expect: reportArgumentType # expect: reportCallIssue
@@ -84,3 +85,7 @@ def wrong_host_data(tree: TreeData, segments: SegmentsArrays3, queries: jax.Arra
     flatten_vector_queries(queries, "3")  # expect: reportArgumentType
 
 bad_hints = TraversalHints(grouped_leaves="yes")  # expect: reportArgumentType
+
+
+def invalid_arithmetic(spec: bvh.IndexSpec[Points3]) -> None:
+    bind_nearest(spec, arithmetic="cfp32")  # expect: reportCallIssue # expect: reportArgumentType

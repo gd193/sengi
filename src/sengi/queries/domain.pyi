@@ -5,6 +5,7 @@ from typing import Any, Generic, Protocol, TypeVar, runtime_checkable
 import warp as wp
 
 from sengi.warp.contracts import (
+    CapabilityFamily,
     Capability, DevicePrimitiveSpec, PrimitiveSpec, Ray, WarpFunction, WarpType,
 )
 from sengi.util.headers import NativeHeaders
@@ -32,7 +33,7 @@ class RayIteratorOps(Generic[D, S]):
 @runtime_checkable
 class _HasRay(Protocol):
     @property
-    def ray(self) -> SingleRayOps[Any]: ...
+    def ray(self) -> CapabilityFamily[SingleRayOps[Any]]: ...
 
 
 RAY = Capability(_HasRay, lambda provider: provider.ray, SingleRayOps)
@@ -41,7 +42,7 @@ RAY = Capability(_HasRay, lambda provider: provider.ray, SingleRayOps)
 @runtime_checkable
 class RayDevicePrimitive(DevicePrimitiveSpec[D, I, P], Protocol[D, I, P]):
     @property
-    def ray(self) -> SingleRayOps[D]: ...
+    def ray(self) -> CapabilityFamily[SingleRayOps[D]]: ...
 
 
 class RayPrimitive(PrimitiveSpec[H, D, I, P], RayDevicePrimitive[D, I, P],
@@ -51,7 +52,7 @@ class RayPrimitive(PrimitiveSpec[H, D, I, P], RayDevicePrimitive[D, I, P],
 @runtime_checkable
 class _HasRayIterator(Protocol):
     @property
-    def ray_iterator(self) -> RayIteratorOps[Any, Any]: ...
+    def ray_iterator(self) -> CapabilityFamily[RayIteratorOps[Any, Any]]: ...
 
 
 RAY_ITERATOR = Capability(_HasRayIterator, lambda provider: provider.ray_iterator, RayIteratorOps)
@@ -60,7 +61,7 @@ RAY_ITERATOR = Capability(_HasRayIterator, lambda provider: provider.ray_iterato
 @runtime_checkable
 class RayIteratorDevicePrimitive(DevicePrimitiveSpec[D, I, P], Protocol[D, I, P, S]):
     @property
-    def ray_iterator(self) -> RayIteratorOps[D, S]: ...
+    def ray_iterator(self) -> CapabilityFamily[RayIteratorOps[D, S]]: ...
 
 
 class RayIteratorPrimitive(PrimitiveSpec[H, D, I, P], RayIteratorDevicePrimitive[D, I, P, S],

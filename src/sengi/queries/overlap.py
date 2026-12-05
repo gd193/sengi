@@ -3,6 +3,7 @@ from typing import Generic, TypeVar
 
 import warp as wp
 
+from sengi.util.precision import Arithmetic, FP32, normalize_arithmetic
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query
 from sengi.geometry.boxes import boxes_overlap
 from sengi.jax.ffi import flatten_vector_queries
@@ -26,12 +27,13 @@ class OverlapQuery(ArrayQuery, Generic[HostDataT]):
         return hit.astype(bool), status
 
 
-def bind(spec, *, stack_capacity=STACK_CAPACITY, block_dim=256):
-    return _make_overlap(spec.primitive, stack_capacity, block_dim)
+def bind(spec, *, arithmetic: Arithmetic = FP32, stack_capacity=STACK_CAPACITY, block_dim=256):
+    arithmetic = normalize_arithmetic(arithmetic)
+    return _make_overlap(spec.primitive, arithmetic, stack_capacity, block_dim)
 
 
 @cache_query
-def _make_overlap(primitive, stack_capacity, block_dim):
+def _make_overlap(primitive, arithmetic, stack_capacity, block_dim):
     if not 1 <= stack_capacity <= STACK_CAPACITY or not 1 <= block_dim <= 1024:
         raise ValueError("invalid stack capacity or block dimension")
     Vec, Geometry = primitive.space.point_type, primitive.data_type
@@ -74,5 +76,5 @@ def _make_overlap(primitive, stack_capacity, block_dim):
     body = ["hit, status = wp.static(overlaps)(read_lower(lower, i), read_upper(upper, i), tree, geometry)",
             "store_array(out_overlap, i, hit)", "store_array(out_status, i, status)"]
     return bind_query(OverlapQuery, "overlap_kernel", primitive, inputs, outputs, body,
-                      {"overlaps": overlaps}, block_dim, abi=TRAVERSAL_ABI, device=overlaps,
+                      {"overlaps": overlaps}, block_dim, abi=TRAVERSAL_ABI, arithmetic=arithmetic, device=overlaps,
                       components=(("intersection", "primitive_aabb"), ("scheduling", "flat")))

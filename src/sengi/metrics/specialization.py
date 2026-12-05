@@ -6,6 +6,7 @@ from typing import Any, TypeVar
 
 import warp as wp
 
+from sengi.util.precision import Arithmetic
 from sengi.metrics.nearest import Euclidean, Metric, MetricOps, NearestCallbacks, Predicate, PredicateContext
 from sengi.bvh.device_tree import DeviceTree
 from sengi.warp.contracts import TraversalHints
@@ -41,16 +42,17 @@ def resolve_metric(metric, evaluate, lower_bound, query_name):
 _BIND_LOCK = RLock()
 
 
-def bind_metric(primitive: PrimitiveT, metric: Metric[PrimitiveT, Any, Any, Any, Any, Any]
+def bind_metric(primitive: PrimitiveT, metric: Metric[PrimitiveT, Any, Any, Any, Any, Any],
+                arithmetic: Arithmetic
                 ) -> MetricOps[Any, Any, Any, Any, Any]:
     """Bind each primitive and metric pair once, also under concurrent first binds."""
     with _BIND_LOCK:
-        return _bind_metric(primitive, metric)
+        return _bind_metric(primitive, metric, arithmetic)
 
 
 @lru_cache(maxsize=None)
-def _bind_metric(primitive, metric):
-    ops = metric.bind(primitive)
+def _bind_metric(primitive, metric, arithmetic):
+    ops = metric.bind(primitive, arithmetic)
     if not isinstance(ops, MetricOps):
         raise TypeError("Metric.bind must return MetricOps")
     if not isinstance(ops.traversal_hints, TraversalHints):
@@ -70,16 +72,16 @@ class BoundPredicate:
     native: NativeHeaders | None
 
 
-def bind_predicate(primitive, predicate, ops):
+def bind_predicate(primitive, predicate, ops, arithmetic):
     if predicate is None or isinstance(predicate, BoundPredicate):
         return predicate
     context = PredicateContext(ops.query_type, ops.viewpoint)
     with _BIND_LOCK:
-        return _bind_predicate(primitive, predicate, context)
+        return _bind_predicate(primitive, predicate, context, arithmetic)
 
 
 @lru_cache(maxsize=None)
-def _bind_predicate(primitive, predicate, context):
+def _bind_predicate(primitive, predicate, context, arithmetic):
     if isinstance(predicate, wp.Function):
         accepts = predicate
         native = None
@@ -87,7 +89,7 @@ def _bind_predicate(primitive, predicate, context):
         if not isinstance(predicate, Predicate) or not callable(predicate.bind):
             raise TypeError("predicate must be a decorated Warp function or implement Predicate.bind "
                             "and declare a native attribute")
-        accepts = predicate.bind(primitive, context)
+        accepts = predicate.bind(primitive, context, arithmetic)
         if not isinstance(accepts, wp.Function):
             raise TypeError("Predicate.bind must return a decorated Warp function")
         native = resolve_native_headers(predicate)

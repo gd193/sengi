@@ -1,4 +1,5 @@
 """Device calls keep query, geometry, metadata and buffer types."""
+from sengi.util.precision import FP32
 from sengi import bvh
 from typing import Any, Callable, assert_type
 
@@ -110,7 +111,7 @@ def explicit_records(
 ) -> None:
     primitive = Triangles3()
     spec = bvh.IndexSpec(primitive)
-    ops = Euclidean().bind_robin(primitive)
+    ops = Euclidean().bind_robin(primitive, FP32)
     explicit_metric = Euclidean.with_robin_geometry(primitive.robin_geometry)
     for query in (
         bind_robin_radius(bvh.IndexSpec(robin_device)),
@@ -142,9 +143,9 @@ def composed_records(region_device: RegionDevicePrimitive[TrianglesData3, Triang
     assert_type(bind_robin_radius(spec, None, metric, core_host_type=BoundaryCoreData, feature_host_type=SilhouetteData),
                 RobinQuery[TrianglesArrays3, TrianglesData3, TriangleItem3, wp.vec3,
                            BoundaryCoreData, BoundaryCore, SilhouetteData, SilhouetteMeta])
-    assert_type(region_classify.bind(bvh.IndexSpec(region_device), classify_policy=primitive.classification),
+    assert_type(region_classify.bind(bvh.IndexSpec(region_device), classify_policy=primitive.classification.specialize(FP32)),
                 region_classify.RegionClassifyQuery[Any, TrianglesData3, wp.vec3, BoundaryCore, BoundaryCore])
-    assert_type(region_classify.bind(bvh.IndexSpec(region_device), classify_policy=primitive.classification,
+    assert_type(region_classify.bind(bvh.IndexSpec(region_device), classify_policy=primitive.classification.specialize(FP32),
                                      metadata_host_type=BoundaryCoreData),
                 region_classify.RegionClassifyQuery[Any, TrianglesData3, wp.vec3, BoundaryCoreData, BoundaryCore])
 

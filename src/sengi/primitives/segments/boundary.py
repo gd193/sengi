@@ -14,7 +14,7 @@ from sengi.metrics.robin import PlanarCurve, RobinGeometryOps
 from sengi.geometry.space import Space2
 from sengi.primitives.segments.types import SegmentsArrays2, SegmentsData2, SegmentItem2
 from sengi.warp.arrays import array_reader
-from sengi.warp.contracts import as_warp_function
+from sengi.warp.contracts import CapabilityFamily, as_warp_function
 from sengi.boundary.data import SilhouetteData
 from sengi.bvh.device_tree import TreeData
 from sengi.bvh.index import IndexSpec
@@ -45,25 +45,31 @@ def silhouette(core: BoundaryCoreData, tree: TreeData, geometry: SegmentsArrays2
     return indexed_silhouette(core, tree, vertex_keys)
 
 
-def classification():
+def classification(arithmetic):
     Geometry = SegmentsData2
 
-    @wp.func_native("return bvh::classify_segment(point, meta, slot);")
+    @wp.func_native(f"return bvh::classify_segment<{arithmetic.native_type}>(point, meta, slot);")
     def event(point: wp.vec2, geometry: Geometry, slot: int, original: int, meta: BoundaryCore) -> int: ...
 
-    headers = package_headers("primitives/segments", "segment_classification.h",
-                              dependencies=("geometry/native/determinant.h",))
-    return ClassificationOps(BoundaryCore, closed, event, native=headers)
+    headers = package_headers("primitives/segments", "segment_classification.h")
+    return ClassificationOps(BoundaryCore, closed, event, native=headers.merged(arithmetic.native))
 
 
-def measure():
+def measure(arithmetic):
+    @wp.func_native(f"bvh::sample_segment<{arithmetic.native_type}>(item, uniforms, point, normal, pdf);")
+    def sample_native(item: SegmentItem2, uniforms: wp.vec2, point: wp.ref[wp.vec2],
+                      normal: wp.ref[wp.vec2], pdf: wp.ref[float]): ...
+
     @wp.func
     def sample(item: SegmentItem2, uniforms: wp.vec2):
-        edge = item.b-item.a
-        length = wp.length(edge)
-        normal = wp.vec2(edge[1], -edge[0])/length
-        return item.a+uniforms[0]*edge, normal, 1.0/length
-    return MeasureOps(as_warp_function(sample), indexed_measure_weights)
+        point = wp.vec2()
+        normal = wp.vec2()
+        pdf = float(0.0)
+        sample_native(item, uniforms, point, normal, pdf)
+        return point, normal, pdf
+
+    headers = package_headers("primitives/segments", "segment_sample.h")
+    return MeasureOps(as_warp_function(sample), indexed_measure_weights, native=headers.merged(arithmetic.native))
 
 
 @wp.func
@@ -87,8 +93,8 @@ PREPARATION = BoundaryPreparationOps(prepare, indexed_core_packer(_CONNECTIVITY)
 FEATURES = ConePredicateFeatures(silhouette, IndexSpec(VertexFeatures(_SPACE)), INDEXED_FEATURE_SCHEMA,
                                 native=CONE_VISIBILITY_HEADERS, visibility=as_warp_function(cone_visibility),
                                 predicate=Silhouette())
-CLASSIFY = classification()
-MEASURE = measure()
+CLASSIFY = CapabilityFamily(classification)
+MEASURE = CapabilityFamily(measure)
 def robin_geometry(load):
     return RobinGeometryOps(BoundaryCore, SilhouetteMeta, 2, load, as_warp_function(vertex),
                          as_warp_function(normal), PlanarCurve(INDEXED_CONE), INDEXED_FEATURE_SCHEMA,

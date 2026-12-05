@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Generic, NamedTuple, Protocol, TypeVar, runtime_checkable
 import warp as wp
 from jax.typing import ArrayLike
+from sengi.util.precision import Arithmetic
 from sengi.warp.contracts import Capability, DevicePrimitiveSpec, DeviceArray, PrimitiveSpec, WarpFunction
 from sengi.bvh.index import DeviceIndexSpec, IndexData
 from sengi.bvh.device_tree import DeviceTree, TreeData
@@ -106,7 +107,7 @@ class FeatureSchema(Generic[FH, FD]):
 
 @runtime_checkable
 class FeaturePredicate(NativeHeaderProvider, Protocol[PredicatePrimitive, FI]):
-    def bind(self, primitive: PredicatePrimitive, context: PredicateContext[Q]) -> WarpFunction[[Q, FI], bool]: ...
+    def bind(self, primitive: PredicatePrimitive, context: PredicateContext[Q], arithmetic: Arithmetic) -> WarpFunction[[Q, FI], bool]: ...
 
 
 FeatureGeometry = TypeVar("FeatureGeometry", contravariant=True)

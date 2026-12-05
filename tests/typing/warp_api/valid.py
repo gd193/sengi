@@ -7,7 +7,7 @@ from sengi.primitives.points.types import PointItem3, PointsData3
 from sengi.primitives.points import Points3
 from sengi.warp.contracts import DevicePrimitiveSpec, PrimitiveSpec, TraversalHints, WarpFunction, as_warp_function, warp_func
 from sengi.queries.nearest import bind as bind_nearest
-from sengi.util.precision import FP32
+from sengi.util.precision import CFP32, FP32
 from sengi.util.headers import NativeHeaderProvider, NativeHeaders
 
 from tests.typing.warp_api.real_extension import (
@@ -30,8 +30,8 @@ precision_provider: NativeHeaderProvider = FP32
 assert_type(precision_provider.native, NativeHeaders)
 
 def extension(primitive: PrimitiveSpec[Host, Device, Item, wp.vec3]) -> None:
-    assert_type(callbacks.bind(primitive), MetricOps[wp.vec3, Device, Item, wp.vec3, wp.vec3])
-    assert_type(callbacks.bind(primitive).traversal_hints, TraversalHints)
+    assert_type(callbacks.bind(primitive, FP32), MetricOps[wp.vec3, Device, Item, wp.vec3, wp.vec3])
+    assert_type(callbacks.bind(primitive, FP32).traversal_hints, TraversalHints)
     policy: Metric[DevicePrimitiveSpec[Device, Item, wp.vec3], wp.vec3, Device, Item, wp.vec3, wp.vec3] = callbacks
     bind_nearest(bvh.IndexSpec(primitive), policy)
     bind_nearest(bvh.IndexSpec(primitive), evaluate=evaluate, lower_bound=lower_bound)
@@ -41,6 +41,9 @@ def existing(function: Callable[[wp.vec3, Item], tuple[wp.vec3, float]]) -> Warp
     return as_warp_function(function)
 
 builtin_callbacks: NearestCallbacks[PointItem3, wp.vec3] = NearestCallbacks(builtin_evaluate, external_bound)
-assert_type(builtin_callbacks.bind(Points3()), MetricOps[wp.vec3, PointsData3, PointItem3, wp.vec3, wp.vec3])
+assert_type(builtin_callbacks.bind(Points3(), FP32), MetricOps[wp.vec3, PointsData3, PointItem3, wp.vec3, wp.vec3])
 bind_nearest(bvh.IndexSpec(Points3()), builtin_callbacks)
 bind_nearest(bvh.IndexSpec(Points3()), evaluate=builtin_evaluate, lower_bound=external_bound)
+
+bind_nearest(bvh.IndexSpec(Points3()), arithmetic=FP32)
+bind_nearest(bvh.IndexSpec(Points3()), arithmetic=CFP32)

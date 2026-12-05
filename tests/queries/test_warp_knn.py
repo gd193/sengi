@@ -1,4 +1,5 @@
 """Fused generic kNN contracts against independent NumPy references."""
+from sengi.util.precision import Arithmetic
 from sengi import bvh
 from typing import Any
 
@@ -238,8 +239,8 @@ def test_custom_scalar_query_policy(return_points):
     class AxisPolicy:
         native: None = None
 
-        def bind(self, primitive):
-            base = Euclidean().bind(primitive)
+        def bind(self, primitive, arithmetic: Arithmetic):
+            base = Euclidean().bind(primitive, arithmetic)
 
             @wp.func
             def valid(query: float):

@@ -5,6 +5,7 @@ from typing import ClassVar, NamedTuple
 
 import jax
 import numpy as np
+from sengi.warp.contracts import CapabilityFamily
 import warp as wp
 
 from sengi.geometry.space import Space3
@@ -63,7 +64,8 @@ class PlanarQuads:
     item_type = Quad
     load = load_quad
     bounds_of_item = quad_bounds
-    euclidean = projected_euclidean(space, data_type, load, closest_on_quad)
+    euclidean = CapabilityFamily(lambda arithmetic: projected_euclidean(
+        Space3(), QuadData, load_quad, closest_on_quad, arithmetic=arithmetic))
 
     def bounds(self, data):
         corners = np.asarray(data.corners)[np.asarray(data.facets)]
@@ -81,6 +83,7 @@ def closest_native(query: wp.vec3, item: Quad) -> wp.vec3: ...
 class NativeQuads(PlanarQuads):
     include = Path(__file__).parent / "native"
     headers = NativeHeaders((include,), ("quad.h",), (include / "quad_helper.h",))
-    euclidean = projected_euclidean(Space3(), QuadData, load_quad, closest_native, native=headers)
+    euclidean = CapabilityFamily(lambda arithmetic, headers=headers: projected_euclidean(
+        Space3(), QuadData, load_quad, closest_native, native=headers, arithmetic=arithmetic))
 
 

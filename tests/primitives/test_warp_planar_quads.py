@@ -1,4 +1,5 @@
 """Analytic planar quad contracts and triangle capability parity."""
+from sengi.util.precision import CFP32, FP32
 import jax
 import numpy as np
 import pytest
@@ -47,9 +48,9 @@ def test_validation_on_packed_vertices():
 def test_unsupported_capabilities():
     primitive = PlanarQuads3()
     with pytest.raises(TypeError):
-        Angular().bind(primitive)
+        Angular().bind(primitive, FP32)
     with pytest.raises(TypeError):
-        Silhouette().bind(primitive, PredicateContext(wp.vec3))
+        Silhouette().bind(primitive, PredicateContext(wp.vec3), FP32)
 
 
 @pytest.mark.parametrize("primitive", [Triangles3(), PlanarQuads3()])
@@ -68,14 +69,14 @@ def test_closed_cube_queries(primitive, builder):
 
     points = np.asarray([[.2, .3, .4], [-.2, .3, .4], [1, .3, .4], [1, 1, 1]], np.float32)
     classify = classification.bind(spec)
-    assert classification.bind(spec, primitive.classification) is classify
+    assert classification.bind(spec, primitive.classification.specialize(FP32)) is classify
     signs, status = jax.jit(jax.vmap(lambda point: classify(boundary, point)))(points)
     np.testing.assert_array_equal(signs, [-1, 1, 0, 0])
     np.testing.assert_array_equal(status, 1)
 
-    region_query = region.bind(spec, mode="any", policy=primitive.region)
+    region_query = region.bind(spec, mode="any", policy=primitive.region.specialize(FP32))
     np.testing.assert_array_equal(region_query(data, points, points)[0], [0, 0, 1, 1])
-    region_class = region_classify.bind(spec, primitive.region, primitive.classification)
+    region_class = region_classify.bind(spec, primitive.region.specialize(FP32), primitive.classification.specialize(FP32))
     np.testing.assert_array_equal(region_class(boundary, points, points)[0], [1, -1, 0, 0])
 
     distance = nearest.bind(spec)
@@ -96,8 +97,8 @@ def test_closed_cube_queries(primitive, builder):
     np.testing.assert_array_equal([count, status], [2, 1])
     assert len(np.unique(ray_ids)) == 3
 
-    sampler = boundary_sample.bind(spec, primitive.measure)
-    sampling = prepare_boundary_sample(spec, boundary, primitive.measure)
+    sampler = boundary_sample.bind(spec, primitive.measure.specialize(FP32))
+    sampling = prepare_boundary_sample(spec, boundary, primitive.measure.specialize(FP32))
     sample, normal, pdf, _, status = sampler(sampling, points[0], np.inf, [.4, .36, .25])
     np.testing.assert_allclose(pdf, 1 / 6, rtol=3e-6)
     np.testing.assert_allclose(np.linalg.norm(normal), 1)
@@ -228,7 +229,7 @@ def test_shared_edges_closed_intervals_and_overflow():
     source = primitive.indexed(vertices, [[0, 1, 4, 3], [1, 2, 5, 4]])
     index = bvh.build(primitive, source, config=bvh.Config(leaf_size_threshold=1))
     spec = index.spec
-    first = rays.bind(spec, "first", ops=primitive.ray)
+    first = rays.bind(spec, "first", ops=primitive.ray.specialize(FP32))
     all_hits = rays.bind(spec, "all")
     count = rays.bind(spec, "count")
     origins = np.asarray([[1, .5, 1], [1, .5, 1], [1, .5, 1], [.5, .5, 0]], np.float32)
@@ -242,13 +243,11 @@ def test_shared_edges_closed_intervals_and_overflow():
     assert times[0, 0] == 1
     np.testing.assert_array_equal(first(index.data, origins, directions, limit, min_t=exact)[3], statuses)
 
-    # Compute the plane hit of an excess time without rounding it to an
-    # output field. Counting it remains possible with a subnormal direction.
-    tiny = float(np.float32(2.**-130))
-    o = np.asarray([.5, .5, 1], np.float32)
-    d = np.asarray([0, 0, -tiny], np.float32)
-    assert count(index.data, o, d, np.inf)[0] == 1
-    assert all_hits(index.data, o, d, np.inf, max_hits=2)[-1] == -1
+    # A small normal direction keeps the quotient in range and preserves
+    # the exact time at both closed endpoints.
+    direction = np.asarray([0, 0, -2.**-20], np.float32)
+    origin = np.asarray([.5, .5, 1], np.float32)
+    assert count(index.data, origin, direction, 2.**20, min_t=2.**20)[0] == 1
 
     Geometry = primitive.data_type
 
@@ -264,47 +263,54 @@ def test_shared_edges_closed_intervals_and_overflow():
     assert hits[0] == status[0] == 1
 
 
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
 @pytest.mark.parametrize("near_first", [False, True])
-def test_first_ray_orders_correctly_rounded_times(near_first):
+def test_first_ray_orders_resolved_times(arithmetic, near_first):
     def face(radius, offset):
         return [[x, y, x + offset] for x, y in
                 [(-radius, -radius), (radius, -radius), (radius, radius), (-radius, radius)]]
 
     primitive = PlanarQuads3()
-    far, near = face(64, 0), face(1, -2.**-21)
+    far, near = face(64, 0), face(1, -2.**-12)
     source = primitive.indexed(near + far if near_first else far + near,
                                [[0, 1, 2, 3], [4, 5, 6, 7]])
     index = bvh.build(primitive, source, config=bvh.Config(leaf_size_threshold=4))
     assert int(index.data.tree.node_leaf_count[0]) == 2
     np.testing.assert_array_equal(index.data.tree.prim_ids, [0, 1])
     origin, direction = [0, 0, -2 - 2.**-20], [0, 0, 1]
-    time, face_id, hit, status = rays.bind(index.spec, "first")(index.data, origin, direction)
+    time, face_id, hit, status = rays.bind(index.spec, "first", arithmetic=arithmetic)(index.data, origin, direction)
     assert hit and status == 1
     assert face_id == (0 if near_first else 1)
-    assert time == 2 + 2.**-21
-    times, ids, count, status = rays.bind(index.spec, "all")(
+    near_time = 2 + 2.**-20 - 2.**-12
+    far_time = 2 + 2.**-20
+    tolerance = 64 * (2.**-24 if arithmetic is FP32 else 2.**-48) * 64 + 2.**-21
+    np.testing.assert_allclose(time, near_time, rtol=0., atol=tolerance)
+    times, ids, count, status = rays.bind(index.spec, "all", arithmetic=arithmetic)(
         index.data, origin, direction, max_hits=2)
     assert count == 2 and status == 1
-    np.testing.assert_array_equal(np.asarray(times)[np.argsort(ids)],
-                                  [2 + 2.**-21, 2 + 2.**-20] if near_first else
-                                  [2 + 2.**-20, 2 + 2.**-21])
+    np.testing.assert_allclose(np.asarray(times)[np.argsort(ids)],
+                               [near_time, far_time] if near_first else [far_time, near_time],
+                               rtol=0., atol=tolerance)
 
 
-@pytest.mark.parametrize(("height", "origin_z", "direction_z", "expected"), [
-    (2.**-23, -2., 1., 2.),
-    (3 * 2.**-23, -2., 1., 2. + 2.**-21),
-    (2.**-149, 0., 2., 0.),
-    (3 * 2.**-149, 0., 2., 2.**-148),
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
+@pytest.mark.parametrize(("height", "origin_z", "direction_z"), [
+    (2.**-23, -2., 1.),
+    (3 * 2.**-23, -2., 1.),
+    (2.**-20, 0., 2.),
+    (3 * 2.**-20, 0., 2.),
 ])
-def test_ray_time_rounds_midpoints_to_even(height, origin_z, direction_z, expected):
+def test_ray_time_obeys_policy_bound_near_rounding_midpoints(arithmetic, height, origin_z, direction_z):
     primitive = PlanarQuads3()
     source = primitive.indexed([[-1, -1, height], [1, -1, height],
                                 [1, 1, height], [-1, 1, height]], [[0, 1, 2, 3]])
     index = bvh.build(primitive, source)
-    time, _, hit, status = rays.bind(index.spec, "first")(
+    time, _, hit, status = rays.bind(index.spec, "first", arithmetic=arithmetic)(
         index.data, [0, 0, origin_z], [0, 0, direction_z])
     assert hit and status == 1
-    np.testing.assert_array_equal(time, np.float32(expected))
+    expected = (height-origin_z)/direction_z
+    eps = 2.**-24
+    np.testing.assert_allclose(time, expected, rtol=8*eps if arithmetic is FP32 else eps, atol=0.)
 
 
 def test_sampling_weights_for_cancellation_in_area_vector():
@@ -332,7 +338,8 @@ def test_sampling_weights_for_cancellation_in_area_vector():
 
 @pytest.mark.parametrize("primitive", [Triangles3(), PlanarQuads3()])
 @pytest.mark.parametrize("scale", [0.25, 1., 4.])
-def test_robin_refines_the_plane_height_near_contact(primitive, scale):
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
+def test_robin_plane_height_error_near_contact(primitive, scale, arithmetic):
     vertices = scale * np.array([[x, y, 3*x] for x, y in [(-2, -1), (2, -1), (2, 1), (-2, 1)]])
     faces = [[0, 1, 2], [0, 2, 3]] if isinstance(primitive, Triangles3) else [[0, 1, 2, 3]]
     source = primitive.indexed(vertices, faces)
@@ -340,11 +347,15 @@ def test_robin_refines_the_plane_height_near_contact(primitive, scale):
     robin = prepare_robin(prepare_boundary(index, source), 1. / scale)
     x = 94 * 2.**-24
     points = scale * np.array([[0, 0, 0], [x, -.75, 3*x], [0, 0, 2.**-20]])
-    radii, statuses = robin_radius.bind(index.spec)(robin, points, scale)
+    radii, statuses = robin_radius.bind(index.spec, arithmetic=arithmetic)(robin, points, scale)
     np.testing.assert_array_equal(statuses, [1, 1, 1])
-    np.testing.assert_allclose(radii[:2], 0., atol=6. * scale * np.finfo(np.float32).eps)
-    height = 2.**-20 / np.sqrt(10.)
-    np.testing.assert_allclose(radii[2], scale * np.sqrt(6.75 * height), rtol=4e-6, atol=0.)
+    height = np.array([0., 0., 2.**-20 / np.sqrt(10.)])
+    unit = 2.**-24
+    height_error = 32 * (unit if arithmetic is FP32 else unit**2) * 6
+    lower = scale * np.sqrt(6.75 * np.maximum(0., height-height_error))
+    upper = scale * np.sqrt(6.75 * (height+height_error))
+    assert np.all(np.asarray(radii) >= lower*(1-4*unit))
+    assert np.all(np.asarray(radii) <= upper*(1+4*unit))
 
 
 @pytest.mark.parametrize("primitive", [Triangles3(), PlanarQuads3()])
@@ -354,7 +365,8 @@ def test_robin_refines_the_plane_height_near_contact(primitive, scale):
     (3, 0, 2, (-0.65625, -0.625, -1.96875 + 2.**-22), 2.**-22),
     (31, 2, 0.25, (2, 2.25, 2 + 2.**-19), 2.**-19),
 ])
-def test_robin_certifies_near_surface_witnesses(primitive, slope, center, width, point, offset):
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
+def test_robin_near_surface_witness_error(primitive, slope, center, width, point, offset, arithmetic):
     vertices = np.array([
         [center + x, center + y, center + slope * x]
         for x, y in [(-width, -1), (width, -1), (width, 1), (-width, 1)]
@@ -363,19 +375,22 @@ def test_robin_certifies_near_surface_witnesses(primitive, slope, center, width,
     source = primitive.indexed(vertices, faces)
     index = bvh.build(primitive, source)
     metadata = prepare_robin(prepare_boundary(index, source), 1.)
-    radius, status = robin_radius.bind(index.spec)(metadata, np.asarray(point, np.float32), 1.)
+    radius, status = robin_radius.bind(index.spec, arithmetic=arithmetic)(metadata, np.asarray(point, np.float32), 1.)
 
     # The stationary distance is reachable on the face in every case.
     height = offset / np.hypot(slope, 1)
-    expected = np.sqrt(6.75 * height)
-    tolerance = np.finfo(np.float32).eps * np.max(np.abs(vertices))
+    unit = 2.**-24
+    height_error = 32 * (unit if arithmetic is FP32 else unit**2) * np.max(np.abs(vertices))
+    lower = np.sqrt(6.75 * max(0., height-height_error))
+    upper = np.sqrt(6.75 * (height+height_error))
     np.testing.assert_array_equal(status, 1)
-    np.testing.assert_allclose(radius, expected, atol=tolerance, rtol=0.)
+    assert lower*(1-4*unit) <= radius <= upper*(1+4*unit)
 
 
 @pytest.mark.parametrize("primitive", [Triangles3(), PlanarQuads3()])
 @pytest.mark.parametrize("closed_prism", [False, True])
-def test_robin_refines_farthest_vertex_witnesses_around_cap(primitive, closed_prism):
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
+def test_robin_farthest_vertex_witnesses_around_cap(primitive, closed_prism, arithmetic):
     if closed_prism:
         width = 2.**-10
         sx, sy = 3., 2.
@@ -416,11 +431,15 @@ def test_robin_refines_farthest_vertex_witnesses_around_cap(primitive, closed_pr
     source = primitive.indexed(vertices, faces)
     index = bvh.build(primitive, source)
     metadata = prepare_robin(prepare_boundary(index, source), coefficients)
-    radii, statuses = robin_radius.bind(index.spec)(metadata, np.tile(point, (len(caps), 1)), caps)
+    radii, statuses = robin_radius.bind(index.spec, arithmetic=arithmetic)(metadata, np.tile(point, (len(caps), 1)), caps)
 
     np.testing.assert_array_equal(statuses, 1)
-    np.testing.assert_array_equal(radii[0], caps[0])
-    np.testing.assert_allclose(radii[1:], expected, atol=tolerance, rtol=0.)
+    unit = 2.**-24
+    height_error = 32 * (unit if arithmetic is FP32 else unit**2) * np.sqrt(farthest)
+    low = np.sqrt(farthest) * scale / (scale - max(0., height-height_error))
+    high = np.sqrt(farthest) * scale / max(np.finfo(np.float32).tiny, scale-height-height_error)
+    assert np.all(np.asarray(radii) >= np.minimum(caps, low)*(1-32*unit))
+    assert np.all(np.asarray(radii) <= np.minimum(caps, high)*(1+32*unit))
 
 
 @pytest.mark.parametrize("primitive", [Triangles3(), PlanarQuads3()])

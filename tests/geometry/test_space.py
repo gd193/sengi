@@ -42,8 +42,7 @@ def test_device_space_operations(space):
     row, embed, project = space.point_pair_row, space.embed_point, space.project_point
     embed_direction = space.embed_direction
     prepare, valid, intersect = space.prepare_ray, space.valid_ray, space.ray_box.intersect
-    score, conservative = space.box_score, space.conservative_box_score
-    ball, classify = space.box_distance_sq, space.positive_x_ray_overlaps_box
+    score, classify = space.conservative_box_score, space.positive_x_ray_overlaps_box
 
     @wp.kernel(module="unique", enable_backward=False)
     def check(pairs: wp.array(dtype=Pair), out: wp.array2d(dtype=float),
@@ -58,15 +57,13 @@ def test_device_space_operations(space):
         points[i] = wp.static(embed)(wp.static(project)(ray.origin))
         directions[i] = wp.static(embed_direction)(direction)
         out[i, 0] = wp.static(score)(origin, lower, upper)
-        out[i, 1] = wp.static(conservative)(origin, lower, upper)
-        out[i, 2] = wp.static(ball)(origin, lower, upper)
-        out[i, 3] = float(wp.static(classify)(origin, lower, upper))
-        out[i, 4] = hit[1]
-        out[i, 5] = float(wp.static(valid)(origin, direction, 0.0, 1.0, -1, 1, False, True))
-        out[i, 6] = float(ray.dominant_axis)
-        out[i, 7] = float(ray.fast)
-        out[i, 8] = ray.shear[0]
-        out[i, 9] = ray.shear[1]
+        out[i, 1] = float(wp.static(classify)(origin, lower, upper))
+        out[i, 2] = hit[1]
+        out[i, 3] = float(wp.static(valid)(origin, direction, 0.0, 1.0, -1, 1, False, True))
+        out[i, 4] = float(ray.dominant_axis)
+        out[i, 5] = float(ray.fast)
+        out[i, 6] = ray.shear[0]
+        out[i, 7] = ray.shear[1]
 
     # Closed cap and transverse box face, tied dominant axes, tiny components,
     # an origin inside the box, and an invalid zero direction.
@@ -81,7 +78,7 @@ def test_device_space_operations(space):
     width = space.point_shape[0]
     pairs = np.ascontiguousarray(pairs3[:, :, :width])
     with wp.ScopedDevice(wp.get_preferred_device()):
-        out = wp.empty((len(pairs), 10), dtype=float)
+        out = wp.empty((len(pairs), 8), dtype=float)
         points = wp.empty(len(pairs), dtype=wp.vec3)
         directions = wp.empty_like(points)
         wp.set_module_options({"extra_build_options": space.native.to_build_options()},
@@ -91,13 +88,13 @@ def test_device_space_operations(space):
         np.testing.assert_array_equal(points.numpy(), space.embed_points_np(pairs[:, 0, :]))
         np.testing.assert_array_equal(directions.numpy(), pairs3[:, 1, :])
     scores = [1, 2, 1, 0, 1, 1 if width == 2 else 5]
-    np.testing.assert_array_equal(actual[:, :3], np.repeat(np.array(scores)[:, None], 3, axis=1))
-    np.testing.assert_array_equal(actual[:, 3], [1, 0, 1, 1, 1, width == 2])
-    np.testing.assert_array_equal(actual[:, 4], [1, 1, 0, 1, 0, width == 2])
-    np.testing.assert_array_equal(actual[:, 5], [1, 1, 1, 1, 0, 1])
-    np.testing.assert_array_equal(actual[:, 6], 0)
-    np.testing.assert_array_equal(actual[:, 7], [0, width == 2, 0, width == 2, 0, 0])
-    np.testing.assert_array_equal(actual[[0, 1, 2, 3, 5], 8:], np.array([
+    np.testing.assert_array_equal(actual[:, 0], scores)
+    np.testing.assert_array_equal(actual[:, 1], [1, 0, 1, 1, 1, width == 2])
+    np.testing.assert_array_equal(actual[:, 2], [1, 1, 0, 1, 0, width == 2])
+    np.testing.assert_array_equal(actual[:, 3], [1, 1, 1, 1, 0, 1])
+    np.testing.assert_array_equal(actual[:, 4], 0)
+    np.testing.assert_array_equal(actual[:, 5], [0, width == 2, 0, width == 2, 0, 0])
+    np.testing.assert_array_equal(actual[[0, 1, 2, 3, 5], 6:], np.array([
         [0, 0], [1, 0], [1.e-25, 0], [1, 0], [0, 0],
     ], dtype=np.float32))
 

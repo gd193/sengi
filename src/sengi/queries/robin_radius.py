@@ -6,6 +6,7 @@ import jax.numpy as jnp
 import warp as wp
 from warp.types import type_is_struct
 
+from sengi.util.precision import Arithmetic, FP32, normalize_arithmetic
 from sengi.geometry.scalars import NAN_HEADERS, quiet_nan
 from sengi.metrics.robin import (
     CoarseNode, CoefficientMeta, ConvertedScores, DataFeature, DataNode, FusedNode, RangeLeaf,
@@ -46,23 +47,24 @@ class RobinQuery(ArrayQuery, Generic[H, D, ItemT, Q, CH, CD, FH, FD]):
                            metadata=(metadata.core, metadata.silhouette, metadata.coefficients))
 
 
-def bind(spec, policy=None, metric=None, *, core_host_type=None,
+def bind(spec, policy=None, metric=None, *, arithmetic: Arithmetic = FP32, core_host_type=None,
          feature_host_type=None, stack_capacity=STACK_CAPACITY, block_dim=64):
+    arithmetic = normalize_arithmetic(arithmetic)
     primitive = spec.primitive
     if policy is None:
         metric = Euclidean() if metric is None else metric
-        ops = bind_robin_metric(primitive, metric)
+        ops = bind_robin_metric(primitive, metric, arithmetic)
     else:
         if metric is not None:
             raise TypeError("supply either a metric or bound RobinOps")
         if not isinstance(policy, RobinOps):
             raise TypeError("Robin radius requires a RobinOps record")
         ops = policy
-    return _make_robin_radius(primitive, ops, stack_capacity, block_dim)
+    return _make_robin_radius(primitive, arithmetic, ops, stack_capacity, block_dim)
 
 
 @cache_query
-def _make_robin_radius(primitive, ops, stack_capacity, block_dim):
+def _make_robin_radius(primitive, arithmetic, ops, stack_capacity, block_dim):
     if not 1 <= stack_capacity <= STACK_CAPACITY or not 1 <= block_dim <= 1024:
         raise ValueError("invalid stack capacity or block dimension")
     Core, Feature = ops.core_type, ops.feature_type
@@ -188,7 +190,7 @@ def _make_robin_radius(primitive, ops, stack_capacity, block_dim):
     body = ["value, status = wp.static(radius)(read_queries(queries, i), read_caps(caps, i), tree, geometry, core, feature, meta)",
             "store_array(out_radius, i, value)", "store_array(out_status, i, status)"]
     return bind_query(RobinQuery, "robin_radius_kernel", primitive, inputs, outputs, body, {"radius": radius},
-        block_dim, abi=TRAVERSAL_ABI,
+        block_dim, abi=TRAVERSAL_ABI, arithmetic=arithmetic,
         device=radius, ops=ops, native_providers=tuple(native_record_providers(ops)),
         native_requirements=(NAN_HEADERS.to_build_options(),),
         groups=(("core", Core), ("feature", Feature), ("meta", CoefficientMeta)),

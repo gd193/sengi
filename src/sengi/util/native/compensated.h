@@ -36,6 +36,11 @@ struct Fp32 {
     static SENGI_PRECISION_INLINE float div(float a, float b) { return ::bvh::precision_detail::fdiv_rn(a, b); }
     static SENGI_PRECISION_INLINE float sqrt(float x) { return ::bvh::precision_detail::fsqrt_rn(x); }
 
+    static SENGI_PRECISION_INLINE float neg(float x) { return -x; }
+    static SENGI_PRECISION_INLINE float madd(float a, float b, float c) {
+        return precision_detail::fmaf_rn(a, b, c);
+    }
+
     // Separate products preserve antisymmetry. Maximum rounding depth 2.
     static SENGI_PRECISION_INLINE float diff_of_products(float a, float b, float c, float d) {
         return sub(mul(a, b), mul(c, d));
@@ -139,6 +144,35 @@ struct Cfp32 {
     static SENGI_PRECISION_INLINE FloatPair div(FloatPair a, FloatPair b) { return precision_detail::div(a, b); }
     static SENGI_PRECISION_INLINE FloatPair sqrt(FloatPair x) { return precision_detail::sqrt(x); }
 
+    static SENGI_PRECISION_INLINE FloatPair neg(FloatPair x) { return {-x.hi, -x.lo}; }
+    // One DW product followed by one DW sum. Absolute error < 9u^2
+    // times |a*b| + |c|, including when the terms cancel.
+    static SENGI_PRECISION_INLINE FloatPair madd(FloatPair a, FloatPair b, FloatPair c) {
+        return add(mul(a, b), c);
+    }
+
+    // Composition on the absolute monomial mass: < 14u^2 P for dot2,
+    // < 18u^2 P for dot3, and < 9u^2 P per cross product component.
+    static SENGI_PRECISION_INLINE FloatPair dot2(PrecisionVec2<FloatPair> a, PrecisionVec2<FloatPair> b) {
+        return madd(a.y, b.y, mul(a.x, b.x));
+    }
+    static SENGI_PRECISION_INLINE FloatPair dot3(PrecisionVec3<FloatPair> a, PrecisionVec3<FloatPair> b) {
+        return madd(a.z, b.z, madd(a.y, b.y, mul(a.x, b.x)));
+    }
+    static SENGI_PRECISION_INLINE FloatPair diff_of_products(FloatPair a, FloatPair b,
+                                                             FloatPair c, FloatPair d) {
+        return sub(mul(a, b), mul(c, d));
+    }
+    static SENGI_PRECISION_INLINE FloatPair cross2(PrecisionVec2<FloatPair> a,
+                                                  PrecisionVec2<FloatPair> b) {
+        return diff_of_products(a.x, b.y, a.y, b.x);
+    }
+    static SENGI_PRECISION_INLINE PrecisionVec3<FloatPair> cross3(PrecisionVec3<FloatPair> a,
+                                                                 PrecisionVec3<FloatPair> b) {
+        return {diff_of_products(a.y, b.z, a.z, b.y), diff_of_products(a.z, b.x, a.x, b.z),
+                diff_of_products(a.x, b.y, a.y, b.x)};
+    }
+
     // Ogita et al., Eq. 5.4. The residual DAG has depth at most n and its
     // absolute input mass is <= [u + (1+u)gamma(n-1)] P. The normalization
     // is exact. This gives < 5u^2 P and < 10u^2 P for n = 2 and 3.
@@ -233,5 +267,143 @@ struct Cfp32 {
         return normalize(sum.hi, sum.lo);
     }
 };
+
+// Lift stored coordinates exactly and use the selected policy from the
+// first difference onward. Vector components have the scalar operation bounds.
+template <typename A, typename Vector>
+SENGI_PRECISION_INLINE auto lift2(const Vector &v) {
+    using V = typename A::value_type;
+    return PrecisionVec2<V>{A::from_float(v[0]), A::from_float(v[1])};
+}
+
+template <typename A, typename Vector>
+SENGI_PRECISION_INLINE auto lift3(const Vector &v) {
+    using V = typename A::value_type;
+    return PrecisionVec3<V>{A::from_float(v[0]), A::from_float(v[1]), A::from_float(v[2])};
+}
+
+template <typename A, typename V>
+SENGI_PRECISION_INLINE PrecisionVec2<V> vector_sub(PrecisionVec2<V> a, PrecisionVec2<V> b) {
+    return {A::sub(a.x, b.x), A::sub(a.y, b.y)};
+}
+
+template <typename A, typename V>
+SENGI_PRECISION_INLINE PrecisionVec3<V> vector_sub(PrecisionVec3<V> a, PrecisionVec3<V> b) {
+    return {A::sub(a.x, b.x), A::sub(a.y, b.y), A::sub(a.z, b.z)};
+}
+
+template <typename A, typename V>
+SENGI_PRECISION_INLINE PrecisionVec2<V> vector_madd(V t, PrecisionVec2<V> v, PrecisionVec2<V> p) {
+    return {A::madd(t, v.x, p.x), A::madd(t, v.y, p.y)};
+}
+
+template <typename A, typename V>
+SENGI_PRECISION_INLINE PrecisionVec3<V> vector_madd(V t, PrecisionVec3<V> v, PrecisionVec3<V> p) {
+    return {A::madd(t, v.x, p.x), A::madd(t, v.y, p.y), A::madd(t, v.z, p.z)};
+}
+
+template <typename Vector, typename V>
+SENGI_PRECISION_INLINE Vector round_vector(PrecisionVec2<V> v) {
+    return Vector(round_value<Round::nearest>(v.x), round_value<Round::nearest>(v.y));
+}
+
+template <typename Vector, typename V>
+SENGI_PRECISION_INLINE Vector round_vector(PrecisionVec3<V> v) {
+    return Vector(round_value<Round::nearest>(v.x), round_value<Round::nearest>(v.y),
+                  round_value<Round::nearest>(v.z));
+}
+
+template <typename A, typename V>
+SENGI_PRECISION_INLINE V abs_value(V x) { return A::sign(x) < 0 ? A::neg(x) : x; }
+
+template <typename A, typename V>
+SENGI_PRECISION_INLINE V min_value(V a, V b) { return A::compare(a, b) < 0 ? a : b; }
+
+template <typename A, typename V>
+SENGI_PRECISION_INLINE V max_value(V a, V b) { return A::compare(a, b) > 0 ? a : b; }
+
+template <typename A, unsigned D, template <unsigned, typename> class Vector>
+SENGI_PRECISION_INLINE float rounded_squared_distance(const Vector<D, float> &a,
+                                                       const Vector<D, float> &b) {
+    // Match the directed box circuit's order in 3D (y, x, z). In FP32
+    // monotonicity at each rounding point puts this score above the
+    // directed box score. In CFP32, the <20u² relative error on a positive
+    // sum of squares is below half the smallest adjacent output spacing.
+    if constexpr (D == 2)
+        return round_value<Round::nearest>(A::squared_distance(lift2<Fp32>(a), lift2<Fp32>(b)));
+    else
+        return round_value<Round::nearest>(A::squared_distance(
+            PrecisionVec3<float>{a[1], a[0], a[2]}, PrecisionVec3<float>{b[1], b[0], b[2]}));
+}
+
+// Signed squared-distance comparison. Errors are bounded on
+// P = |x|^2 + |y|^2 + r^2 by gamma(4) or 20u^2, plus the input errors.
+template <typename A, typename V>
+SENGI_PRECISION_INLINE V squared_radius_gap(PrecisionVec2<V> p, V r) {
+    return A::sub(A::dot2(p, p), A::mul(r, r));
+}
+
+// The discriminant of |offset + t*direction|² = r². For represented
+// inputs, the absolute error is bounded by gamma(6) or 32u² times the
+// sum of the positive radius term and squared cross permanent.
+template <typename A, typename V>
+SENGI_PRECISION_INLINE V line_radius_discriminant(PrecisionVec2<V> offset,
+                                                   PrecisionVec2<V> direction, V r) {
+    const auto normal = A::cross2(offset, direction);
+    return A::diff_of_products(A::mul(r, r), A::dot2(direction, direction), normal, normal);
+}
+
+// A normal power of two that moves a finite magnitude toward [1, 2).
+// The same scaling is exact for all normal results in either policy.
+SENGI_PRECISION_INLINE float normalizing_scale(float magnitude) {
+#if defined(__CUDACC__)
+    const auto bits = __float_as_uint(magnitude);
+#else
+    const auto bits = __builtin_bit_cast(unsigned int, magnitude);
+#endif
+    const int exponent = int((bits & 0x7fffffffu) >> 23) - 127;
+    const int clamped = exponent < -126 ? -126 : exponent > 126 ? 126 : exponent;
+    const auto scale_bits = static_cast<unsigned int>(127 - clamped) << 23;
+#if defined(__CUDACC__)
+    return __uint_as_float(scale_bits);
+#else
+    return __builtin_bit_cast(float, scale_bits);
+#endif
+}
+
+template <typename A, typename V>
+SENGI_PRECISION_INLINE PrecisionVec2<V> vector_scale(PrecisionVec2<V> p, V scale) {
+    return {A::mul(p.x, scale), A::mul(p.y, scale)};
+}
+
+template <typename A, typename V>
+SENGI_PRECISION_INLINE PrecisionVec3<V> vector_scale(PrecisionVec3<V> p, V scale) {
+    return {A::mul(p.x, scale), A::mul(p.y, scale), A::mul(p.z, scale)};
+}
+
+SENGI_PRECISION_INLINE float add_down(float a, float b) { return precision_detail::fadd_rd(a, b); }
+SENGI_PRECISION_INLINE float add_up(float a, float b) { return precision_detail::fadd_ru(a, b); }
+
+// atan2 is evaluated in binary32 after rounding both inputs. In normal
+// range its angular input error is <= 2u radians, plus the atan2f error.
+template <typename V>
+SENGI_PRECISION_INLINE float rounded_angle(V opposite, V adjacent) {
+    return atan2f(round_value<Round::nearest>(opposite), round_value<Round::nearest>(adjacent));
+}
+
+// The transcendental evaluation is binary32. Compose its implementation
+// error with the rounding of the selected exponent and scale. Split large
+// exponents so intermediate exp does not overflow a representable product.
+template <typename A, typename V>
+SENGI_PRECISION_INLINE float rounded_scaled_exp(V scale, V exponent) {
+    const float power = round_value<Round::nearest>(exponent);
+    if (power > 192.0f)
+        return INFINITY;
+    if (power > 80.0f) {
+        const auto piece = A::from_float(expf(precision_detail::fdiv_rn(power, 3.0f)));
+        return round_value<Round::nearest>(A::mul(A::mul(A::mul(scale, piece), piece), piece));
+    }
+    return round_value<Round::nearest>(A::mul(scale, A::from_float(expf(power))));
+}
 
 }  // namespace bvh

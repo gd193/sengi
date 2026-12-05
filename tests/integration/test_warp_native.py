@@ -1,4 +1,5 @@
 """Native build requirements follow their owning query components."""
+from sengi.util.precision import Arithmetic, FP32
 from dataclasses import dataclass, field, is_dataclass, replace
 import gc
 from importlib.resources import files
@@ -75,6 +76,7 @@ def test_builtin_native_requirements_follow_owners():
         root / "geometry/native/rounding.h",
         root / "geometry/native/scalars.h",
         root / "util/native/morton.h",
+        *map(Path, FP32.native.to_build_options().extra_build_dependencies),
     }
     triangles = bind_nearest(bvh.IndexSpec(Triangles3()))
     triangle_headers = set(map(Path, triangles.build_options.extra_build_dependencies))
@@ -196,7 +198,7 @@ def test_builtin_records_declare_the_native_symbols_their_callbacks_emit():
                 feature = composed.query.primitive
                 ops = composed.query.ops
                 records.append((ops, ops.query_type, feature.item_type))
-                predicate = Silhouette().bind(feature, PredicateContext(ops.query_type, ops.viewpoint))
+                predicate = Silhouette().bind(feature, PredicateContext(ops.query_type, ops.viewpoint), FP32)
                 records.append((predicate, ops.query_type, feature.item_type))
 
     visited = set()
@@ -229,9 +231,9 @@ def test_builtin_records_declare_the_native_symbols_their_callbacks_emit():
 
 def test_composed_euclidean_robin_protocol_is_importable():
     def bind_ops(primitive: EuclideanRobinPrimitiveSpec):
-        return Euclidean().bind_robin(primitive)
+        return Euclidean().bind_robin(primitive, FP32)
 
-    assert bind_ops(Triangles3()) is Euclidean().bind_robin(Triangles3())
+    assert bind_ops(Triangles3()) is Euclidean().bind_robin(Triangles3(), FP32)
 
 
 def test_space_header_invalidates_array_and_device_queries(tmp_path):
@@ -476,8 +478,8 @@ def test_silhouette_reloads_metric_header_in_both_entry_points(tmp_path, dimensi
     class Metric:
         native: NativeHeaders
 
-        def bind(self, primitive):
-            ops = Euclidean().bind(primitive)
+        def bind(self, primitive, arithmetic: Arithmetic):
+            ops = Euclidean().bind(primitive, arithmetic)
             return replace(ops, native=merge_native_headers(ops.native, ops_headers),
                            to_score=to_score, to_distance=to_distance)
 
@@ -536,7 +538,7 @@ def test_robin_strategies_compile_without_geometry_headers(dimension):
         index, boundary = _open_boundary(dimension, primitive)
         geometry = replace(primitive.robin_geometry, native=None)
         metric = Euclidean.with_robin_geometry(geometry)
-        ops = metric.bind_robin(primitive)
+        ops = metric.bind_robin(primitive, FP32)
         assert ops.native is None
         fresh = bind_robin_radius(index.spec, policy=ops)
         assert bind_robin_radius(index.spec, metric=metric) is fresh
@@ -586,7 +588,7 @@ def test_silhouette_feature_record_headers_reach_array_and_device(tmp_path):
         class Predicate:
             native = None
 
-            def bind(self, primitive, context):
+            def bind(self, primitive, context, arithmetic: Arithmetic):
                 return predicate
 
         features = PredicateFeatures(original.build, original.feature_spec, original.schema,
@@ -634,9 +636,9 @@ def test_robin_reloads_metric_and_policy_headers(tmp_path):
     class Metric:
         native: NativeHeaders
 
-        def bind_robin(self, primitive):
+        def bind_robin(self, primitive, arithmetic: Arithmetic):
             return RobinOps(wp.vec2, (2,), BoundaryCore, SilhouetteMeta, INDEXED_FEATURE_SCHEMA,
-                            Euclidean().bind(primitive).valid, CoarseNode(node), ItemLeaf(leaf),
+                            Euclidean().bind(primitive, arithmetic).valid, CoarseNode(node), ItemLeaf(leaf),
                             GeometryFeature(feature, feature_points), native=policy_headers)
 
     metric = Metric(metric_headers)
@@ -673,8 +675,8 @@ def test_star_radius_replaces_cached_query_after_header_edit(tmp_path):
     class Predicate:
         native: NativeHeaders
 
-        def bind(self, primitive, ops):
-            return builtin_predicate.bind(primitive, ops)
+        def bind(self, primitive, ops, arithmetic: Arithmetic):
+            return builtin_predicate.bind(primitive, ops, arithmetic)
 
     features = replace(features, predicate=Predicate(headers))
     bound = star_radius.bind(spec, features=features)
@@ -827,14 +829,15 @@ def test_native_radius_reduction_reloads_transitive_header(tmp_path, primitive_n
     class Metric:
         native: NativeHeaders
 
-        def bind(self, primitive):
-            return replace(Euclidean().bind(primitive), to_score=to_score, native=ops_headers)
+        def bind(self, primitive, arithmetic: Arithmetic):
+            ops = Euclidean().bind(primitive, arithmetic)
+            return replace(ops, to_score=to_score, native=ops_headers.merged(ops.native))
 
     @dataclass(frozen=True)
     class Predicate:
         native: NativeHeaders
 
-        def bind(self, primitive, ops):
+        def bind(self, primitive, ops, arithmetic: Arithmetic):
             return accept_item
 
     @wp.func
@@ -920,7 +923,7 @@ def test_robin_tuple_references_contribute_native_headers_and_cache_fingerprint(
         native: NativeHeaders
 
     index, boundary = _open_boundary(2)
-    ops = Euclidean().bind_robin(index.spec.primitive)
+    ops = Euclidean().bind_robin(index.spec.primitive, FP32)
     schema = ops.references
     references = References(offset_at, schema.count_at, schema.reference_at, headers)
     policy = replace(ops, references=references)
@@ -943,7 +946,7 @@ def test_native_record_providers_skip_classes():
         sequence: tuple
         native = None
 
-    instance = CoarseNode(Euclidean().bind_robin(Segments2()).node.coarse.bound)
+    instance = CoarseNode(Euclidean().bind_robin(Segments2(), FP32).node.coarse.bound)
     root = Provider(CoarseNode, (CoarseNode, instance))
     assert isinstance(CoarseNode, NativeHeaderProvider)
     assert tuple(native_record_providers(CoarseNode)) == ()
@@ -1026,8 +1029,8 @@ def test_reused_robin_feature_carries_native_embedding_on_cuda(tmp_path):
 
     with jax.default_device(jax.devices("cuda")[0]):
         index, boundary = _open_boundary(2, Target())
-        policy = Euclidean().bind_robin(index.spec.primitive)
-        feature = Euclidean().bind_robin(Source()).feature
+        policy = Euclidean().bind_robin(index.spec.primitive, FP32)
+        feature = Euclidean().bind_robin(Source(), FP32).feature
         query = bind_robin_radius(index.spec, replace(policy, feature=feature))
         assert dependency in query.build_options.extra_build_dependencies
         np.testing.assert_array_equal(query(prepare_robin(boundary, 0.), jnp.array([0., 1.]), 10.), [1., 1.])
@@ -1070,16 +1073,16 @@ def test_composed_binders_validate_native_declarations_before_merging(tmp_path):
     headers, _ = _native_provider(tmp_path, "validated", "int value() { return 1; }")
     primitive = Segments2()
     spec = bvh.IndexSpec(primitive)
-    metric_ops = Euclidean().bind(primitive)
-    robin_ops = Euclidean().bind_robin(primitive)
+    metric_ops = Euclidean().bind(primitive, FP32)
+    robin_ops = Euclidean().bind_robin(primitive, FP32)
 
     class InvalidMetric:
         native = headers
 
-        def bind(self, primitive):
+        def bind(self, primitive, arithmetic: Arithmetic):
             return replace(metric_ops, native=False)
 
-        def bind_robin(self, primitive):
+        def bind_robin(self, primitive, arithmetic: Arithmetic):
             return replace(robin_ops, native=False)
 
     with pytest.raises(TypeError, match="native must be a NativeHeaders declaration"):
@@ -1087,15 +1090,15 @@ def test_composed_binders_validate_native_declarations_before_merging(tmp_path):
     with pytest.raises(TypeError, match="native must be a NativeHeaders declaration"):
         bind_robin_radius(spec, metric=InvalidMetric())
     with pytest.raises(TypeError, match="native must be a NativeHeaders declaration"):
-        bind_euclidean_robin(primitive, metric_ops, replace(primitive.robin_geometry, native=False))
+        bind_euclidean_robin(primitive, metric_ops, replace(primitive.robin_geometry, native=False), FP32)
     with pytest.raises(TypeError, match="require MetricOps"):
-        bind_euclidean_robin(primitive, object(), primitive.robin_geometry)
+        bind_euclidean_robin(primitive, object(), primitive.robin_geometry, FP32)
 
 
 def test_robin_records_validate_native_declarations_at_construction():
     primitive = Segments2()
-    ops = Euclidean().bind_robin(primitive)
-    surface = Euclidean().bind_robin(Triangles3())
+    ops = Euclidean().bind_robin(primitive, FP32)
+    surface = Euclidean().bind_robin(Triangles3(), FP32)
     Geometry = primitive.data_type
 
     @wp.func

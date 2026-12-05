@@ -10,6 +10,7 @@ wp = pytest.importorskip("warp")
 
 from dataclasses import replace
 
+from sengi.util.precision import FP32
 from sengi import bvh
 from sengi.boundary.data import BoundaryCore
 from sengi.boundary.prepare import prepare_boundary
@@ -219,7 +220,7 @@ def test_polygon_exact_closed_box_contacts(primitive, vertices):
     hi = np.array([[1.6, 1.6, .1], [.3, .3, 0], [2.1, .1, .1],
                    [2, 2, .2], [.1, .1, .1], [1.5, 0, .1]], np.float32)
     for mode in ("any", "count"):
-        query = bind_region(index.spec, primitive.region, mode=mode)
+        query = bind_region(index.spec, primitive.region.specialize(FP32), mode=mode)
         result, status = jax.jit(query)(index.data, lo, hi)
         np.testing.assert_array_equal(result, [0, 1, 1, 0, 1, 1])
         np.testing.assert_array_equal(status, 1)

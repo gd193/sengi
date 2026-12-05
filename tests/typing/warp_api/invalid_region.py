@@ -1,4 +1,5 @@
 """Reject region callbacks for other primitives and swapped metadata."""
+from sengi.util.precision import FP32
 from sengi import bvh
 from sengi.boundary.data import BoundaryData
 import warp as wp
@@ -14,7 +15,7 @@ from tests.typing.warp_api.region_valid import external, classified
 
 def invalid(tree: DeviceTree, points: PointsData3, data: ExternalData,
             host_tree: TreeData, host: ExternalArrays, metadata: ExternalMetadata, p: wp.vec3) -> None:
-    wrong = Triangles3().region
+    wrong = Triangles3().region.specialize(FP32)
     assert wrong is not None
     bind_region(bvh.IndexSpec(Points3()), wrong)  # expect: reportArgumentType # expect: reportCallIssue
     external.device(p, p, tree, points)  # expect: reportArgumentType

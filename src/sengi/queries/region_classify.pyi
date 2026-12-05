@@ -5,6 +5,7 @@ from typing import Any, Generic, Protocol, TypeVar, overload
 import jax
 from jax.typing import ArrayLike
 
+from sengi.util.precision import Arithmetic, FP32
 from sengi.warp.contracts import DevicePrimitiveSpec, PrimitiveSpec, WarpFunction
 from sengi.warp.launch import ArrayQuery
 from sengi.boundary.classification import ClassificationDevicePrimitive, ClassificationOps, ClassificationPrimitive
@@ -47,133 +48,133 @@ class RegionClassificationPrimitive(
 
 @overload
 def bind(spec: IndexSpec[RegionClassificationPrimitive[HostDataT, DeviceDataT, ItemT, PointT, MetaT]],
-         region_policy: None = ..., classify_policy: None = ..., *,
+         region_policy: None = ..., classify_policy: None = ..., *, arithmetic: Arithmetic = FP32,
          metadata_host_type: type[HostMetaT],
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RegionClassifyQuery[HostDataT, DeviceDataT, PointT, HostMetaT, MetaT]: ...
 @overload
 def bind(spec: IndexSpec[RegionClassificationPrimitive[HostDataT, DeviceDataT, ItemT, PointT, MetaT]],
-         region_policy: None = ..., classify_policy: None = ..., *,
+         region_policy: None = ..., classify_policy: None = ..., *, arithmetic: Arithmetic = FP32,
          metadata_host_type: None = ...,
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RegionClassifyQuery[HostDataT, DeviceDataT, PointT, BoundaryCoreData, MetaT]: ...
 @overload
 def bind(spec: IndexSpec[RegionPrimitive[HostDataT, DeviceDataT, ItemT, PointT]],
-         region_policy: None, classify_policy: ClassificationOps[PointT, DeviceDataT, MetaT], *,
+         region_policy: None, classify_policy: ClassificationOps[PointT, DeviceDataT, MetaT], *, arithmetic: Arithmetic = FP32,
          metadata_host_type: type[HostMetaT],
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RegionClassifyQuery[HostDataT, DeviceDataT, PointT, HostMetaT, MetaT]: ...
 @overload
 def bind(spec: IndexSpec[RegionPrimitive[HostDataT, DeviceDataT, ItemT, PointT]],
-         region_policy: None, classify_policy: ClassificationOps[PointT, DeviceDataT, MetaT], *,
+         region_policy: None, classify_policy: ClassificationOps[PointT, DeviceDataT, MetaT], *, arithmetic: Arithmetic = FP32,
          metadata_host_type: None = ...,
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RegionClassifyQuery[HostDataT, DeviceDataT, PointT, MetaT, MetaT]: ...
 @overload
 def bind(spec: IndexSpec[ClassificationPrimitive[HostDataT, DeviceDataT, ItemT, PointT, MetaT]],
-         region_policy: RegionIntersectionPolicy[DeviceDataT], classify_policy: None = ..., *,
+         region_policy: RegionIntersectionPolicy[DeviceDataT], classify_policy: None = ..., *, arithmetic: Arithmetic = FP32,
          metadata_host_type: type[HostMetaT],
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RegionClassifyQuery[HostDataT, DeviceDataT, PointT, HostMetaT, MetaT]: ...
 @overload
 def bind(spec: IndexSpec[ClassificationPrimitive[HostDataT, DeviceDataT, ItemT, PointT, MetaT]],
-         region_policy: RegionIntersectionPolicy[DeviceDataT], classify_policy: None = ..., *,
+         region_policy: RegionIntersectionPolicy[DeviceDataT], classify_policy: None = ..., *, arithmetic: Arithmetic = FP32,
          metadata_host_type: None = ...,
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RegionClassifyQuery[HostDataT, DeviceDataT, PointT, BoundaryCoreData, MetaT]: ...
 @overload
 def bind(spec: IndexSpec[PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT]],
-         region_policy: RegionIntersectionPolicy[DeviceDataT], classify_policy: ClassificationOps[PointT, DeviceDataT, MetaT], *,
+         region_policy: RegionIntersectionPolicy[DeviceDataT], classify_policy: ClassificationOps[PointT, DeviceDataT, MetaT], *, arithmetic: Arithmetic = FP32,
          metadata_host_type: type[HostMetaT],
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RegionClassifyQuery[HostDataT, DeviceDataT, PointT, HostMetaT, MetaT]: ...
 @overload
 def bind(spec: IndexSpec[PrimitiveSpec[HostDataT, DeviceDataT, ItemT, PointT]],
-         region_policy: RegionIntersectionPolicy[DeviceDataT], classify_policy: ClassificationOps[PointT, DeviceDataT, MetaT], *,
+         region_policy: RegionIntersectionPolicy[DeviceDataT], classify_policy: ClassificationOps[PointT, DeviceDataT, MetaT], *, arithmetic: Arithmetic = FP32,
          metadata_host_type: None = ...,
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RegionClassifyQuery[HostDataT, DeviceDataT, PointT, MetaT, MetaT]: ...
 
 @overload
 def bind(spec: IndexSpec[RegionClassificationDevicePrimitive[DeviceDataT, ItemT, PointT, MetaT]],
-         region_policy: None = ..., classify_policy: None = ..., *,
+         region_policy: None = ..., classify_policy: None = ..., *, arithmetic: Arithmetic = FP32,
          metadata_host_type: type[HostMetaT],
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RegionClassifyQuery[Any, DeviceDataT, PointT, HostMetaT, MetaT]: ...
 
 @overload
 def bind(spec: IndexSpec[RegionClassificationDevicePrimitive[DeviceDataT, ItemT, PointT, MetaT]],
-         region_policy: None = ..., classify_policy: None = ..., *,
+         region_policy: None = ..., classify_policy: None = ..., *, arithmetic: Arithmetic = FP32,
          metadata_host_type: None = ...,
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RegionClassifyQuery[Any, DeviceDataT, PointT, BoundaryCoreData, MetaT]: ...
 
 @overload
 def bind(spec: IndexSpec[RegionDevicePrimitive[DeviceDataT, ItemT, PointT]],
-         region_policy: None, classify_policy: ClassificationOps[PointT, DeviceDataT, MetaT], *,
+         region_policy: None, classify_policy: ClassificationOps[PointT, DeviceDataT, MetaT], *, arithmetic: Arithmetic = FP32,
          metadata_host_type: type[HostMetaT],
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RegionClassifyQuery[Any, DeviceDataT, PointT, HostMetaT, MetaT]: ...
 
 @overload
 def bind(spec: IndexSpec[RegionPrimitive[HostDataT, DeviceDataT, ItemT, PointT]],
-         region_policy: None = ..., *, classify_policy: ClassificationOps[PointT, DeviceDataT, MetaT],
+         region_policy: None = ..., *, arithmetic: Arithmetic = FP32, classify_policy: ClassificationOps[PointT, DeviceDataT, MetaT],
          metadata_host_type: type[HostMetaT],
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RegionClassifyQuery[HostDataT, DeviceDataT, PointT, HostMetaT, MetaT]: ...
 
 @overload
 def bind(spec: IndexSpec[RegionDevicePrimitive[DeviceDataT, ItemT, PointT]],
-         region_policy: None, classify_policy: ClassificationOps[PointT, DeviceDataT, MetaT], *,
+         region_policy: None, classify_policy: ClassificationOps[PointT, DeviceDataT, MetaT], *, arithmetic: Arithmetic = FP32,
          metadata_host_type: None = ...,
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RegionClassifyQuery[Any, DeviceDataT, PointT, MetaT, MetaT]: ...
 
 @overload
 def bind(spec: IndexSpec[RegionPrimitive[HostDataT, DeviceDataT, ItemT, PointT]],
-         region_policy: None = ..., *, classify_policy: ClassificationOps[PointT, DeviceDataT, MetaT],
+         region_policy: None = ..., *, arithmetic: Arithmetic = FP32, classify_policy: ClassificationOps[PointT, DeviceDataT, MetaT],
          metadata_host_type: None = ...,
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RegionClassifyQuery[HostDataT, DeviceDataT, PointT, MetaT, MetaT]: ...
 
 @overload
 def bind(spec: IndexSpec[RegionDevicePrimitive[DeviceDataT, ItemT, PointT]],
-         region_policy: None = ..., *, classify_policy: ClassificationOps[PointT, DeviceDataT, MetaT],
+         region_policy: None = ..., *, arithmetic: Arithmetic = FP32, classify_policy: ClassificationOps[PointT, DeviceDataT, MetaT],
          metadata_host_type: type[HostMetaT],
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RegionClassifyQuery[Any, DeviceDataT, PointT, HostMetaT, MetaT]: ...
 
 @overload
 def bind(spec: IndexSpec[RegionDevicePrimitive[DeviceDataT, ItemT, PointT]],
-         region_policy: None = ..., *, classify_policy: ClassificationOps[PointT, DeviceDataT, MetaT],
+         region_policy: None = ..., *, arithmetic: Arithmetic = FP32, classify_policy: ClassificationOps[PointT, DeviceDataT, MetaT],
          metadata_host_type: None = ...,
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RegionClassifyQuery[Any, DeviceDataT, PointT, MetaT, MetaT]: ...
 
 @overload
 def bind(spec: IndexSpec[ClassificationDevicePrimitive[DeviceDataT, ItemT, PointT, MetaT]],
-         region_policy: RegionIntersectionPolicy[DeviceDataT], classify_policy: None = ..., *,
+         region_policy: RegionIntersectionPolicy[DeviceDataT], classify_policy: None = ..., *, arithmetic: Arithmetic = FP32,
          metadata_host_type: type[HostMetaT],
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RegionClassifyQuery[Any, DeviceDataT, PointT, HostMetaT, MetaT]: ...
 
 @overload
 def bind(spec: IndexSpec[ClassificationDevicePrimitive[DeviceDataT, ItemT, PointT, MetaT]],
-         region_policy: RegionIntersectionPolicy[DeviceDataT], classify_policy: None = ..., *,
+         region_policy: RegionIntersectionPolicy[DeviceDataT], classify_policy: None = ..., *, arithmetic: Arithmetic = FP32,
          metadata_host_type: None = ...,
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RegionClassifyQuery[Any, DeviceDataT, PointT, BoundaryCoreData, MetaT]: ...
 
 @overload
 def bind(spec: IndexSpec[DevicePrimitiveSpec[DeviceDataT, ItemT, PointT]],
-         region_policy: RegionIntersectionPolicy[DeviceDataT], classify_policy: ClassificationOps[PointT, DeviceDataT, MetaT], *,
+         region_policy: RegionIntersectionPolicy[DeviceDataT], classify_policy: ClassificationOps[PointT, DeviceDataT, MetaT], *, arithmetic: Arithmetic = FP32,
          metadata_host_type: type[HostMetaT],
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RegionClassifyQuery[Any, DeviceDataT, PointT, HostMetaT, MetaT]: ...
 
 @overload
 def bind(spec: IndexSpec[DevicePrimitiveSpec[DeviceDataT, ItemT, PointT]],
-         region_policy: RegionIntersectionPolicy[DeviceDataT], classify_policy: ClassificationOps[PointT, DeviceDataT, MetaT], *,
+         region_policy: RegionIntersectionPolicy[DeviceDataT], classify_policy: ClassificationOps[PointT, DeviceDataT, MetaT], *, arithmetic: Arithmetic = FP32,
          metadata_host_type: None = ...,
          stack_capacity: int = ..., block_dim: int = ...
          ) -> RegionClassifyQuery[Any, DeviceDataT, PointT, MetaT, MetaT]: ...

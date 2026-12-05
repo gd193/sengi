@@ -10,7 +10,7 @@ from sengi.boundary.data import BoundaryCore, BoundaryCoreData, FeatureSchema, S
 from sengi.bvh.device_tree import DeviceTree, TreeData
 from sengi.metrics.robin import CoefficientMeta, ConeGeometry, FlatSurfaceAssembly
 from sengi.metrics.nearest import AdjacentNormalOps, EndpointOps, EuclideanOps
-from sengi.warp.contracts import SpaceSpec, WarpFunction, WarpType
+from sengi.warp.contracts import CapabilityFamily, SpaceSpec, WarpFunction, WarpType
 
 H = TypeVar("H")
 D = TypeVar("D")
@@ -51,7 +51,7 @@ class _FeaturePrimitive(Generic[P]):
     @property
     def bounds_of_item(self) -> WarpFunction[[SilhouetteFeature], tuple[wp.vec3, wp.vec3]]: ...
     @property
-    def euclidean(self) -> EuclideanOps[SilhouetteMeta, SilhouetteFeature, P, P]: ...
+    def euclidean(self) -> CapabilityFamily[EuclideanOps[SilhouetteMeta, SilhouetteFeature, P, P]]: ...
     @property
     def endpoints(self) -> EndpointOps[SilhouetteFeature, P]: ...
     @property
