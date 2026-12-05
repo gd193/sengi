@@ -46,13 +46,13 @@ CUDA_CALLABLE inline int classify_triangle(const wp::vec3 &point, const Meta &me
     // The determinant is a weighted depth sum over the projected edge
     // products. Its sign follows the policy bound on the permanent.
     const auto depth = A::dot3(w, {pa.x, pb.x, pc.x});
-    if (A::is_zero(depth))
-        return 2;
-    if (A::less(A::from_float(0.0f), depth) != sides.positive)
+    const int event = A::is_zero(depth) ? 2 : int(A::less(A::from_float(0.0f), depth) == sides.positive);
+    if (sides.boundary && event == 1 &&
+        ((A::is_zero(w.x) && !owns_projected_edge<A>(y, z, sides.positive)) ||
+         (A::is_zero(w.y) && !owns_projected_edge<A>(z, x, sides.positive)) ||
+         (A::is_zero(w.z) && !owns_projected_edge<A>(x, y, sides.positive))))
         return 0;
-    return (!A::is_zero(w.x) || owns_projected_edge<A>(y, z, sides.positive)) &&
-           (!A::is_zero(w.y) || owns_projected_edge<A>(z, x, sides.positive)) &&
-           (!A::is_zero(w.z) || owns_projected_edge<A>(x, y, sides.positive)) ? 1 : 0;
+    return event;
 }
 
 } // namespace bvh
