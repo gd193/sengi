@@ -164,8 +164,8 @@ Run the baseline defined above with 3 independent runs.
   - box math from `primitives/geometry.py` (`boxes_overlap`)
   - coordinate embedding later moved into `geometry/space.py` in phase 5
   - `geometry/native/` for math headers shared by more than one package or
-    primitive: `segment_distance.h`, `determinant.h`, the rounding header,
-    and the box-distance header
+    primitive: `segment_distance.h`, the rounding header, and the box-distance
+    header
 - Move the primitive-specific code into its primitive module:
   - segment packing and empty-index padding from `packing.py`
   - triangle edge and frame packing from `packing.py`
