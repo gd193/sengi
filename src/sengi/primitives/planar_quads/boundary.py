@@ -9,7 +9,7 @@ from sengi.boundary.data import (
 )
 from sengi.boundary.indexed import (
     INDEXED_FEATURE_SCHEMA, Connectivity, EdgeFeatures, closed, cyclic_edge_keys, feature_points,
-    indexed_core, indexed_core_packer, indexed_facets, indexed_measure_weights, indexed_normal,
+    indexed_core, indexed_core_packer, indexed_facets, indexed_measure_weights,
     indexed_silhouette, specialize_indexed_surface,
 )
 from sengi.boundary.sampling import MeasureOps
