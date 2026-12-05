@@ -105,6 +105,33 @@ and one per axis in 3D compared with exact quantization.
   `sengi.warp.launch.bind_query(check_batch=...)` accepts a host validator that
   receives the flattened query count before launch, including under `vmap`.
 
+## Arithmetic selection
+
+Every standard query binder accepts `arithmetic=FP32` or `arithmetic=CFP32`
+from `sengi.util.precision`. The default is `FP32`. The choice specializes the
+kernel at bind time and appears in `query.describe()["components"]`. The
+same index supports both modes. Caller-owned Warp kernels receive the selected
+native requirements through `configure_query_kernel`.
+
+`FP32` evaluates the rounded binary32 operation sequence. A product, sum,
+quotient, or square root rounds with unit roundoff `u = 2^-24` in normal
+range. For a polynomial with at most `k` roundings on a monomial path, its
+absolute error is bounded by `gamma(k) P` where `gamma(k) = ku/(1-ku)` and
+`P` is the sum of absolute monomials. `CFP32` carries normalized binary32
+pairs through arithmetic and rounds reported values to binary32. Its
+polynomial error bounds scale with `u² P`. Each native operation documents
+its constant and input range. Transcendentals use binary32 evaluation and
+their error includes rounding the inputs and the transcendental itself.
+
+Both modes use the sign of the value they computed. When the arithmetic
+error interval straddles zero, a side, tangency, or contact result may
+differ between modes. The same qualification applies to equality with a
+computed cap. Directed box and pruning bounds remain independent of the
+choice. Sengi query modules enable Warp's CUDA `fast_math` in both modes.
+The explicit rounding operations preserve these bounds for normal
+intermediates. CUDA can flush subnormals, and expressions outside finite
+binary32 range have no precision guarantee.
+
 ## Query families
 
 | Binding | JAX inputs | Output |
@@ -117,7 +144,7 @@ and one per axis in 3D compared with exact quantization.
 | `queries.rays.bind(spec, "count")` | index data, origin, direction, optional maximum and minimum parameter | count, status |
 | `queries.rays.bind(spec, "all")` | index data, origin, direction, optional maximum and minimum parameter, static `max_hits` | times, IDs, full count, status |
 | `queries.overlap.bind(spec)` | index data, box lower and upper corners | primitive-AABB overlap, status |
-| `queries.region.bind(spec)` | index data, box lower and upper corners | exact geometric overlap, status |
+| `queries.region.bind(spec)` | index data, box lower and upper corners | geometric overlap, status |
 | `queries.region_classify.bind(spec)` | boundary metadata, box lower and upper corners | box classification, status |
 | `queries.classification.bind(spec)` | boundary metadata, points | sign, status |
 | `queries.silhouette.bind(spec)` | boundary metadata, points, optional distance cap | point, distance, feature ID, status |
@@ -130,113 +157,21 @@ Ordinary candidate queries use status `1` for a match, `0` for a miss and
 are closed. A first-hit ray may return any face tied for the earliest
 computed hit time. Reported times use float32.
 
-Triangles3 and Segments2 decide crossings in a computed float32 ray
-frame. The ray determines the dominant axis, shear and translated origin.
-Every incident primitive transforms a bit-identical shared vertex to the
-same coordinates.
+Triangles and planar quads test projected edge determinants in the
+dominant-axis ray frame. Segments test the two projected endpoint sides.
+Incident elements transform shared vertices using the same operations.
+First and any include computed zero edges. Count and all apply the
+top-left rule to zero polygon edges and assign a zero segment endpoint
+to the segment with the other side positive. Mixed polygon edge signs or
+a zero projected area yield no isolated event.
 
-- A triangle edge value is `x_p*y_q - y_p*x_q`, computed with two separately
-  rounded products and a rounded subtraction. When the rounded products
-  agree, their common part cancels. Two fused multiply-add operations recover
-  the product remainders, and their difference supplies the edge value.
-  Reversing the edge negates the value. Mixed strict signs give a miss.
-  For count and all, a zero edge uses the top-left rule on the projected
-  edge vector, mirrored by the triangle's orientation. First and any
-  include zero edges.
-- Within the arithmetic range below, the edge signs are exact for the
-  computed projected vertices. At a shared edge or vertex of a closed,
-  consistently oriented triangle mesh, front-facing owners minus
-  back-facing owners equals the inside/outside change in that projected
-  geometry. Each event in an unfolded projected fan has exactly one owner.
-  In a folded fan, count and all can report the same edge or vertex event
-  more than once while preserving parity, as in Embree's watertight test.
-- A segment uses the two projected endpoint sides. Strict opposite signs
-  give an interior crossing. For count and all, a zero side belongs to
-  the segment whose other side is positive.
-- A zero computed determinant gives no isolated crossing. A triangle with
-  zero computed determinant owns no events. Its edges act as boundary
-  edges for neighbouring faces, so an open mesh can miss a crossing there
-  when the surviving face excludes that edge under the top-left rule.
-  Interpolate the depths with the same edge values or endpoint sides.
-  In the normal range, divide the weighted depth by the determinant times
-  the dominant direction.
-  If the quotient is nonfinite or a weighted sum overflows, recompute in
-  float32 with separate powers of two for weights and depths. Restore the
-  depth scale in the final quotient. Clamp this time to the independently padded
-  entry and exit of the primitive's own AABB. A crossing is eligible at both ends of
-  `lo <= t <= hi` for the clamped time `t`. An empty padded slab interval
-  vetoes a computed event, including one accepted by the top-left rule.
-  A real crossing lies inside the primitive's exact box interval, so this
-  veto drops only rounding-induced events.
-
-PlanarQuads3 and Discs2 use their existing ray predicates and closed
-intervals. See their primitive capability descriptions below.
-
-**Arithmetic range.** Let `R` be the largest absolute coordinate after
-subtracting the ray origin and `d` the dominant direction component.
-The shear magnitude is at most 1, so projected coordinates are bounded
-by `2R`. For triangles, `R <= 2^62` suffices to keep both products and
-their difference finite. The sign of a tied product pair is exact when
-both FMA remainders are representable. For normal nonzero factors with
-unbiased exponents `e_a` and `e_b`, `e_a + e_b >= -103` suffices:
-the product's lowest possible bit is `2^(e_a + e_b - 46) >= 2^-149`.
-Products with a zero factor have zero remainder. At smaller scales a
-remainder can round to zero even when the exact edge is nonzero.
-
-For unscaled interpolation, each triangle weight is bounded by `8R²`
-and each segment weight by `2R`. Thus `24R² max(R, |d|) < FLT_MAX`
-for triangles or `4R max(R, |d|) < FLT_MAX` for segments suffices to bound
-the exact weighted sums and denominator in magnitude. The time bound
-below requires the nonzero interpolation intermediates, including the
-denominator, to be normal. There is no lower bound in terms of just
-`R` and `|d|`, since shear, edge products and weighted sums can cancel.
-The overflow recovery extends the upper range when its scaled terms
-remain informative. A scaled factor of magnitude at most `2^-150` can
-round to zero, and near-cancelling depth terms can expose that loss.
-Outside this arithmetic range, a crossing may be missed or have an
-inaccurate time. A successful result with a stored time always reports
-a time inside the closed interval.
-
-**Time error.** Let `u = 2^-24` and `gamma(k) = ku/(1-ku)`. The bound below
-assumes round-to-nearest, normal nonzero intermediates and finite results.
-It applies to an isolated real crossing with exact parameter `t*`.
-Translate each vertex by the ray origin and denote its exact transverse
-components by `X,Y` and dominant depth by `Z`. Let `s` be the exact
-corresponding shear component. Rounding the shear division, translation
-and fused shear gives projected coordinate error at most
-`gamma(3)(|X| + |s Z|)`, and analogously for `Y`. The depth error is at
-most `H_i = u |Z_i|`.
-
-Write `w_i` for the exact opposite edge, or for the signed opposite
-endpoint side in 2D. If the coordinate errors of two factors `a,b` are
-`A,B`, their product before rounding can differ from `ab` by at most
-`|a|B + |b|A + AB`. Sum these terms for the two products of a triangle
-edge to obtain `P_i`. The full edge error is bounded by
-`E_i = P_i + gamma(2)(|x_p y_q| + |y_p x_q| + P_i)`. For a segment,
-`E_i` is the coordinate error of the signed opposite endpoint side.
-
-Let `m` be the number of vertices, `d` the dominant direction component,
-`W_i = |w_i| + E_i`, and `M_i = |Z_i| + H_i`. The exact numerator and
-denominator are `N = sum(w_i Z_i)` and `D = d sum(w_i)`. Bounds on their
-computed errors are
-
-```text
-EN = sum(E_i |Z_i| + W_i H_i + gamma(m) W_i M_i)
-ED = |d| sum(E_i + gamma(m) W_i)
-```
-
-The `gamma(m)` terms bound the depth accumulation and the determinant
-sum followed by multiplication by `d`. When `|D| > ED`, the quotient
-and its rounding give
-
-```text
-|t - t*| <= (EN + |t*| ED + u (|N| + EN)) / (|D| - ED).
-```
-
-The bound grows with cancellation in projected edge products or the
-exact determinant. In this arithmetic range the padded AABB interval
-contains the true crossing time, so clamping can only decrease the
-error. A crossing within this error of a cap can fall on either side of it.
+Planar quad time is a ratio of plane determinants. Triangle and segment times use projected weights to interpolate depth along the dominant direction. Sign and
+time accuracy follow the arithmetic mode. When the numerator and
+denominator errors are bounded by `EN` and `ED` with `|D| > ED`, their
+contribution to the quotient error is at most `(EN + |t| ED)/(|D| - ED)`,
+before division and output rounding. This bound grows near parallel rays.
+Clamping to the independently padded primitive AABB can decrease the
+time error. Successful stored times lie in the closed interval.
 
 The clamp uses the same translated-coordinate slab endpoints as interval
 traversal. It expands each finite endpoint by `8u |endpoint| + 1e-37`.
@@ -274,11 +209,11 @@ the score and cap.
 Exact region queries bind the primitive’s `region` capability. Pass a
 `RegionIntersectionPolicy` explicitly to override it. Closed-box classification
 combines that operation with the boundary provider’s point classification.
-The triangle region capability uses certified FP32 filtering
-before its FP64 predicate. See the [error bounds and fallback rules](region_filter_numerics.md).
+Triangles and planar quads use a closed separating-axis test.
+Segments use a closed slab test. Their side tests use the chosen arithmetic.
 
 A box walk tests immutable node bounds against a fixed query box, so an
-accepted child can resume from its packed metadata. Exact region queries
+accepted child can resume from its packed metadata. Region queries
 group leaves. On the 1.3M Bunny and Armadillo meshes at 131K and 1M
 near-surface boxes, grouping reduced median time by 16–19% for any-hit,
 5–6% for counts, and 11–14% for box classification versus the flat packed
@@ -371,8 +306,7 @@ index data and bound query.
 For Euclidean planar curves and flat surfaces, Robin radius returns the
 minimum of the cap, eligible feature distances, and the element objectives.
 Each objective is minimized over the distances reachable on that element.
-The radius can round in either direction. On ordinary-scale inputs, objective
-rounding is within a few float32 epsilons (epsilon = 2^-23) relative to the radius.
+The radius can round in either direction. Error in an element height propagates through the stationary distance and objective, with greater sensitivity near a vanishing denominator.
 As with the Euclidean projection, displacements below one epsilon times
 the input coordinate magnitude may be unresolved. Conservative factors
 apply to traversal bounds.
@@ -396,7 +330,7 @@ records in `sengi.geometry.space`. The space supplies the Warp point type,
 query shapes, coordinate embedding and projection, and geometry operations
 for box scoring, rays and SAH measures. The point type flows through the
 primitive's typed query signatures. Define custom providers as frozen
-dataclasses with read-only capability records. Ray callbacks use the
+dataclasses with read-only capability declarations. Declare an arithmetic-dependent device capability as a frozen `CapabilityFamily` whose cached `specialize(arithmetic)` returns the typed operations record. Ray callbacks use the
 `Ray` struct from `sengi.warp.contracts`. Each built-in primitive defines its concrete host payload,
 device data, and item types in its `types` module. For example, use
 `sengi.primitives.triangles.types.TriangleItem3` for callbacks that access
@@ -417,27 +351,20 @@ original triangle vertices through `a`, `b` and `c`. The
 
 `Discs2().data(centers, radii)` takes finite float32 centers of shape
 `(N, 2)` and nonnegative radii of shape `(N,)`. Zero radius represents a
-point. Each disc must fit in a finite float32 node box. For Euclidean
-queries exact containment, including the boundary, projects a point to
-itself with zero distance. An exterior projection is rounded to float32.
-Each coordinate differs from the exact closest point by at most
-`32uM + 2^-149`, where `u = 2^-24` and `M` is the largest absolute input
-coordinate or the radius. Closed caps apply to the computed float32
-score. A cap at the exact real distance can miss within projection and
-score rounding error. Exact region queries include edge, corner, and
-point contact with a closed query box. Each overlapping disc is counted
-independently.
+point. Each disc must fit in a finite float32 node box. Euclidean projection
+returns the query with zero distance when the selected arithmetic finds it
+inside the disc. Exterior points project radially. The signed radius
+comparison, radial projection, and final score inherit the selected
+arithmetic's squared-distance, square-root, and division bounds. Region
+queries compare the radius with the computed distance to the closed box.
 
-Ray queries report one event per disc at the first occupied parameter of
-the closed query interval. If the ray is already in the disc at `min_t`,
-that parameter is the event time. Tangency and an occupied zero-length
-interval each produce one event. First and all report a float32 time
-within one representable step of the correctly rounded time and clamp
-it to the interval. Overflow follows the exact event time at the
-round-to-nearest-even boundary. An overflowing time on an unbounded
-side yields status `-1`. Any and count can report the event without
-storing its time. Overlapping discs produce
-separate events with their original input IDs.
+Ray queries report the first occupied parameter of the closed query
+interval. A computed occupied start is returned as the event time, including
+an occupied zero-length interval. Tangencies follow the selected
+discriminant sign. The stable quadratic root determines stored times and
+the query clamps them to the interval. Any and count can report an event
+without storing its time. Overlapping discs produce separate events with
+their original input IDs.
 
 `PlanarQuads3().indexed(vertices, faces)` takes shape `(V, 3)` vertices
 and shape `(N, 4)` connectivity. The four corners must form a strictly
@@ -447,27 +374,14 @@ constructor preserves shared packed vertices. A face that fails the
 coplanarity or convexity test raises `ValueError`.
 
 Euclidean queries project to the face plane and use the closest of the
-four closed edges for exterior projections. As with `Triangles3`, the
-point and its squared score are float32. With `u = 2^-24` and `M` the
-largest absolute coordinate of the query or corners, the projection
-coordinate error is bounded by `512uM + 2^-149`. The score uses the rounded
-point inside the corner AABB and caps are closed in the computed score
-domain. A cap at the exact real distance can miss within the projection
-and score rounding error.
-A score that overflows float32 produces status `-1`.
+four closed edges for exterior projections. The selected arithmetic
+determines the half-space signs, projection, and squared score. The
+reported point and score are float32. Caps apply to the computed score.
 
-A nonparallel ray can report one event for each intersected face. The
-parameter interval is closed, coplanar rays report no isolated event, and
-count/all use the same top-left ownership rule as triangles on shared
-edges and corners. When a projected hit is indistinguishable from the edge
-or corner at float32 precision, the owning face can differ between
-primitive types. Signs for the projected edges and interval comparisons
-are refined on ambiguous inputs. Before rounding, the fast time estimate
-has relative error at most `2^-10`. Refined times are within one float32
-step of the correctly rounded time. Stored times are clamped to the
-closed interval. A time that rounds to infinity produces status `-1`
-when the query stores times. Exact region queries include contact with any of the
-four edges, the polygon interior, and boxes with zero extent.
+A nonparallel ray can report one event for each intersected face.
+Coplanar rays report no isolated event. Ray time and region contact
+follow the selected arithmetic bounds. Count and all use the same
+projected top-left rule as triangles.
 
 Boundary preparation counts the four external edges. Classification uses
 positive-X parity on closed indexed meshes, with separate face, edge, and
@@ -478,7 +392,7 @@ use only the external edges. Robin uses the flat-surface objective over
 the interval from the closest point to the farthest of the four vertices.
 
 Bilinear `Quads3` is gated on its precision proof, closed-cap and ray
-behavior, and GPU cost. Exact box intersection and area sampling for
+behavior, and GPU cost. Box intersection and area sampling for
 bilinear quads are deferred.
 
 Former `Points(2)` and `Points(3)` calls become `Points2()` and
@@ -558,27 +472,17 @@ call `configure_query_kernel` again with the rebound queries and existing
 traversal policies before launching a caller-owned Warp kernel. The module
 refreshes its compiled code and registers each shared native dependency once.
 
-CUDA callbacks can declare `sengi.util.precision.HEADERS` for the shared
-binary32 operations. A native template can default its precision parameter to
-`bvh::Fp32` and specialize it with `bvh::Cfp32` to carry compensated pairs.
-`round_value` rounds the stored result. Use the enclosure functions with a
-proven arithmetic error bound to enclose the mathematical result.
-
-The sign predicates are independent of the arithmetic policy. They preserve
-the exact sign through per-axis scaling when each axis fits the supported
-exponent span. A wider axis has its smallest coordinates set to zero before
-sign evaluation. The cutoff is 95 binades in 2D and 54 in 3D. A cutoff can
-change the sign of the original determinant. This is a documented domain
-limit: the discarded coordinates are smaller than the axis maximum by more
-than the cutoff span, far below binary32 precision of the input scale.
-The refinement stages are inlined into the caller.
+Declare the selected `Arithmetic` as a native provider. Native snippets
+instantiate a template with `arithmetic.native_type`, which is
+`bvh::Fp32` or `bvh::Cfp32`. Use `round_value` for the represented result
+and the enclosure operations with a proven error bound for pruning.
 
 ### Query policies
 
-Metric and predicate policies provide a host-side `bind` method. Direct
+Metric and predicate policies provide a host-side `bind` method taking the arithmetic policy. Direct
 evaluation, lower-bound and predicate callbacks must be decorated Warp
 functions. A predicate policy also returns a decorated Warp function from
-`bind`. Robin binds a `RobinMetric` via its `bind_robin(primitive)` method
+`bind`. Robin binds a `RobinMetric` via its `bind_robin(primitive, arithmetic)` method
 or accepts an already-bound `RobinOps` via `policy=`. The default
 `Euclidean()` requires Euclidean projection and `RobinGeometryOps`.
 Use `Euclidean.with_robin_geometry(geometry)` to provide explicit geometry.
@@ -589,26 +493,14 @@ per face in 3D. For a planar curve, the squared objective is
 `d * exp(2*h/(mu*d))` for squared distance `d`, unsigned height `h`, and
 coefficient `mu > 0`. The curve leaf clamps the stationary distance squared
 `2*h/mu` to the segment's distance interval and evaluates the unscaled
-objective. Its compensated determinant uses the packed endpoints to
-certify the height and score rounding. Axis-aligned segments obtain the
-height from the perpendicular coordinate. An infinite coefficient uses the
-Euclidean nearest-item score. Competitive witnesses outside the float32
-certificate recompute the height and distance interval in float64. A surface model instantiates the metric's native templates
-with policies for its face and feature layouts and declares their headers.
-The Euclidean leaf template uses the packed unit normal to bound the height
-and tests the effect of height and endpoint rounding on the radius. The
-witness uses the unscaled objective. The template calls `refine_height`
-when the packed data cannot certify the witness or the closest score rounds
-to zero. This policy operation accepts a relative error
-budget and computes the unsigned height in float64 from the original face
-coordinates, preserving exact contact. The
-template also uses three distance operations.
-`closest_score` returns the float32 squared distance to the face,
-`vertex_distances` returns the minimum and maximum float32 vertex squared
-distances, and `farthest_score<T>` returns the maximum vertex squared
-distance in the requested precision (float32 by default). The refined
-witness evaluates the objective and compares it with the current squared
-cap in float64 before returning a float32 score.
+objective. An infinite coefficient uses the selected Euclidean
+nearest-item score. The metric's flat-face assembly includes the selected
+arithmetic. Each face policy supplies `height<A>`, `closest_score<A>`,
+and `farthest_score<A>`. Height uses the policy's determinant and norm
+bounds. Contact follows the computed height, and the surface objective's
+denominator governs how its error propagates to the returned radius.
+Triangle and quad sampling form their area vectors with the policy's
+cross product, then normalize and round their point, normal, and density.
 Node refinement uses the space's embedded query so it shares the frame of
 the BVH boxes and feature cones. The curve model's `ConeGeometry` provides
 the node's cone angles, axis, and enclosing radius. In both dimensions, the
@@ -786,11 +678,10 @@ naturally aligned base addresses and dense C-order strides along axes with
 more than one element. Convert external array interface objects to Warp arrays
 before validation and launch with the same arrays.
 
-The `Triangles3` FP32 region certificate requires round-to-nearest arithmetic
-with gradual underflow. Compile caller-owned kernels that use this capability,
-including through box classification, with fast math and flush-to-zero disabled.
-Keep Warp's default `fast_math=False`. See the
-[certificate error bounds](region_filter_numerics.md).
+Caller-owned kernels keep their existing compiler settings. Sengi query
+modules enable CUDA fast math. The native arithmetic uses explicit
+rounding points in either setting, with the subnormal behavior described
+above.
 
 Use `validate_device_array(array, device=...)` for an individual buffer and
 `validate_device_payload(value, struct_type, device=...)` for a host struct

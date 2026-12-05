@@ -172,7 +172,7 @@ Run the baseline defined above with 3 independent runs.
   - the concrete types from `primitives/data.py` and `items.py`
   - the per-primitive region tests from `primitives/region.py`, which
     otherwise create circular imports
-  - crossing and frame packing code in `primitives/triangles/crossings.py`
+  - crossing predicates in `primitives/triangles/native/triangle_crossing.h`
     and `primitives/triangles/triangle_frames.py`
   - boundary operations in `primitives/segments/boundary.py` and
     `primitives/triangles/boundary.py`
