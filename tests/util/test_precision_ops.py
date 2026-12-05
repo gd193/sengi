@@ -318,3 +318,25 @@ def test_normal_arithmetic_is_identical_under_fast_math(cuda, name):
     expr = OPS[name].cfp32
     expected = run_gpu(cuda, expr, rows)
     np.testing.assert_array_equal(run_gpu(cuda, expr, rows, fast_math=True), expected)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+def test_directed_arithmetic_preserves_infinite_inputs(device):
+    if device == "cuda:0" and not wp.is_cuda_available():
+        pytest.skip("CUDA unavailable")
+
+    @wp.func_native("""
+        return wp::vec4(bvh::sqrt_down(x), bvh::add_down(x, 1.f),
+                        bvh::add_up(-x, 1.f), bvh::multiply_down(x, 2.f));
+    """)
+    def directed(x: float) -> wp.vec4: ...
+
+    @wp.kernel(module="unique", enable_backward=False)
+    def evaluate(x: wp.array(dtype=float), output: wp.array(dtype=wp.vec4)):
+        output[0] = directed(x[0])
+
+    wp.set_module_options({"extra_build_options": FP32.native.to_build_options()}, module=evaluate.module)
+    output = wp.empty(1, dtype=wp.vec4, device=device)
+    wp.launch(evaluate, 1, inputs=[wp.array([np.inf], dtype=float, device=device)],
+              outputs=[output], device=device)
+    np.testing.assert_array_equal(output.numpy()[0], [np.inf, np.inf, -np.inf, np.inf])

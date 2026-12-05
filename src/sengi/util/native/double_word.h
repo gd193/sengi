@@ -6,10 +6,18 @@ namespace bvh {
 
 namespace precision_detail {
 
+#if !defined(__CUDACC__)
+SENGI_PRECISION_INLINE bool finite_input(float x) {
+    return (__builtin_bit_cast(unsigned int, x) & 0x7fffffffu) < 0x7f800000u;
+}
+#endif
+
 SENGI_PRECISION_INLINE float fadd_rd(float a, float b) {
 #if defined(__CUDACC__)
     return __fadd_rd(a, b);
 #else
+    if (!finite_input(a) || !finite_input(b))
+        return fadd_rn(a, b);
     const auto sum = two_sum(a, b);
     return sum.lo < 0.0f || sum.hi > 0x1.fffffep127f ? step(sum.hi, false) : sum.hi;
 #endif
@@ -19,6 +27,8 @@ SENGI_PRECISION_INLINE float fadd_ru(float a, float b) {
 #if defined(__CUDACC__)
     return __fadd_ru(a, b);
 #else
+    if (!finite_input(a) || !finite_input(b))
+        return fadd_rn(a, b);
     const auto sum = two_sum(a, b);
     return sum.lo > 0.0f || sum.hi < -0x1.fffffep127f ? step(sum.hi, true) : sum.hi;
 #endif
@@ -38,7 +48,9 @@ SENGI_PRECISION_INLINE float fmul_ru(float a, float b) {
 #if defined(__CUDACC__)
     return __fmul_ru(a, b);
 #else
-    return a == 0.0f || b == 0.0f ? fmul_rn(a, b) : step(fmul_rn(a, b), true);
+    const float product = fmul_rn(a, b);
+    return a == 0.0f || b == 0.0f || !finite_input(a) || !finite_input(b)
+        ? product : step(product, true);
 #endif
 }
 
@@ -47,7 +59,8 @@ SENGI_PRECISION_INLINE float fmul_rd(float a, float b) {
     return __fmul_rd(a, b);
 #else
     const float product = fmul_rn(a, b);
-    return product == 0.0f ? 0.0f : step(product, false);
+    return product == 0.0f || !finite_input(a) || !finite_input(b)
+        ? product : step(product, false);
 #endif
 }
 
@@ -55,7 +68,9 @@ SENGI_PRECISION_INLINE float fdiv_ru(float a, float b) {
 #if defined(__CUDACC__)
     return __fdiv_ru(a, b);
 #else
-    return a == 0.0f ? fdiv_rn(a, b) : step(fdiv_rn(a, b), true);
+    const float quotient = fdiv_rn(a, b);
+    return a == 0.0f || !finite_input(a) || !finite_input(b)
+        ? quotient : step(quotient, true);
 #endif
 }
 
@@ -67,7 +82,9 @@ SENGI_PRECISION_INLINE float sqrt_down(float x) {
 #if defined(__CUDACC__)
     return __fsqrt_rd(x);
 #else
-    return x == 0.0f ? 0.0f : precision_detail::step(precision_detail::fsqrt_rn(x), false);
+    const float root = precision_detail::fsqrt_rn(x);
+    return x == 0.0f || !precision_detail::finite_input(x)
+        ? root : precision_detail::step(root, false);
 #endif
 }
 
@@ -75,7 +92,9 @@ SENGI_PRECISION_INLINE float sqrt_up(float x) {
 #if defined(__CUDACC__)
     return __fsqrt_ru(x);
 #else
-    return x == 0.0f ? 0.0f : precision_detail::step(precision_detail::fsqrt_rn(x), true);
+    const float root = precision_detail::fsqrt_rn(x);
+    return x == 0.0f || !precision_detail::finite_input(x)
+        ? root : precision_detail::step(root, true);
 #endif
 }
 
