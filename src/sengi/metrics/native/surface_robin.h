@@ -25,8 +25,7 @@ CUDA_CALLABLE inline float flat_face_robin_leaf(const wp::vec3 &p, const Geometr
         const auto face = Policy::load(geometry, k);
         auto h = A::from_float(0.0f);
         if (packed_mu < INFINITY) {
-            const auto view = vector_sub<A>(lift3<A>(p), lift3<A>(Policy::anchor(face)));
-            h = abs_value<A>(A::dot3(view, lift3<A>(Policy::normal(core, k))));
+            h = Policy::template height<A>(p, face, core, k);
             if (!wp::isfinite(round_value<Round::nearest>(h)))
                 return quiet_nan();
             // For a fixed represented height h, the unconstrained
@@ -52,8 +51,7 @@ CUDA_CALLABLE inline float flat_face_robin_leaf(const wp::vec3 &p, const Geometr
         const auto mu = A::from_float(packed_mu);
         const auto stationary = A::div(A::mul(A::from_float(3.0f), h), mu);
         const auto near2 = A::from_float(closest2);
-        // Height comes from the packed normal. Its dot-product error
-        // propagates through the gap denominator of the objective.
+        // Height error propagates through the gap denominator of the objective.
         auto distance2 = near2;
         if (A::less(near2, stationary)) {
             const auto far2 = Policy::template farthest_score<A>(p, face);

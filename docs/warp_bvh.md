@@ -303,7 +303,11 @@ index data and bound query.
 For Euclidean planar curves and flat surfaces, Robin radius returns the
 minimum of the cap, eligible feature distances, and the element objectives.
 Each objective is minimized over the distances reachable on that element.
-The radius can round in either direction. Error in an element height propagates through the stationary distance and objective, with greater sensitivity near a vanishing denominator.
+The radius can round in either direction. For a flat face, `FP32` projects
+onto the packed normal. `CFP32` divides a compensated plane determinant from
+the original corners by the compensated normal length. Error in an element
+height propagates through the stationary distance and objective, with greater
+sensitivity near a vanishing denominator.
 As with the Euclidean projection, displacements below one epsilon times
 the input coordinate magnitude may be unresolved. Conservative factors
 apply to traversal bounds.

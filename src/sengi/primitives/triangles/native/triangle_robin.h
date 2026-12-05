@@ -12,11 +12,10 @@ struct TriangleRobinGeometry {
         return {geometry.a[slot], geometry.b[slot], geometry.c[slot]};
     }
 
-    CUDA_CALLABLE static inline wp::vec3 anchor(const Face &face) { return face.a; }
-
-    template <class Core>
-    CUDA_CALLABLE static inline wp::vec3 normal(const Core &core, int slot) {
-        return core.primitive_normal[slot];
+    template <typename A, class Core>
+    CUDA_CALLABLE static inline auto height(const wp::vec3 &p, const Face &face, const Core &core, int slot) {
+        return polygon_plane_height(A{}, p, face.a, face.b, face.c,
+                                    [&] { return core.primitive_normal[slot]; });
     }
 
     template <typename A>

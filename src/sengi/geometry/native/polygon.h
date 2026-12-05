@@ -4,6 +4,29 @@
 
 namespace bvh {
 
+template <typename Normal>
+CUDA_CALLABLE inline float polygon_plane_height(Fp32, const wp::vec3 &p,
+    const wp::vec3 &a, const wp::vec3 &, const wp::vec3 &, Normal packed_normal) {
+    const auto offset = vector_sub<Fp32>(lift3<Fp32>(p), lift3<Fp32>(a));
+    return abs_value<Fp32>(Fp32::dot3(offset, lift3<Fp32>(packed_normal())));
+}
+
+template <typename Normal>
+CUDA_CALLABLE inline FloatPair polygon_plane_height(Cfp32, const wp::vec3 &p,
+    const wp::vec3 &a, const wp::vec3 &b, const wp::vec3 &c, Normal) {
+    const auto anchor = lift3<Cfp32>(a);
+    const auto ab = vector_sub<Cfp32>(lift3<Cfp32>(b), anchor);
+    const auto ac = vector_sub<Cfp32>(lift3<Cfp32>(c), anchor);
+    const auto offset = vector_sub<Cfp32>(lift3<Cfp32>(p), anchor);
+    // The dot of the offset and the unnormalized normal is the plane
+    // determinant. Exact differences keep packed-normal error out of it.
+    const auto normal = Cfp32::cross3(ab, ac);
+    const auto length2 = Cfp32::dot3(normal, normal);
+    if (Cfp32::is_zero(length2))
+        return Cfp32::from_float(0.0f);
+    return Cfp32::div(abs_value<Cfp32>(Cfp32::dot3(offset, normal)), Cfp32::sqrt(length2));
+}
+
 // Orthogonal projection onto a convex planar polygon. If the projection
 // exits an oriented half-space, the minimizer lies on the boundary.
 // Cross and dot errors compose on their absolute monomial masses.
