@@ -172,8 +172,8 @@ def test_triangle_region_precision(arithmetic, scale, origin, edge_y, lower, upp
     np.testing.assert_array_equal(result, [hit, 1])
 
 
-@pytest.mark.parametrize("arithmetic,hit", [(FP32, 1), (CFP32, 0)], ids=["fp32", "cfp32"])
-def test_edge_axis_sign_resolves_rational_separation_by_mode(arithmetic, hit):
+@pytest.mark.parametrize("arithmetic", [FP32, CFP32], ids=lambda mode: mode.name)
+def test_edge_axis_translation_resolves_rational_separation(arithmetic):
     # Sphere/large, seed 404, query 121590 and input triangle 11914.
     vertices = np.array([
         [-0.37146124243736267, -0.9284484386444092, 0.0],
@@ -197,8 +197,12 @@ def test_edge_axis_sign_resolves_rational_separation_by_mode(arithmetic, hit):
     permanent = max(permanent, box_max, abs(box_min))
     unit = Q(1, 2**24)
     assert 64 * unit**2 * permanent < separating_gap < unit * permanent
+    # The translated upper support uses the same corner relative to a.
+    # Rounding its endpoint deltas and two products has depth at most four.
+    translated_permanent = abs(dz * (hi[1] - a[1])) + abs(dy * (lo[2] - a[2]))
+    assert separating_gap > 4 * unit / (1 - 4 * unit) * translated_permanent
 
     primitive = Triangles3()
     index = bvh.build(primitive, primitive.indexed(vertices, [[0, 1, 2]]))
     query = bind(index.spec, arithmetic=arithmetic, mode="count")
-    np.testing.assert_array_equal(query(index.data, lower, upper), [hit, 1])
+    np.testing.assert_array_equal(query(index.data, lower, upper), [0, 1])

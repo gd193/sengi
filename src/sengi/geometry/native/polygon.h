@@ -77,53 +77,69 @@ CUDA_CALLABLE inline V polygon_axis(PrecisionVec3<V> p, unsigned axis) {
 template <typename A, unsigned N>
 CUDA_CALLABLE inline bool polygon_box_intersects(const wp::vec3 (&v)[N],
                                                  const wp::vec3 &lo, const wp::vec3 &hi) {
-    for (unsigned axis = 0; axis < 3; ++axis) {
-        float lower = v[0][axis], upper = lower;
-        for (unsigned i = 1; i < N; ++i) {
-            lower = wp::min(lower, v[i][axis]);
-            upper = wp::max(upper, v[i][axis]);
-        }
-        if (lower > hi[axis] || upper < lo[axis])
-            return false;
+    auto lower = v[0], upper = v[0];
+    #pragma unroll
+    for (unsigned i = 1; i < N; ++i) {
+        lower = wp::min(lower, v[i]);
+        upper = wp::max(upper, v[i]);
     }
+    if (lower[0] > hi[0] || lower[1] > hi[1] || lower[2] > hi[2] ||
+        lo[0] > upper[0] || lo[1] > upper[1] || lo[2] > upper[2])
+        return false;
 
-    const auto base = lift3<A>(lo);
-    const auto width = vector_sub<A>(lift3<A>(hi), base);
     using V = typename A::value_type;
-    PrecisionVec3<V> offsets[N];
+    const auto box_lo = lift3<A>(lo), box_hi = lift3<A>(hi);
+    PrecisionVec3<V> vertices[N];
+    #pragma unroll
     for (unsigned i = 0; i < N; ++i)
-        offsets[i] = vector_sub<A>(lift3<A>(v[i]), base);
-    const auto ab = vector_sub<A>(lift3<A>(v[1]), lift3<A>(v[0]));
-    const auto ac = vector_sub<A>(lift3<A>(v[2]), lift3<A>(v[0]));
+        vertices[i] = lift3<A>(v[i]);
+    const auto ab = vector_sub<A>(vertices[1], vertices[0]);
+    const auto ac = vector_sub<A>(vertices[2], vertices[0]);
     const auto normal = A::cross3(ab, ac);
     const auto zero = A::from_float(0.0f);
-    const auto support = [&](PrecisionVec3<V> n, bool upper) {
-        return A::dot3(n, {upper == (A::sign(n.x) > 0) ? width.x : zero,
-                           upper == (A::sign(n.y) > 0) ? width.y : zero,
-                           upper == (A::sign(n.z) > 0) ? width.z : zero});
+    const auto plane_support = [&](bool high) {
+        const PrecisionVec3<V> support{
+            high == A::less(zero, normal.x) ? box_hi.x : box_lo.x,
+            high == A::less(zero, normal.y) ? box_hi.y : box_lo.y,
+            high == A::less(zero, normal.z) ? box_hi.z : box_lo.z,
+        };
+        return A::dot3(normal, vector_sub<A>(support, vertices[0]));
     };
-    const auto plane = A::dot3(normal, offsets[0]);
-    if (A::compare(plane, support(normal, false)) < 0 ||
-        A::compare(plane, support(normal, true)) > 0)
+    if (A::less(zero, plane_support(false)) || A::less(plane_support(true), zero))
         return false;
+
+    // Translate projections to the edge start. Both edge endpoints
+    // project to zero by construction. If the box support contains zero,
+    // this axis cannot separate the shapes. Otherwise only the opposite
+    // vertices can prove that the polygon reaches the box on this axis.
+    #pragma unroll
     for (unsigned i = 0; i < N; ++i) {
-        const auto edge = vector_sub<A>(lift3<A>(v[(i + 1) % N]), lift3<A>(v[i]));
+        const auto origin = vertices[i];
+        const auto edge = vector_sub<A>(vertices[(i + 1) % N], origin);
+        const auto lo_offset = vector_sub<A>(box_lo, origin);
+        const auto hi_offset = vector_sub<A>(box_hi, origin);
+        #pragma unroll
         for (unsigned axis = 0; axis < 3; ++axis) {
             const unsigned u = (axis + 1) % 3, w = (axis + 2) % 3;
             const auto x = polygon_axis(edge, u), y = polygon_axis(edge, w);
-            const auto sign_x = A::sign(x), sign_y = A::sign(y);
-            const auto lower = A::diff_of_products(x, sign_x < 0 ? polygon_axis(width, w) : zero,
-                                                    y, sign_y > 0 ? polygon_axis(width, u) : zero);
-            const auto upper = A::diff_of_products(x, sign_x > 0 ? polygon_axis(width, w) : zero,
-                                                    y, sign_y < 0 ? polygon_axis(width, u) : zero);
-            auto first = true, last = true;
-            for (unsigned j = 0; j < N; ++j) {
-                const auto point = offsets[j];
+            const bool negative_x = A::less(x, zero), positive_y = A::less(zero, y);
+            const auto minimum = A::diff_of_products(
+                x, polygon_axis(negative_x ? hi_offset : lo_offset, w),
+                y, polygon_axis(positive_y ? hi_offset : lo_offset, u));
+            const auto maximum = A::diff_of_products(
+                x, polygon_axis(negative_x ? lo_offset : hi_offset, w),
+                y, polygon_axis(positive_y ? lo_offset : hi_offset, u));
+            const bool above_zero = A::less(zero, minimum), below_zero = A::less(maximum, zero);
+            if (!(above_zero || below_zero))
+                continue;
+            bool separated = true;
+            #pragma unroll
+            for (unsigned j = 2; j < N; ++j) {
+                const auto point = vector_sub<A>(vertices[(i + j) % N], origin);
                 const auto value = A::diff_of_products(x, polygon_axis(point, w), y, polygon_axis(point, u));
-                first &= A::compare(value, lower) < 0;
-                last &= A::compare(value, upper) > 0;
+                separated &= above_zero ? A::less(value, minimum) : A::less(maximum, value);
             }
-            if (first || last)
+            if (separated)
                 return false;
         }
     }
