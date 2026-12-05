@@ -403,7 +403,7 @@ SENGI_PRECISION_INLINE PrecisionVec3<V> vector_scale(PrecisionVec3<V> p, V scale
     return {A::mul(p.x, scale), A::mul(p.y, scale), A::mul(p.z, scale)};
 }
 
-SENGI_PRECISION_INLINE float add_down(float a, float b) { return precision_detail::fadd_rd(a, b); }
+SENGI_PRECISION_INLINE float subtract_down(float a, float b) { return precision_detail::fsub_rd(a, b); }
 SENGI_PRECISION_INLINE float add_up(float a, float b) { return precision_detail::fadd_ru(a, b); }
 
 // Directed products of nonnegative inputs used for score comparisons.

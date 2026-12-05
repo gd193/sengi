@@ -8,7 +8,11 @@ namespace precision_detail {
 
 SENGI_PRECISION_INLINE float fadd_rd(float a, float b) {
 #if defined(__CUDACC__)
-    return __fadd_rd(a, b);
+    // Keep directed enclosures outward even when the module flushes
+    // subnormals in ordinary arithmetic.
+    float result;
+    asm("add.rm.f32 %0, %1, %2;" : "=f"(result) : "f"(a), "f"(b));
+    return result;
 #else
     const auto sum = two_sum(a, b);
     return sum.lo < 0.0f || sum.hi > 0x1.fffffep127f ? step(sum.hi, false) : sum.hi;
@@ -17,7 +21,9 @@ SENGI_PRECISION_INLINE float fadd_rd(float a, float b) {
 
 SENGI_PRECISION_INLINE float fadd_ru(float a, float b) {
 #if defined(__CUDACC__)
-    return __fadd_ru(a, b);
+    float result;
+    asm("add.rp.f32 %0, %1, %2;" : "=f"(result) : "f"(a), "f"(b));
+    return result;
 #else
     const auto sum = two_sum(a, b);
     return sum.lo > 0.0f || sum.hi < -0x1.fffffep127f ? step(sum.hi, true) : sum.hi;
@@ -26,7 +32,9 @@ SENGI_PRECISION_INLINE float fadd_ru(float a, float b) {
 
 SENGI_PRECISION_INLINE float fsub_rd(float a, float b) {
 #if defined(__CUDACC__)
-    return __fsub_rd(a, b);
+    float result;
+    asm("sub.rm.f32 %0, %1, %2;" : "=f"(result) : "f"(a), "f"(b));
+    return result;
 #else
     return fadd_rd(a, -b);
 #endif

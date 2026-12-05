@@ -6,7 +6,7 @@
 namespace bvh {
 
 CUDA_CALLABLE inline wp::vec3 disc_lower(wp::vec2 c, float r) {
-    return wp::vec3(add_down(c[0], -r), add_down(c[1], -r), 0.0f);
+    return wp::vec3(subtract_down(c[0], r), subtract_down(c[1], r), 0.0f);
 }
 
 CUDA_CALLABLE inline wp::vec3 disc_upper(wp::vec2 c, float r) {
