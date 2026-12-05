@@ -28,6 +28,8 @@ struct Fp32 {
     static SENGI_PRECISION_INLINE int compare(float a, float b) {
         return precision_detail::compare(a, b);
     }
+    static SENGI_PRECISION_INLINE bool less(float a, float b) { return a < b; }
+    static SENGI_PRECISION_INLINE bool is_zero(float x) { return x == 0.0f; }
 
     // One RN operation each (relative error <= u for a normal result).
     static SENGI_PRECISION_INLINE float add(float a, float b) { return ::bvh::precision_detail::fadd_rn(a, b); }
@@ -132,6 +134,10 @@ struct Cfp32 {
     static SENGI_PRECISION_INLINE int compare(FloatPair a, FloatPair b) {
         return precision_detail::compare(a, b);
     }
+    static SENGI_PRECISION_INLINE bool less(FloatPair a, FloatPair b) {
+        return a.hi == b.hi ? a.lo < b.lo : a.hi < b.hi;
+    }
+    static SENGI_PRECISION_INLINE bool is_zero(FloatPair x) { return Fp32::is_zero(x.hi); }
 
     // Range and relative error of these scalar operations are documented in
     // double_word.h. Negation of both words preserves pair normalization.
@@ -314,13 +320,13 @@ SENGI_PRECISION_INLINE Vector round_vector(PrecisionVec3<V> v) {
 }
 
 template <typename A, typename V>
-SENGI_PRECISION_INLINE V abs_value(V x) { return A::sign(x) < 0 ? A::neg(x) : x; }
+SENGI_PRECISION_INLINE V abs_value(V x) { return A::less(x, A::from_float(0.0f)) ? A::neg(x) : x; }
 
 template <typename A, typename V>
-SENGI_PRECISION_INLINE V min_value(V a, V b) { return A::compare(a, b) < 0 ? a : b; }
+SENGI_PRECISION_INLINE V min_value(V a, V b) { return A::less(a, b) ? a : b; }
 
 template <typename A, typename V>
-SENGI_PRECISION_INLINE V max_value(V a, V b) { return A::compare(a, b) > 0 ? a : b; }
+SENGI_PRECISION_INLINE V max_value(V a, V b) { return A::less(b, a) ? a : b; }
 
 template <typename A, unsigned D, template <unsigned, typename> class Vector>
 SENGI_PRECISION_INLINE float rounded_squared_distance(const Vector<D, float> &a,

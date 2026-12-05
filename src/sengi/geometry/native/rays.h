@@ -21,6 +21,13 @@ CUDA_CALLABLE inline wp::vec2 ray_shear(const wp::vec3 &direction) {
     return wp::vec2(Fp32::div(direction[0], direction[2]), Fp32::div(direction[1], direction[2]));
 }
 
+CUDA_CALLABLE inline wp::vec2 ray_shear2(const wp::vec3 &frame, int dominant) {
+    // The planar ray frame has one identically zero transverse axis.
+    const bool x_dominant = dominant == 0;
+    const float shear = Fp32::div(x_dominant ? frame[0] : frame[1], frame[2]);
+    return x_dominant ? wp::vec2(shear, 0.f) : wp::vec2(0.f, shear);
+}
+
 template <int D, bool Divide>
 CUDA_CALLABLE inline wp::vec3 ray_slabs(const wp::vec3 &origin, const wp::vec3 &components,
                                        const wp::vec3 &lower, const wp::vec3 &upper,
@@ -57,11 +64,11 @@ wp::vec2 divide_ray_box(wp::vec3 origin, wp::vec3 direction, wp::vec3 lower,
 }
 
 template <int D, class Ray>
-CUDA_CALLABLE inline float clamp_ray_time(const Ray &ray, const wp::vec3 &origin,
-                                         const wp::vec3 &lower, const wp::vec3 &upper, float time) {
+CUDA_CALLABLE inline wp::vec2 primitive_ray_window(const Ray &ray,
+                                                   const wp::vec3 &lower, const wp::vec3 &upper) {
     const auto slabs = ray.fast
-        ? ray_slabs<D, false>(origin, ray.inverse, lower, upper, -INFINITY, INFINITY)
-        : ray_slabs<D, true>(origin, ray.direction, lower, upper, -INFINITY, INFINITY);
+        ? ray_slabs<D, false>(ray.origin, ray.inverse, lower, upper, -INFINITY, INFINITY)
+        : ray_slabs<D, true>(ray.origin, ray.direction, lower, upper, -INFINITY, INFINITY);
     // Expand each endpoint independently. Both maps are monotone in the
     // raw endpoint. Traversal has extra padding for overlap comparisons.
     constexpr float relative = 0x1p-21f;
@@ -70,9 +77,17 @@ CUDA_CALLABLE inline float clamp_ray_time(const Ray &ray, const wp::vec3 &origin
         ? fmaf(-relative, wp::abs(slabs[0]), slabs[0]) - absolute : slabs[0];
     const float leave = wp::isfinite(slabs[1])
         ? fmaf(relative, wp::abs(slabs[1]), slabs[1]) + absolute : slabs[1];
-    if (slabs[2] == 0.f || enter > leave || time != time)
-        return quiet_nan();
-    return wp::max(enter, wp::min(time, leave));
+    return slabs[2] == 0.f ? wp::vec2(INFINITY, -INFINITY) : wp::vec2(enter, leave);
+}
+
+CUDA_CALLABLE inline wp::vec2 ray_crossing_in_window(wp::vec2 window, float time,
+                                                     float minimum, float maximum, bool store_times) {
+    if (window[0] > window[1] || time != time)
+        return wp::vec2(0.f);
+    const float t = wp::max(window[0], wp::min(time, window[1]));
+    if (!(minimum <= t && t <= maximum))
+        return wp::vec2(0.f);
+    return wp::vec2(store_times ? t : 0.f, store_times && !wp::isfinite(t) ? -1.f : 1.f);
 }
 
 template <unsigned D>

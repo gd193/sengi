@@ -64,6 +64,10 @@ def _pair_row3(pair: _PAIR3, row: int) -> wp.vec3:
 def _ray_shear(direction: wp.vec3) -> wp.vec2: ...
 
 
+@wp.func_native("return bvh::ray_shear2(direction, dominant);")
+def _ray_shear2(direction: wp.vec3, dominant: int) -> wp.vec2: ...
+
+
 @warp_func
 def _prepare_ray(origin: wp.vec3, direction: wp.vec3, components: wp.vec3) -> Ray:
     ray = Ray()
@@ -88,20 +92,22 @@ def _prepare_ray(origin: wp.vec3, direction: wp.vec3, components: wp.vec3) -> Ra
         ray.dominant_axis = 0
         ray.frame_origin = wp.vec3(origin[1], origin[2], origin[0])
         ray.frame_direction = wp.vec3(direction[1], direction[2], direction[0])
-    frame = ray.frame_direction
-    ray.shear = _ray_shear(frame)
     return ray
 
 
 @warp_func
 def _prepare_ray2(origin: wp.vec2, direction: wp.vec2) -> Ray:
-    return _prepare_ray(_embed2(origin), _embed2(direction),
-                        wp.vec3(direction[0], direction[1], 1.0))
+    ray = _prepare_ray(_embed2(origin), _embed2(direction),
+                       wp.vec3(direction[0], direction[1], 1.0))
+    ray.shear = _ray_shear2(ray.frame_direction, ray.dominant_axis)
+    return ray
 
 
 @warp_func
 def _prepare_ray3(origin: wp.vec3, direction: wp.vec3) -> Ray:
-    return _prepare_ray(origin, direction, direction)
+    ray = _prepare_ray(origin, direction, direction)
+    ray.shear = _ray_shear(ray.frame_direction)
+    return ray
 
 
 @wp.func_native("return bvh::ray_box<2>(ray, lower, upper, minimum, maximum);")

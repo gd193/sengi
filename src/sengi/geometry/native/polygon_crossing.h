@@ -71,10 +71,8 @@ CUDA_CALLABLE inline wp::vec2 polygon_crossing(const Ray &ray, const wp::vec3 (&
     const float time = round_value<Round::nearest>(A::div(height, velocity));
     // The widened slab interval uses directed padding and encloses the
     // computed hit for traversal. The public time interval is closed.
-    const float t = clamp_ray_time<3>(ray, ray.origin, lower, upper, time);
-    if (!(minimum <= t && t <= maximum))
-        return wp::vec2(0.f);
-    return wp::vec2(store_times ? t : 0.f, store_times && !wp::isfinite(t) ? -1.f : 1.f);
+    return ray_crossing_in_window(primitive_ray_window<3>(ray, lower, upper), time,
+                                  minimum, maximum, store_times);
 }
 
 template <typename A, unsigned N>

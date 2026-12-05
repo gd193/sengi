@@ -16,20 +16,18 @@ CUDA_CALLABLE inline wp::vec2 segment_intersection(const Ray &ray, float minimum
     // Sheared edge signs use the policy multiply-add bound.
     const auto sa = A::madd(shear, za, x_dominant ? a.y : a.x);
     const auto sb = A::madd(shear, zb, x_dominant ? b.y : b.x);
-    const int as = A::sign(sa), bs = A::sign(sb);
-    if (half_open ? ((as > 0) == (bs > 0)) : (as == bs))
+    const auto zero = A::from_float(0.f);
+    const bool first_positive = A::less(zero, sa), second_positive = A::less(zero, sb);
+    if (first_positive == second_positive &&
+        (half_open || A::less(sa, zero) == A::less(sb, zero)))
         return wp::vec2(0.f);
 
-    using V = typename A::value_type;
-    const V weights[]{A::neg(sa), sb};
-    const float time = interpolated_ray_time<A>(weights, {zb, za}, ray.frame_direction[2]);
     const auto lo = wp::min(first, second), hi = wp::max(first, second);
     // Use the same outward padded slab interval as node traversal.
-    const float t = clamp_ray_time<2>(ray, ray.origin, wp::vec3(lo[0], lo[1], 0.f),
-                                     wp::vec3(hi[0], hi[1], 0.f), time);
-    if (!(minimum <= t && t <= maximum))
-        return wp::vec2(0.f);
-    return wp::vec2(store_times ? t : 0.f, store_times && !wp::isfinite(t) ? -1.f : 1.f);
+    const auto window = primitive_ray_window<2>(ray, wp::vec3(lo[0], lo[1], 0.f),
+                                               wp::vec3(hi[0], hi[1], 0.f));
+    return weighted_ray_crossing<A>(window, minimum, maximum, {A::neg(sa), sb}, {zb, za},
+                                    ray.frame_direction[2], store_times);
 }
 
 } // namespace bvh

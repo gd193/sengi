@@ -55,7 +55,9 @@ def classification(arithmetic):
     def event(point: wp.vec3, geometry: Geometry, slot: int, original: int, meta: BoundaryCore) -> int: ...
 
     headers = package_headers("primitives/triangles", "triangle_classification.h",
-                              dependencies=("geometry/native/polygon_crossing.h", "geometry/native/rays.h",
+                              dependencies=("primitives/triangles/native/triangle_crossing.h",
+                                            "geometry/native/polygon_crossing.h", "geometry/native/ray_precision.h",
+                                            "geometry/native/rays.h",
                                             "geometry/native/scalars.h"))
     return ClassificationOps(BoundaryCore, closed, event, native=headers.merged(arithmetic.native))
 
