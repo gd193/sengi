@@ -420,6 +420,9 @@ SENGI_PRECISION_INLINE float add_up(float a, float b) { return precision_detail:
 SENGI_PRECISION_INLINE float multiply_down(float a, float b) { return precision_detail::fmul_rd(a, b); }
 SENGI_PRECISION_INLINE float multiply_up(float a, float b) { return precision_detail::fmul_ru(a, b); }
 
+// Upper quotient for nonnegative bounds and a positive divisor.
+SENGI_PRECISION_INLINE float divide_up(float a, float b) { return precision_detail::fdiv_ru(a, b); }
+
 // atan2 is evaluated in binary32 after rounding both inputs. In normal
 // range its angular input error is <= 2u radians, plus the atan2f error.
 template <typename V>

@@ -131,11 +131,21 @@ CUDA_CALLABLE inline void surface_robin_node(const wp::vec3 &p, const Feature &f
         if (priority > best2)
             return result(false, false);
     }
-    const float upper_scale = mu[0] * wp::sqrt(box2);
-    if (upper_scale > 1.0f) {
-        const float denominator =
-            upper_scale == INFINITY ? 1.0f : (upper_scale - 1.0f) / upper_scale;
-        best2 = wp::min(best2, far2 / (denominator * denominator) * 1.000008f);
+    // A farthest vertex provides a feasible witness. Its distance d is
+    // at least sqrt(box2), and the height is at most d by Cauchy-Schwarz.
+    // The slack covers rounding the normal, height, distance and mu*d²
+    // in the leaf (within the finite normal range). Thus the ratio h/scale
+    // is bounded above by slack/lower_scale. The gain decreases as
+    // lower_scale increases, so round the scale and gap down and the
+    // gain and score up. The expanded far2 bounds all distances in the
+    // box, and the final factor covers rounding the leaf objective.
+    constexpr float height_slack = 1.0f + 0x1p-19f;
+    const float lower_scale = multiply_down(mu[0], sqrt_down(box2));
+    if (lower_scale > height_slack) {
+        const float gap = add_down(lower_scale, -height_slack);
+        const float gain = divide_up(lower_scale, gap);
+        const float witness2 = multiply_up(multiply_up(far2, gain), gain);
+        best2 = wp::min(best2, multiply_up(witness2, 1.000008f));
     }
     return result(true, true);
 }
