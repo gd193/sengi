@@ -124,38 +124,43 @@ def test_warp_bvh_closest_point_equal_distance_tie_across_children(builder):
 
 
 @pytest.mark.parametrize(
-    ("vertices", "foot", "offset", "cap"),
+    ("vertices", "foot", "offset", "cap", "arithmetic"),
     [
-        (
+        pytest.param(
             [[227, 171, 198], [1088, -403, 198], [3563, 5175, -3416]],
             [1491.5, 1135, -705.5],
             [2, 3, 6],
             7,
+            FP32,
+            id="face-fp32",
         ),
-        (
+        # A one-ULP FP32 projection error at this coordinate scale can
+        # push the edge score above the exact squared cap.
+        pytest.param(
             [[0, 0, 0], [1800000, 2400000, 0], [-40000, 30000, 0]],
             [600000, 800000, 0],
             [4, -3, 12],
             13,
+            CFP32,
+            id="edge-cfp32",
         ),
     ],
-    ids=["face", "edge"],
 )
-def test_warp_triangle_nonaxis_closed_distance_cap(vertices, foot, offset, cap):
+def test_warp_triangle_nonaxis_closed_distance_cap(vertices, foot, offset, cap, arithmetic):
     index = _build("sah", vertices, [[0, 1, 2]])
     foot, cap = np.asarray(foot, np.float32), np.float32(cap)
     query = foot + np.asarray(offset, np.float32)
     queries = np.stack((query, query, foot))
     caps = np.array([np.nextafter(cap, np.float32(0)), cap, 0], np.float32)
 
-    nearest = jax.jit(query_api.nearest.bind(index.spec, Euclidean()))
+    nearest = jax.jit(query_api.nearest.bind(index.spec, Euclidean(), arithmetic=arithmetic))
     points, distance, ids, status = map(np.asarray, nearest(index.data, queries, caps))
     np.testing.assert_array_equal(ids, [-1, 0, 0])
     np.testing.assert_array_equal(status, [0, 1, 1])
     np.testing.assert_array_equal(distance, [np.inf, cap, 0.0])
     np.testing.assert_array_equal(points[1:], np.broadcast_to(foot, (2, 3)))
 
-    knn = jax.jit(query_api.knn.bind(index.spec, 1, Euclidean()))
+    knn = jax.jit(query_api.knn.bind(index.spec, 1, Euclidean(), arithmetic=arithmetic))
     distance, ids, count, status = map(np.asarray, knn(index.data, queries, caps))
     np.testing.assert_array_equal(ids[:, 0], [-1, 0, 0])
     np.testing.assert_array_equal(count, [0, 1, 1])
