@@ -128,8 +128,11 @@ their error includes rounding the inputs and the transcendental itself.
 
 Both modes use the sign of the value they computed. When the arithmetic
 error interval straddles zero, a side, tangency, or contact result may
-differ between modes. The same qualification applies to equality with a
-computed cap. Directed box and pruning bounds remain independent of the
+differ between arithmetic modes. The same qualification applies to equality
+with a computed cap. FP32 traversal and primitive predicates can round a
+near-tie differently. Disc ray tangencies can therefore differ between
+first/any and count/all or across BVH layouts. Exact region counts can
+also differ with the BVH leaf size near a rounded contact. Directed box and pruning bounds remain independent of the
 choice. Sengi query modules enable Warp's CUDA `fast_math` in both modes.
 CUDA can flush subnormals. Ray crossings use unscaled arithmetic, and
 expressions outside finite binary32 range have no precision guarantee.
@@ -414,11 +417,12 @@ Angular embeds the viewpoint with `space.embed_point` and transforms the
 direction with `space.embed_direction`, the linear part of the point
 embedding. A translated space applies its offset only to points.
 
-A primitive can supply `SingleRayOps` as `ray` and independently supply
-`RayIteratorOps` as `ray_iterator`. First/any prefer single-event
+A primitive can declare `ray` as a `CapabilityFamily` that specializes to
+`SingleRayOps`. It can independently declare `ray_iterator` as a
+`CapabilityFamily` that specializes to `RayIteratorOps`. First/any prefer single-event
 intersection. Count/all prefer iteration. If the preferred capability is
-absent, binding uses the other declared capability. An explicit `ops=`
-selects the record directly. Each iterator starts with zero-initialized state
+absent, binding uses the other declared capability. Pass an already-specialized `SingleRayOps` or `RayIteratorOps` as
+`ops=` to use that record directly. Each iterator starts with zero-initialized state
 and returns `(state, time, flag)`, where `1` is a hit, `0` is exhaustion
 and `-1` is failure. Emit distinct item events in ascending time. A
 single-event record used in count/all must describe the item's sole reportable
@@ -497,13 +501,14 @@ coefficient `mu > 0`. The curve leaf clamps the stationary distance squared
 `2*h/mu` to the segment's distance interval and evaluates the unscaled
 objective. An infinite coefficient uses the selected Euclidean
 nearest-item score. The metric's flat-face assembly includes the selected
-arithmetic. Each face policy supplies `height<A>`, `closest_score<A>`,
-and `farthest_score<A>`. The unconstrained objective gives a lower bound
+arithmetic. Each face policy supplies `height<A>`, `closest_score(A{}, query, face)`,
+and `farthest_score<A>`, returning the selected arithmetic's value type. The unconstrained objective gives a lower bound
 before projection. Contact follows the computed height, and the surface
 objective's denominator governs how its error propagates to the returned
 radius.
 Triangle and quad sampling form their area vectors with the policy's
 cross product, then normalize and round their point, normal, and density.
+Each rounded point is clamped to its item box to preserve closed-ball admission.
 Node refinement uses the space's embedded query so it shares the frame of
 the BVH boxes and feature cones. The curve model's `ConeGeometry` provides
 the node's cone angles, axis, and enclosing radius. In both dimensions, the
@@ -571,10 +576,12 @@ restore uses the admission score. A custom radius accumulator can tighten
 its limit monotonically and can stop after any accepted item.
 
 A primitive that supports default Euclidean queries declares `euclidean`
-with an `EuclideanOps` record. `projected_euclidean` adapts an ordinary
-point projection with the space's matching box score. Triangle Euclidean
-queries and the distance component of Robin use a shared float32 projection
-and conservatively rounded box bound. A predicate policy binds against a
+as a `CapabilityFamily` that specializes to `EuclideanOps`.
+Use `Euclidean.with_ops(ops)` with an already-specialized `EuclideanOps`
+record. `projected_euclidean` adapts an ordinary point projection with the
+space's matching box score. Triangle Euclidean queries and the distance
+component of Robin share the selected arithmetic's projection and the
+conservatively rounded box bound. A predicate policy binds against a
 `PredicateContext` containing the query type and its optional viewpoint
 declaration.
 

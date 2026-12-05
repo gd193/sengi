@@ -249,11 +249,9 @@ Proposal approved by the owner on 2026-11-29
   test with a division fallback for first hits. The strategy records pass
   typed geometry operations to the binder in `queries/rays.py`, which
   owns the context, traversal callbacks, and whole-ray fallback.
-- The two box score operations are `box_score` and
-  `conservative_box_score`. Both 2D operations use the directed score
-  so Euclidean item and slot evaluation get the conservative 2D bound
-  through their existing bind paths. The existing 3D arithmetic and
-  operation order are preserved.
+- Each space exposes `conservative_box_score` for the directed box bound
+  used by Euclidean item and slot evaluation. Native point scoring keeps the
+  matching accumulation order in each dimension.
 - Compare SAH and LBVH payloads bitwise against phase 4 for Bunny,
   Armadillo, planar and collinear 3D inputs, and 2D points and segments.
   The final end-to-end run covers build timing.
