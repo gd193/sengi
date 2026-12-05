@@ -423,3 +423,13 @@ def test_distinct_scores_rank_before_rounding_to_reported_distance(k):
     np.testing.assert_array_equal(ids[:count], [1, 0][:min(2, k)])
     np.testing.assert_array_equal(distances[:count], 1.)
     assert int(status) == 1
+
+
+def test_cfp32_euclidean_reports_nearest_binary32_square_root():
+    primitive = Points2()
+    index = bvh.build(primitive, primitive.data([[0., 0.]]))
+    point = np.float32([2., 1.])
+    nearest = bind_nearest(index.spec, Euclidean(), arithmetic=CFP32)
+    knn = bind_knn(index.spec, 1, Euclidean(), arithmetic=CFP32)
+    values = (nearest(index.data, point)[1], knn(index.data, point)[0][0])
+    np.testing.assert_array_equal(np.asarray(values).view(np.uint32), 0x400f1bbd)

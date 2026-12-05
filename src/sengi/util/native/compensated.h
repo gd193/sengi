@@ -170,6 +170,7 @@ struct Cfp32 {
     static SENGI_PRECISION_INLINE FloatPair mul(FloatPair a, FloatPair b) { return precision_detail::mul(a, b); }
     static SENGI_PRECISION_INLINE FloatPair div(FloatPair a, float b) { return precision_detail::div(a, b); }
     static SENGI_PRECISION_INLINE FloatPair div(FloatPair a, FloatPair b) { return precision_detail::div(a, b); }
+    static SENGI_PRECISION_INLINE float sqrt(float x) { return precision_detail::fsqrt_rn(x); }
     static SENGI_PRECISION_INLINE FloatPair sqrt(FloatPair x) { return precision_detail::sqrt(x); }
 
     static SENGI_PRECISION_INLINE FloatPair neg(FloatPair x) { return {-x.hi, -x.lo}; }
@@ -343,6 +344,15 @@ SENGI_PRECISION_INLINE Vector round_vector(PrecisionVec3<V> v) {
 
 template <typename A, typename V>
 SENGI_PRECISION_INLINE V abs_value(V x) { return A::less(x, A::from_float(0.0f)) ? A::neg(x) : x; }
+
+SENGI_PRECISION_INLINE float rounded_sqrt(Fp32, float x) {
+    return Fp32::sqrt(x);
+}
+
+SENGI_PRECISION_INLINE float rounded_sqrt(Cfp32, float x) {
+    // A binary32 radicand needs only the RN head of the compensated root.
+    return Cfp32::sqrt(x);
+}
 
 template <typename A, unsigned D, template <unsigned, typename> class Vector>
 SENGI_PRECISION_INLINE float rounded_squared_distance(const Vector<D, float> &a,

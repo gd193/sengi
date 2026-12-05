@@ -251,8 +251,12 @@ def _identity_score(value: float):
     return value
 
 
-@wp.func_native("return bvh::Fp32::sqrt(score);")
-def _euclidean_distance(score: float) -> float: ...
+@lru_cache(maxsize=None)
+def _euclidean_distance(arithmetic):
+    @wp.func_native(f"return bvh::rounded_sqrt({arithmetic.native_type}{{}}, score);")
+    def distance(score: float) -> float: ...
+
+    return distance
 
 
 @wp.func_native("return bvh::Fp32::mul(distance, distance);")
@@ -422,7 +426,7 @@ def _bind_euclidean(primitive, ops, arithmetic):
     space_native = resolve_native_headers(space)
     return MetricOps(space.point_type, space.point_shape, ops.candidate_type, _finite,
                      ops.node_bound, ops.evaluate, ops.evaluate_item, ops.finalize,
-                     _square, _euclidean_distance,
+                     _square, _euclidean_distance(arithmetic),
                      traversal_hints=resolve_traversal_hints(primitive), item_cull=ops.item_cull,
                      viewpoint=(Viewpoint(space.embed_point, space_native),),
                      native=merge_native_headers(resolve_native_headers(ops), space_native, arithmetic.native))
