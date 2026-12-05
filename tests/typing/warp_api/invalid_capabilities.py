@@ -98,14 +98,14 @@ def incompatible_metric_results() -> None:
 def incompatible_planar_model() -> None:
     geometry = Triangles3().robin_geometry
     RobinGeometryOps(geometry.core_type, geometry.feature_type, geometry.vertex_count, geometry.load_face,  # expect: reportCallIssue
-                     geometry.vertex, geometry.normal,
+                     geometry.vertex,
                      PlanarCurve(INDEXED_CONE), geometry.references, geometry.feature_points)  # expect: reportArgumentType
 
 
 def flat_surface_requires_3d(model: FlatSurface[wp.vec2, SegmentsData2, BoundaryCore, SilhouetteMeta]) -> None:
     geometry = Segments2().robin_geometry
     RobinGeometryOps(geometry.core_type, geometry.feature_type, 3, geometry.load_face,  # expect: reportCallIssue
-                     geometry.vertex, geometry.normal,
+                     geometry.vertex,
                      model, geometry.references, geometry.feature_points)  # expect: reportArgumentType
 
 

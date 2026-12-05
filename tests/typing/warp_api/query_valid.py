@@ -266,6 +266,6 @@ silhouette.bind(bvh.IndexSpec(SegmentSubclass()))
 planar = Segments2().robin_geometry
 assert_type(
     RobinGeometryOps(planar.core_type, planar.feature_type, planar.vertex_count, planar.load_face,
-                     planar.vertex, planar.normal, PlanarCurve(INDEXED_CONE), planar.references, planar.feature_points),
+                     planar.vertex, PlanarCurve(INDEXED_CONE), planar.references, planar.feature_points),
     RobinGeometryOps[SegmentsData2, SegmentItem2, wp.vec2, BoundaryCore, SilhouetteMeta],
 )

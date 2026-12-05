@@ -167,7 +167,6 @@ class RobinGeometryOps(Generic[D, I, P, CD, FD]):
     vertex_count: int
     load_face: WarpFunction[[D, int], I]
     vertex: WarpFunction[[I, int], P]
-    normal: WarpFunction[[CD, int], P]
     model: PlanarCurve[FD] | FlatSurface[P, D, CD, FD]
     references: FeatureReferences[FD]
     feature_points: WarpFunction[[FD, int], tuple[wp.vec3, wp.vec3, wp.vec3, wp.vec3]]
@@ -178,7 +177,7 @@ class RobinGeometryOps(Generic[D, I, P, CD, FD]):
                  core_type: WarpType[PlanarCore], feature_type: WarpType[PlanarFeatures], vertex_count: int,
                  load_face: WarpFunction[[PlanarData, int], PlanarItem],
                  vertex: WarpFunction[[PlanarItem, int], wp.vec2],
-                 normal: WarpFunction[[PlanarCore, int], wp.vec2], model: PlanarCurve[PlanarFeatures],
+                 model: PlanarCurve[PlanarFeatures],
                  references: FeatureReferences[PlanarFeatures],
                  feature_points: WarpFunction[[PlanarFeatures, int], tuple[wp.vec3, wp.vec3, wp.vec3, wp.vec3]],
                  native: NativeHeaders | None = ...) -> None: ...
@@ -187,7 +186,7 @@ class RobinGeometryOps(Generic[D, I, P, CD, FD]):
                  core_type: WarpType[SurfaceCore], feature_type: WarpType[SurfaceFeatures], vertex_count: int,
                  load_face: WarpFunction[[SurfaceData, int], SurfaceItem],
                  vertex: WarpFunction[[SurfaceItem, int], wp.vec3],
-                 normal: WarpFunction[[SurfaceCore, int], wp.vec3], model: FlatSurface[wp.vec3, SurfaceData, SurfaceCore, SurfaceFeatures],
+                 model: FlatSurface[wp.vec3, SurfaceData, SurfaceCore, SurfaceFeatures],
                  references: FeatureReferences[SurfaceFeatures],
                  feature_points: WarpFunction[[SurfaceFeatures, int], tuple[wp.vec3, wp.vec3, wp.vec3, wp.vec3]],
                  native: NativeHeaders | None = ...) -> None: ...

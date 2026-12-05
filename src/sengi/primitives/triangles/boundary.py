@@ -9,7 +9,7 @@ from sengi.boundary.data import (
 from sengi.boundary.indexed import (
     INDEXED_FEATURE_SCHEMA, Connectivity, EdgeFeatures, closed, feature_points,
     cyclic_edge_keys, indexed_core, indexed_core_packer, indexed_facets, indexed_measure_weights,
-    indexed_normal, indexed_silhouette, specialize_indexed_surface,
+    indexed_silhouette, specialize_indexed_surface,
 )
 from sengi.metrics.robin import FlatSurface, FlatSurfaceAssembly, RobinGeometryOps
 from sengi.geometry.plane import facet_normals
@@ -119,5 +119,5 @@ CLASSIFY = CapabilityFamily(classification)
 MEASURE = CapabilityFamily(measure)
 def robin_geometry(load):
     return RobinGeometryOps(BoundaryCore, SilhouetteMeta, 3, load, as_warp_function(vertex),
-                         as_warp_function(indexed_normal), FlatSurface(_specialize_surface, _ROBIN_HEADERS), INDEXED_FEATURE_SCHEMA,
+                         FlatSurface(_specialize_surface, _ROBIN_HEADERS), INDEXED_FEATURE_SCHEMA,
                          as_warp_function(feature_points))

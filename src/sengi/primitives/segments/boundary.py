@@ -13,7 +13,6 @@ from sengi.boundary.indexed import (
 from sengi.metrics.robin import PlanarCurve, RobinGeometryOps
 from sengi.geometry.space import Space2
 from sengi.primitives.segments.types import SegmentsArrays2, SegmentsData2, SegmentItem2
-from sengi.warp.arrays import array_reader
 from sengi.warp.contracts import CapabilityFamily, as_warp_function
 from sengi.boundary.data import SilhouetteData
 from sengi.bvh.device_tree import TreeData
@@ -22,9 +21,6 @@ from sengi.boundary.sampling import MeasureOps
 from sengi.metrics.nearest import Silhouette
 from sengi.boundary.classification import ClassificationOps
 from sengi.util.headers import package_headers
-
-
-_read_normal = array_reader(wp.vec3)
 
 
 def prepare(data: SegmentsArrays2) -> BoundaryCoreData:
@@ -79,12 +75,6 @@ def vertex(item: SegmentItem2, corner: int) -> wp.vec2:
     return item.b
 
 
-@wp.func
-def normal(core: BoundaryCore, slot: int) -> wp.vec2:
-    value = _read_normal(core.primitive_normal, slot)
-    return wp.vec2(value[0], value[1])
-
-
 _SPACE = Space2()
 _CONNECTIVITY = Connectivity[SegmentsArrays2](
     lambda data: data.vertices, lambda data: data.indices, lambda data: data.vertices, lambda data: data.indices,
@@ -97,5 +87,5 @@ CLASSIFY = CapabilityFamily(classification)
 MEASURE = CapabilityFamily(measure)
 def robin_geometry(load):
     return RobinGeometryOps(BoundaryCore, SilhouetteMeta, 2, load, as_warp_function(vertex),
-                         as_warp_function(normal), PlanarCurve(INDEXED_CONE), INDEXED_FEATURE_SCHEMA,
+                         PlanarCurve(INDEXED_CONE), INDEXED_FEATURE_SCHEMA,
                          as_warp_function(feature_points))

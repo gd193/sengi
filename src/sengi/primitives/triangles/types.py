@@ -17,7 +17,6 @@ else:
 @warp_struct
 class TrianglesData3:
     a: _Vec3Array
-    e1: _Vec3Array
     e2: _Vec3Array
     vertices: _Vec3Array
     indices: _Vec3iArray
@@ -27,7 +26,6 @@ class TrianglesData3:
 
 class TrianglesArrays3(NamedTuple):
     a: jax.Array
-    e1: jax.Array
     e2: jax.Array
     vertices: jax.Array
     indices: jax.Array
@@ -37,10 +35,9 @@ class TrianglesArrays3(NamedTuple):
 
 @warp_struct
 class TriangleItem3:
-    """Indexed vertices and the packed float32 edge vectors used by callbacks."""
+    """Indexed vertices and the packed float32 edge used by callbacks."""
 
     a: wp.vec3
-    e1: wp.vec3
     e2: wp.vec3
     b: wp.vec3
     c: wp.vec3

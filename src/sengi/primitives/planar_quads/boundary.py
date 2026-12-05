@@ -112,5 +112,5 @@ MEASURE = CapabilityFamily(_measure)
 
 def robin_geometry(load):
     return RobinGeometryOps(BoundaryCore, SilhouetteMeta, 4, as_warp_function(load),
-                            as_warp_function(vertex), as_warp_function(indexed_normal), FlatSurface(_specialize_surface, _ROBIN_HEADERS),
+                            as_warp_function(vertex), FlatSurface(_specialize_surface, _ROBIN_HEADERS),
                             INDEXED_FEATURE_SCHEMA, as_warp_function(feature_points))

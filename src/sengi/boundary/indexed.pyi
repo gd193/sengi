@@ -73,7 +73,6 @@ def indexed_core_packer(connectivity: Connectivity[H]) -> Callable[[BoundaryCore
 
 
 def cyclic_edge_keys(face: np.ndarray) -> Any: ...
-indexed_normal: WarpFunction[[BoundaryCore, int], wp.vec3]
 def indexed_measure_weights(core: BoundaryCoreData) -> ArrayLike: ...
 def specialize_indexed_surface(assembly: FlatSurfaceAssembly, geometry: WarpType[D],
                                policy: str) -> tuple[

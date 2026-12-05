@@ -29,7 +29,6 @@ _read_point = array_reader(wp.vec3)
 def load(data: TrianglesData3, index: int) -> TriangleItem3:
     value = TriangleItem3()
     value.a = _read_point(data.a, index)
-    value.e1 = _read_point(data.e1, index)
     value.e2 = _read_point(data.e2, index)
     value.b = _read_point(data.b, index)
     value.c = _read_point(data.c, index)
@@ -48,7 +47,7 @@ _REGION_HEADERS = package_headers(
 ).merged(SEGMENT_DISTANCE_HEADERS)
 _DISTANCE_HEADERS = package_headers(
     "primitives/triangles", "triangle_nearest.h",
-    dependencies=("primitives/triangles/native/triangle_distance.h", "geometry/native/polygon.h",
+    dependencies=("primitives/triangles/native/triangle_distance.h",
                   "geometry/native/box_distance.h",
                   "geometry/native/rounding.h"),
 ).merged(SEGMENT_DISTANCE_HEADERS)
@@ -136,11 +135,11 @@ class Triangles3:
     def indexed(self, vertices: ArrayLike, faces: ArrayLike) -> TrianglesArrays3:
         items, connectivity = indexed_items(vertices, faces, 3, 3)
         a, b, c = items[:, 0], items[:, 1], items[:, 2]
-        e1, e2 = b - a, c - a
-        validate_finite((a, e1, e2))
+        e2 = c - a
+        validate_finite((a, b, c, e2))
         source_vertices = jnp.asarray(vertices, dtype=jnp.float32)
         connectivity = connectivity.astype(np.int32)
-        return TrianglesArrays3(jnp.asarray(a), jnp.asarray(e1), jnp.asarray(e2), source_vertices,
+        return TrianglesArrays3(jnp.asarray(a), jnp.asarray(e2), source_vertices,
                                jnp.asarray(connectivity), jnp.asarray(b), jnp.asarray(c))
 
     def bounds(self, data: TrianglesArrays3) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
@@ -149,5 +148,5 @@ class Triangles3:
 
     def pack(self, data: TrianglesArrays3,
              ids: NDArray[np.integer[Any]] | jax.Array) -> TrianglesArrays3:
-        return TrianglesArrays3(data.a[ids], data.e1[ids], data.e2[ids], data.vertices, data.indices[ids],
+        return TrianglesArrays3(data.a[ids], data.e2[ids], data.vertices, data.indices[ids],
                                data.b[ids], data.c[ids])

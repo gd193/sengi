@@ -25,7 +25,7 @@ from sengi.primitives.triangles import Triangles3
 from sengi.metrics.nearest import Angular, Euclidean, projected_euclidean
 from sengi.boundary.robin import prepare_robin, prepare_robin_coefficients
 from sengi.metrics.robin import (
-    CoarseNode, CoefficientMeta, DataFeature, FlatSurface, GeometryFeature, ItemLeaf, PlanarCurve, RangeLeaf,
+    CoarseNode, CoefficientMeta, DataFeature, FlatSurface, GeometryFeature, ItemLeaf, PlanarCurve,
     ResumableFusedNode, RobinOps,
 )
 from sengi.boundary.indexed import INDEXED_CONE, INDEXED_FEATURE_SCHEMA, feature_points

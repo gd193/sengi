@@ -356,11 +356,5 @@ def cyclic_edge_keys(face):
     return (tuple(sorted((face[i], face[(i + 1) % len(face)]))) for i in range(len(face)))
 
 
-@wp.func
-def indexed_normal(core: BoundaryCore, slot: int) -> wp.vec3:
-    value = _read_vector(core.primitive_normal, slot)
-    return value
-
-
 def indexed_measure_weights(core: BoundaryCoreData) -> ArrayLike:
     return core.primitive_measure

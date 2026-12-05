@@ -276,7 +276,6 @@ class RobinGeometryOps(Generic[D, I, P, CD, FD]):
     vertex_count: int
     load_face: WarpFunction[[D, int], I]
     vertex: WarpFunction[[I, int], P]
-    normal: WarpFunction[[CD, int], P]
     model: PlanarCurve[FD] | FlatSurface[P, D, CD, FD]
     references: FeatureReferences[FD]
     feature_points: WarpFunction[[FD, int], tuple[wp.vec3, wp.vec3, wp.vec3, wp.vec3]]
@@ -291,7 +290,6 @@ class RobinGeometryOps(Generic[D, I, P, CD, FD]):
         resolve_native_headers(self)
         as_warp_function(self.load_face)
         as_warp_function(self.vertex)
-        as_warp_function(self.normal)
         as_warp_function(self.feature_points)
 
 
