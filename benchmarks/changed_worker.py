@@ -184,8 +184,14 @@ def main():
             **dict.fromkeys(("mesh", "size", "query", "workload", "count", "seed", "metric")),
         )
         jobs = runner.plan(args)
-        result = fingerprints(jobs, options)
-        preload(options.device)
+        case_id = config.get("case_id")
+        if case_id is not None:
+            if case_id not in jobs or jobs[case_id][3]["sengi"]:
+                raise ValueError(f"unknown or unsupported suite case {case_id}")
+            jobs = {case_id: jobs[case_id]}
+        result = fingerprints(jobs, options, report_cubin=case_id is not None)
+        if case_id is None:
+            preload(options.device)
         if config.get("preload_references"):
             warp.preload(options.device)
         result["plan"] = {

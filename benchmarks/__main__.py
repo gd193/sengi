@@ -1,9 +1,9 @@
-"""Run the benchmark CLI with a wall-clock budget for the full suite."""
+"""Run the benchmark CLI with wall-clock budgets for experiments and the full suite."""
 
 from time import monotonic
 
 if __name__ == "__main__":
-    deadline = monotonic() + 1200
+    started = monotonic()
     from benchmarks.cli import main
 
-    raise SystemExit(main(deadline=deadline))
+    raise SystemExit(main(started=started))

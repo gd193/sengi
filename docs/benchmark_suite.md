@@ -18,17 +18,28 @@ The smoke run samples queries near a sphere and checks nearest neighbors on poin
 
 ## Timing a changed kernel
 
-From the repository root in the lab environment, record the main commit once,
+From the repository root in the lab environment, record the main commit once per arithmetic mode,
 then look up or measure the current working tree.
 
 ```sh
 export PYTHONPATH=src:.
 python -m benchmarks changed --record-baseline --base main --binaries /path/to/reference/bin
+python -m benchmarks changed --record-baseline --base main --arithmetic cfp32 --binaries /path/to/reference/bin
 python -m benchmarks ledger
-python -m benchmarks changed --codegen-only
-python -m benchmarks changed --runs 3
-python -m benchmarks changed --runs 3 --output /path/to/report
+python -m benchmarks list --suite full --coverage
+python -m benchmarks changed --inspect CASE_ID --arithmetic cfp32 --output /path/to/codegen
+python -m benchmarks changed --experiment CASE_ID --arithmetic cfp32
+python -m benchmarks changed --acceptance --arithmetic cfp32 --output /path/to/report
 ```
+
+Select the case ID from the suite listing. Inspection compiles the selected
+specialization on GPU 1 and records its resources and disassembly in
+`codegen.json` and `kernel.sass`. An experiment reuses this inspection or
+builds it on demand. The estimate printed before queueing is advisory.
+The five-minute wall limit includes startup, queueing and any control-drift retry.
+An experiment reports a directional change or an inconclusive result within
+the noise threshold. Each experiment has its own ledger entry. The orchestrator
+uses unscoped `--acceptance` on the final candidate for each affected mode.
 
 To retime only cases whose kernels changed since a previous candidate, pass
 `--scope-from` with that candidate's `codegen-fp32.json` or
@@ -37,7 +48,8 @@ match the selected mode. The timing comparison uses the stored `--base`
 baseline.
 
 The default base is the merge base with local `main`. Baselines live under
-`$SENGI_WORK_ROOT/sengi-baselines/<commit>/` and identify the GPU 0 UUID,
+`$SENGI_WORK_ROOT/sengi-baselines/<commit>/` for FP32 and
+`$SENGI_WORK_ROOT/sengi-baselines/cfp32/<commit>/` for CFP32. They identify the GPU 0 UUID,
 driver, CUDA toolkit and package versions. Recording a new main commit looks
 for the latest first-parent baseline in the same environment. It carries a
 Sengi measurement forward when the cubin, workload and prepared index match.
@@ -79,7 +91,10 @@ retries once after a short GPU warm-up. Persistent drift reports
 worktree. Each attempt records its controls. An output that differs from the
 baseline digests must validate against stored GPU reference outputs. A
 regression, mismatch, strict unexpected pass, or unverified output change
-fails the gate. An unexpected pass identifies the expected-mismatch entry
+returns a failing command status. For an unverified output change, the
+orchestrator may close the finding with evidence for the affected digests
+under the existing numerical guarantee, recorded alongside the report as
+specified in AGENTS.md. An unexpected pass identifies the expected-mismatch entry
 to remove.
 
 Set `SENGI_WORK_ROOT` to share baselines, ledger records, caches and the
@@ -108,7 +123,7 @@ SENGI_TEST_LEDGER=full python -m pytest
 
 During iteration, run the test files that exercise the change. Use
 `SENGI_TEST_LEDGER=targeted` to record those runs. Run the full pytest suite
-on GPU 1 once per commit with `SENGI_TEST_LEDGER=full`. Check the ledger
+on GPU 1 once for the final candidate with `SENGI_TEST_LEDGER=full`. Check the ledger
 for a result for the current tree before running tests.
 
 ## Choosing the comparison

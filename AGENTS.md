@@ -402,16 +402,24 @@ scheduling default or a benchmark-backed compiler option. Never gate one on laun
 primitive functions. Speed claims
 must satisfy "Speed benchmarks" below.
 
-## Numerical admissibility
+## GPU arithmetic
 
-A node bound used for pruning must never exceed the best internal score
-reachable in that node. This must hold for scores as actually computed,
-including float32 rounding, not only in exact arithmetic. Compare bounds,
-candidates, and caps in the same declared score domain. Equality at a closed
-cap stays eligible. An early exit in a fused `evaluate` must never reject a
-candidate whose score equals `limit`. A change to pruning, scoring, or geometric predicates must
-state its mathematical assumption and the evidence for it. Its tests cover
-boundary cases, including ties and values exactly at the cap.
+Keep CUDA fast math enabled for query kernels in both arithmetic modes.
+In standard FP32, write ordinary float expressions and use hardware-backed
+operations. Let the compiler contract multiply-adds and use its fast
+reciprocal and square-root paths. Keep compensation inside the selected
+CFP32 implementation.
+
+Never add directed rounding, float bit manipulation, `nextafter` steps,
+epsilon padding, or higher-precision recomputation to make standard FP32
+agree with a reference at a rounding boundary. Existing shared conservative
+bounds serve traversal pruning. Reuse them where their contract applies.
+Their implementation is not a pattern for ordinary geometry arithmetic.
+
+Test the geometric decision with inputs that have a clear expected outcome.
+Test exact query rules directly. For example, a closed cap includes a score
+that equals the cap in the device score domain. Two independent computations
+of a tangency or a tied distance can legitimately round differently.
 
 ## Verification
 
@@ -429,11 +437,8 @@ boundary cases, including ties and values exactly at the cap.
   importable fixture package. It covers `NativeHeaders` with a foreign include directory, and
   cache invalidation when that header changes. It tests packaging, not
   genericity. Keep it passing when you change native header handling.
-- **Generated code.** When a change touches device code, inspect the
-  generated Warp CUDA source and PTX of the affected bound queries against
-  the previous commit. Look for higher register counts, spills, extra loads,
-  new branches in leaf loops, calls that are no longer inlined, extra item
-  evaluations, and changed precision. Explain or fix each one.
+- **Generated code.** Follow the kernel optimization workflow below for
+  specialization, resource limits and evidence for instruction-level claims.
 - **Typing.** When a public signature, capability, or query option changes,
   update the matching `.pyi` stub. Add any new typed module to
   `pyrightconfig.json`. Update the valid and invalid fixtures in
@@ -499,8 +504,9 @@ have used. Check:
    normalized cache key? Are enabling conditions declared, not gated on launch
    parameters or identities? Does every native-bearing object reach
    `native_providers` and the query's `build_options`?
-6. **Numerical admissibility.** Do pruning bounds stay admissible under
-   float32 rounding, and do the tests cover ties and closed caps?
+6. **GPU arithmetic.** Flag changes that disable fast math, bypass hardware
+   operations, or introduce rounding workarounds in standard FP32. For a
+   reported discrepancy, apply the numerical findings guidance below.
 7. **Query contract.** Do statuses, intervals, ID domains, tie semantics,
    padding, batching, and JAX and device parity match `docs/warp_bvh.md`? If a
    shared rule changes, is every family migrated and documented?
@@ -513,7 +519,8 @@ have used. Check:
    did not explicitly require, and any confirmed dead code.
 10. **Zero-cost specialization.** Does a new or changed abstraction add
     runtime dispatch, state fields, loads, or item evaluations to the
-    generated kernel? For hot-path changes, does `sengi_over_reference`
+    generated kernel? Check that resource counts or instructions support the
+    implementer's claim. For hot-path changes, does `sengi_over_reference`
     against cuBQL and FCPW hold on Bunny and Armadillo?
 11. **Compiler settings and benchmarks.** Are numeric compiler overrides
     approved and recorded? Is every added or changed compiler option,
@@ -533,7 +540,7 @@ bounds and other numeric compiler settings can overfit to a particular GPU
 model, architecture, or compiler version. Experiments and profiling may use
 these overrides without prior approval. Using one outside that scope requires
 explicit permission. Record the approved value, the approver’s name, and the
-approval date alongside the setting. Boolean compiler options such as
+approval date alongside the setting. Fast math is required for query kernels. Other boolean compiler options such as
 `enable_cuda_smem_spilling` do not need prior approval. Any change that adds,
 removes, or changes a compiler option of any kind must still name the option,
 its enabling condition, and its benchmark evidence in the final summary, so
@@ -552,7 +559,7 @@ already recorded for the same source tree.
 The orchestrator writes a one-page contract for each optimization task, and
 the owner approves it. The contract states:
 
-- the precision rule the kernels must meet;
+- the arithmetic modes and precision guarantees the kernels must meet;
 - the target cases;
 - the register and stack budget;
 - the acceptance thresholds.
@@ -563,20 +570,35 @@ evidence.
 
 ## The loop
 
-1. Edit the kernel.
-2. Check code generation with `python -m benchmarks changed --codegen-only`.
-   It binds every suite kernel on GPU 1 and reports fingerprint differences.
-3. Run the test files that cover the change, on GPU 1.
-4. Time with `python -m benchmarks changed --runs 3` on GPU 0. It times only
-   cases whose kernels changed, against the stored baseline of the main
-   commit, and checks their outputs.
-5. Repeat until the contract's targets are met. Then commit, run
-   `CUDA_VISIBLE_DEVICES=1 SENGI_TEST_LEDGER=full python -m pytest` once, and
-   request review.
+The implementer chooses the cheapest check that answers the current question.
+
+1. For a new kernel or a suspected wrong result, start with the smallest
+   public-entry-point test that exercises the behavior on GPU 1.
+2. Before a speed edit, name the hypothesis, representative case and decision
+   rule. Inspect that specialization at its actual launch settings with
+   `python -m benchmarks changed --inspect CASE_ID --arithmetic MODE`.
+   Use register, stack and local-memory counts for resource questions.
+   For an instruction-level claim, compare the relevant instructions in the
+   saved SASS before and after the edit. Trace unexpected changes through
+   the generated CUDA or PTX when needed.
+3. Revise variants that exceed the agreed resource limits. Skip timing if
+   the intended change compiled away and workload, layout and launch are
+   identical. Run focused correctness tests and, when timing would decide
+   which variant to keep, use `changed --experiment CASE_ID --arithmetic MODE`.
+   It times one case once with a five-minute wall limit. Use a second workload
+   when it distinguishes competing explanations. After two inconclusive
+   variants, record what they ruled out and end that investigation.
+4. The orchestrator runs complete change discovery and
+   `changed --acceptance --arithmetic MODE` on the finished candidate in
+   each affected mode. Compare FP32 to FP32 on main and CFP32 to CFP32 on
+   main. Each affected case requires three independent runs. A scoped diagnostic
+   alone cannot establish final coverage. Run
+   `CUDA_VISIBLE_DEVICES=1 SENGI_TEST_LEDGER=full python -m pytest` on
+   the final tree. Run the full speed suite at merge.
 
 Never re-time main or the reference libraries during the loop. Their numbers
 come from the stored baseline. A baseline is recorded once per main commit,
-incrementally. Profile (ncu, SASS ablations) only to explain a specific
+per arithmetic mode, incrementally. Profile (ncu, SASS ablations) only to explain a specific
 result, not as a routine step.
 
 ## Results record
@@ -609,17 +631,37 @@ There is one review round per change, against the contract and AGENTS.md.
   the contract and sends questions outside it to the owner. The implementer
   fixes accepted findings, and the change merges without another review round.
 
+### Numerical findings
+
+Close ordinary FP32 noise during triage. Last-bit differences in reported
+coordinates, either winner of a tie, and changes of side at a numerically
+ambiguous contact are expected under fast math. Reviewers and implementers
+should neither derive error intervals nor change arithmetic to resolve them.
+
+Assign a fix when a concrete input demonstrates a violated query rule or a
+wrong result on well-separated geometry. For example, rejecting an equal
+computed score with a strict cap comparison is actionable. A different ID
+for two equally near primitives is permitted. If a near-contact report is
+ambiguous, move the query clearly to either side and check the public result.
+Apply each arithmetic mode's documented guarantees to its own results.
+
+For an unchecked output digest change, inspect the affected outputs and
+record the disposition with the tree, case, mode and digests. A tie can be
+closed by showing that either returned ID is a valid winner. A digest alone
+cannot establish that the difference is ordinary noise. Unexplained changes
+stay open. Only the owner can approve a change to the query guarantee.
+
 ## Merge
 
 Run the full GPU speed suite once per merge, for the 20-minute budget and to
 check for crashes and mismatches. After the merge, record the new main
-baseline incrementally with `python -m benchmarks changed --record-baseline --base main --binaries REFERENCE_BINARIES`.
+baselines incrementally with `python -m benchmarks changed --record-baseline --base main --arithmetic MODE --binaries REFERENCE_BINARIES` for FP32 and CFP32.
 
 # Speed benchmarks
 
 Ship a performance optimization only when GPU benchmarks demonstrate a speedup
 on representative real meshes, such as the Stanford Bunny and Armadillo.
-Use `python -m benchmarks changed --runs 3` against the stored main baseline
+Use `python -m benchmarks changed --acceptance --arithmetic MODE` against the matching main baseline
 for performance evidence. A regression is an increase larger than
 max(2 × MAD, 3%) of the recorded baseline median in three independent timing
 runs. Repeated samples within one process count as one run. Keep optimizations

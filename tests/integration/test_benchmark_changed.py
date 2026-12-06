@@ -11,6 +11,9 @@ from benchmarks import changed, ledger
 
 def test_regression_requires_three_independent_medians():
     base = {"median_ms": 1.0, "mad_ms": 0.05}
+    assert changed._verdict(base, {"run_medians_ms": [1.01]}) == "inconclusive"
+    assert changed._verdict(base, {"run_medians_ms": [1.2]}) == "directionally slower"
+    assert changed._verdict(base, {"run_medians_ms": [0.8]}) == "directionally faster"
     assert changed._verdict(base, {"run_medians_ms": [1.2, 1.2]}) == "same"
     assert changed._verdict(base, {"run_medians_ms": [1.2, 1.2, 1.07]}) == "same"
     assert changed._verdict(base, {"run_medians_ms": [1.2, 1.2, 1.2]}) == "regression"
@@ -191,3 +194,96 @@ def test_changed_rejects_scope_from_other_arithmetic(tmp_path):
     base = {"commit": "base", "codegen": candidate}
     with pytest.raises(ValueError, match="scope snapshot.*arithmetic"):
         changed._compare(args, base, tmp_path, {}, None, tmp_path, 0., state, "runs-3-cfp32", file_hash(snapshot))
+
+
+def test_focused_experiment_queues_despite_rough_estimate(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+    state = tmp_path / "tree" / "env" / "changed" / "base" / "manifest"
+    hardware = {"cuda_toolkit": [13, 4]}
+    candidate = {"hardware": hardware, "cases": {"a": "k", "b": "k"},
+                 "kernels": {"k": []}, "plan": {"a": {"case": "first"}, "b": {"case": "second"}}}
+    baseline = candidate | {"cases": {}, "kernels": {}}
+    base = {"commit": "base", "codegen": baseline, "cases": {}, "wall_seconds": {},
+            "retimed_cases": 1, "timing_wall_seconds": 903}
+    args = SimpleNamespace(experiment="b", arithmetic="fp32", force_drift=False)
+    candidate.update(cases={"b": "k"}, plan={"b": candidate["plan"]["b"]}, inspection_seconds=1)
+    args.codegen_only = False
+    base.update(controls={}, array_directory="arrays")
+
+    class Queued(Exception):
+        pass
+
+    def queue():
+        raise Queued
+
+    monkeypatch.setattr(changed, "timing_queue", queue)
+    with pytest.raises(Queued):
+        changed._compare(args, base, tmp_path, {}, None, tmp_path, 0., state,
+                         "experiment", None, focused=candidate)
+    output = capsys.readouterr().out
+    assert "Experiment b second" in output and "301.0 s" in output and "first" not in output
+
+
+def test_experiment_cli_limits_the_process_group(monkeypatch):
+    from benchmarks import cli
+
+    monkeypatch.setattr(cli, "monotonic", lambda: 102.0)
+    def check_wrapper(program, argv):
+        assert program == "timeout"
+        assert "--kill-after=10s" in argv and "288.000s" in argv
+        assert argv[-3:] == ["changed", "--experiment", "case"]
+        raise SystemExit(0)
+
+    monkeypatch.setattr(cli.os, "execvp", check_wrapper)
+    with pytest.raises(SystemExit) as result:
+        cli.main(["changed", "--experiment", "case"], started=100)
+    assert result.value.code == 0
+    with pytest.raises(SystemExit) as result:
+        cli.main(["changed"])
+    assert result.value.code == 2
+
+
+def test_main_baselines_are_recorded_and_selected_by_mode(tmp_path, monkeypatch):
+    import json
+    from contextlib import nullcontext
+
+    from benchmarks import cli
+    from benchmarks.results import write_json
+
+    monkeypatch.setattr(changed, "work_root", lambda: tmp_path)
+    monkeypatch.setattr(changed, "_worktree", lambda commit: changed.ROOT)
+    monkeypatch.setattr(changed, "git", lambda *args: "" if args[0] == "rev-list" else "main-commit")
+    monkeypatch.setattr(changed, "environment", lambda: {gpu: {"compute_cap": 86} for gpu in ("gpu0", "gpu1")})
+    monkeypatch.setattr(changed, "tree_hash", lambda *args: "tree")
+    monkeypatch.setattr(changed, "timing_queue", lambda: nullcontext(None))
+    monkeypatch.setattr(changed, "record_path", lambda **kwargs: tmp_path / "tree" / "env")
+    hardware = {"cuda_toolkit": list(wp.get_cuda_toolkit_version())}
+    worker_modes = []
+
+    def worker(mode, config, *args, **kwargs):
+        worker_modes.append((mode, config["arithmetic"]))
+        if mode == "codegen":
+            return {"arithmetic": config["arithmetic"], "hardware": hardware, "wall_seconds": 0,
+                    "plan": {}, "kernels": {}, "cases": {}}
+        pytest.fail(f"unexpected worker {mode}")
+
+    def timings(*args, arithmetic, **kwargs):
+        worker_modes.append(("timing", arithmetic))
+        return [{"controls": {"control": {"samples_ms": [1]}}, "wall_seconds": 0}], []
+
+    monkeypatch.setattr(changed, "_worker", worker)
+    monkeypatch.setattr(changed, "_timings", timings)
+    for mode in ("fp32", "cfp32"):
+        assert cli.main(["changed", "--record-baseline", "--arithmetic", mode]) == 0
+        assert cli.main(["changed", "--acceptance", "--arithmetic", mode]) == 0
+    assert worker_modes == [(phase, mode) for mode in ("fp32", "cfp32")
+                            for phase in ("codegen", "timing", "codegen")]
+    root = tmp_path / "sengi-baselines"
+    fp32 = json.loads((root / "main-commit" / "baseline.json").read_text())
+    manifest = root / "cfp32" / "main-commit" / "baseline.json"
+    assert fp32["codegen"]["arithmetic"] == "fp32"
+    assert json.loads(manifest.read_text())["codegen"]["arithmetic"] == "cfp32"
+    write_json(manifest, fp32)
+    with pytest.raises(SystemExit) as result:
+        cli.main(["changed", "--acceptance", "--arithmetic", "cfp32"])
+    assert result.value.code == 2

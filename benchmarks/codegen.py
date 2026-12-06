@@ -176,7 +176,7 @@ def kernel_cubin(kernel, device, block_dim):
     return paths[0]
 
 
-def fingerprints(jobs, options):
+def fingerprints(jobs, options, *, report_cubin=False):
     import json
     import warp as wp
 
@@ -220,4 +220,8 @@ def fingerprints(jobs, options):
                 write_json(cached, inspection)
             inspected[identifier] = inspection
         kernels[label] = inspected[identifier]
-    return {"cases": mapping, "kernels": kernels}
+    result = {"cases": mapping, "kernels": kernels}
+    if report_cubin:
+        call, = calls.values()
+        result["cubin"] = str(kernel_cubin(call.kernel, device, call.block_dim))
+    return result

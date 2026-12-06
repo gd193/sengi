@@ -33,7 +33,7 @@ def parameter(text):
         raise argparse.ArgumentTypeError("use name=JSON-value") from exc
 
 
-def main(argv=None, *, deadline=None):
+def main(argv=None, *, started=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["build"]:
         from benchmarks.references.build import build
@@ -82,11 +82,15 @@ def main(argv=None, *, deadline=None):
     report.add_argument("runs", nargs="+", type=Path)
     report.add_argument("--output", type=Path)
     changed = commands.add_parser("changed", help="time only cases with changed Sengi codegen")
-    mode = changed.add_mutually_exclusive_group()
+    mode = changed.add_mutually_exclusive_group(required=True)
     mode.add_argument("--record-baseline", action="store_true")
     mode.add_argument("--codegen-only", action="store_true")
+    mode.add_argument("--inspect", metavar="CASE_ID", help="inspect one bound specialization on GPU 1")
     changed.add_argument("--base")
-    changed.add_argument("--runs", type=positive, default=3)
+    mode.add_argument("--experiment", metavar="CASE_ID",
+                      help="time one changed case once, within five minutes")
+    mode.add_argument("--acceptance", action="store_true",
+                      help="check the changed cases in three independent timing runs")
     changed.add_argument("--binaries", type=Path, default=Path("output/benchmarks/bin"))
     changed.add_argument("--output", type=Path)
     changed.add_argument("--scope-from", type=Path, metavar="CODEGEN_JSON",
@@ -108,15 +112,14 @@ def main(argv=None, *, deadline=None):
     sort.add_argument("--warmups", type=positive, default=Timing.warmups)
     commands.add_parser("ledger", help="look up work recorded for the current tree")
     args = parser.parse_args(argv)
-    if (
-        args.command == "run"
-        and deadline is not None
-        and selected_suite(args) == "full"
-    ):
-        # Reserve ten seconds for the worker to publish partial results and clean up.
-        remaining = deadline - monotonic() - 10
+    full_suite = args.command == "run" and selected_suite(args) == "full"
+    experiment = args.command == "changed" and args.experiment is not None
+    if started is not None and (full_suite or experiment):
+        budget = 300 if experiment else 1200
+        # Reserve ten seconds to terminate the process group before the deadline.
+        remaining = started + budget - monotonic() - 10
         if remaining <= 0:
-            parser.exit(124, "Full suite deadline reached during startup.\n")
+            parser.exit(124, "Benchmark deadline reached during startup.\n")
         os.execvp(
             "timeout",
             [
@@ -187,9 +190,9 @@ def main(argv=None, *, deadline=None):
             return 0
         jobs = runner.plan(args)
         if args.command == "list":
-            for case, _, _, support in jobs.values():
+            for cid, (case, _, _, support) in jobs.items():
                 print(
-                    case.geometry,
+                    cid, case.geometry,
                     case.size,
                     case.query,
                     case.metric,

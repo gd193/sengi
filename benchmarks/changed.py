@@ -170,13 +170,14 @@ def _control_launches():
     return CONTROL_LAUNCHES
 
 
-def _previous_baseline(path, commit, env):
+def _previous_baseline(path, commit, env, arithmetic):
     ancestors = git("rev-list", "--first-parent", commit).splitlines()[1:]
     for ancestor in ancestors:
         manifest = path.parent / ancestor / "baseline.json"
         if manifest.is_file():
             previous = json.loads(manifest.read_text())
             if (previous["schema"] == SCHEMA and previous["commit"] == ancestor
+                    and previous["codegen"].get("arithmetic") == arithmetic
                     and previous["environment"] == env
                     and previous.get("control_launches") == _control_launches()):
                 return previous
@@ -266,17 +267,17 @@ def _controls_summary(runs):
     }
 
 
-def _record(path, commit, env, binaries, staging, *, stored):
+def _record(path, commit, env, binaries, staging, *, stored, arithmetic):
     source = _worktree(commit)
     suite = _suite_root(source)
     build_record = binaries / "build.json"
     checkpoint_key = digest([
-        commit, env, tree_hash(suite), str(binaries),
+        commit, env, arithmetic, tree_hash(suite), str(binaries),
         file_hash(build_record) if build_record.is_file() else None,
         file_hash(path / "baseline.json") if stored else None,
     ])
     checkpoints = path / "recording" / checkpoint_key
-    config = {"binaries": str(binaries)}
+    config = {"binaries": str(binaries), "arithmetic": arithmetic}
     codegen_file = checkpoints / "codegen.json"
     if codegen_file.is_file():
         codegen = json.loads(codegen_file.read_text())
@@ -285,6 +286,8 @@ def _record(path, commit, env, binaries, staging, *, stored):
         codegen = _worker("codegen", config | {"preload_references": True}, source, staging, gpu=1)
         write_json(codegen_file, codegen)
         print(f"Bound {len(codegen['kernels'])} kernels in {codegen['wall_seconds']:.2f} s", flush=True)
+    if codegen.get("arithmetic") != arithmetic:
+        raise ValueError(f"baseline codegen must declare {arithmetic} arithmetic")
     if codegen["hardware"]["cuda_toolkit"] != env["cuda_toolkit"]:
         raise ValueError("GPU 1 codegen used a different CUDA toolkit")
     plan = codegen["plan"]
@@ -293,7 +296,7 @@ def _record(path, commit, env, binaries, staging, *, stored):
         file_hash(suite / "benchmarks" / name)
         for name in ("queries/validation.py", "expected_mismatches.py", "runner.py", "changed_worker.py")
     ])
-    previous = None if stored else _previous_baseline(path, commit, env)
+    previous = None if stored else _previous_baseline(path, commit, env, arithmetic)
     expected_inputs = {}
     preflight, drift_attempts = [], []
     phases = {"codegen": codegen["wall_seconds"]}
@@ -331,7 +334,7 @@ def _record(path, commit, env, binaries, staging, *, stored):
                 recording = checkpoints / f"incremental-{run_key}-{attempt}"
                 runs, issues = _timings(
                     source, staging, sengi_cases, binaries, RUNS_REQUIRED,
-                    lock_fd=lock_fd, anchor=previous["controls"], recording=recording,
+                    lock_fd=lock_fd, anchor=previous["controls"], recording=recording, arithmetic=arithmetic,
                     launches={cid: row["launches"] for cid, row in previous["cases"].items()},
                     references=_with_array_roots(inherited, previous_root),
                     refresh=refresh, expected_inputs=expected_inputs, warm_retry=bool(attempt),
@@ -355,7 +358,7 @@ def _record(path, commit, env, binaries, staging, *, stored):
                   f"{sum(map(len, refresh.values()))} reference measurements", flush=True)
             runs, _ = _timings(
                 source, staging, sengi_cases, binaries, RUNS_REQUIRED,
-                lock_fd=lock_fd, anchor=None, recording=recording,
+                lock_fd=lock_fd, anchor=None, recording=recording, arithmetic=arithmetic,
                 refresh=refresh, expected_inputs=expected_inputs,
             )
 
@@ -436,6 +439,10 @@ def _verdict(base, candidate):
         return "new"
     threshold = max(2 * base["mad_ms"], 0.03 * base["median_ms"])
     deltas = [value - base["median_ms"] for value in candidate["run_medians_ms"]]
+    if len(deltas) == 1:
+        if abs(deltas[0]) <= threshold:
+            return "inconclusive"
+        return "directionally faster" if deltas[0] < 0 else "directionally slower"
     if len(deltas) >= RUNS_REQUIRED and sum(d > threshold for d in deltas) >= RUNS_REQUIRED:
         return "regression"
     if all(d < -threshold for d in deltas):
@@ -490,7 +497,7 @@ def _show(record):
     summary = record["summary"]
     if summary["exit_status"] == INCONCLUSIVE:
         print(f"INCONCLUSIVE: GPU controls drifted after retry. Re-record main's baseline with "
-              f"`python -m benchmarks changed --record-baseline --base {record['base']}` "
+              f"`python -m benchmarks changed --record-baseline --base {record['base']} --arithmetic {record['arithmetic']}` "
               "in a main worktree using the same reference binaries.")
     print(f"{summary['changed_kernels']} changed/new/removed kernels, {summary['scoped_cases']} scoped cases")
     print("Wall time " + ", ".join(f"{phase} {seconds:.2f} s" for phase, seconds in record["wall_seconds"].items()))
@@ -522,11 +529,31 @@ def _row(case, current, base):
     return row
 
 
+def _inspect_case(location, case_id, arithmetic, binaries, staging):
+    folder = location / "inspection" / arithmetic / digest(case_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    snapshot = folder / "codegen.json"
+    started = monotonic()
+    with (folder / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if snapshot.is_file():
+            focused = json.loads(snapshot.read_text())
+        else:
+            focused = _worker("codegen", {"binaries": str(binaries), "arithmetic": arithmetic,
+                                          "case_id": case_id}, ROOT, staging, gpu=1)
+            if tree_hash() != location.parent.name:
+                raise ValueError("the candidate tree changed during inspection")
+            sass = subprocess.check_output([cuobjdump(), "--dump-sass", focused["cubin"]])
+            atomic_file(folder / "kernel.sass", lambda stream: stream.write(sass))
+            write_json(snapshot, focused)
+    return folder, focused | {"inspection_seconds": monotonic() - started}
+
+
 def main(args):
     started = monotonic()
-    if args.force_drift and (args.codegen_only or args.record_baseline):
+    if args.force_drift and (args.codegen_only or args.record_baseline or args.inspect is not None):
         raise ValueError("--force-drift requires candidate timing")
-    if args.scope_from and (args.codegen_only or args.record_baseline):
+    if args.scope_from and (args.codegen_only or args.record_baseline or args.inspect is not None):
         raise ValueError("--scope-from requires candidate timing")
     cache_defaults()
     import warp as wp
@@ -539,32 +566,52 @@ def main(args):
     baseline_env = {key: value for key, value in env.items() if key != "gpu1"}
     commit = (git("rev-parse", "--verify", f"{args.base}^{{commit}}")
               if args.base else git("merge-base", "HEAD", "main"))
-    if args.record_baseline and args.arithmetic != "fp32":
-        raise ValueError("the stored main baseline uses FP32")
     if args.record_baseline:
         git("merge-base", "--is-ancestor", commit, "main")
-    path = work_root() / "sengi-baselines" / commit
+    baseline_root = work_root() / "sengi-baselines"
+    if args.arithmetic != "fp32":
+        baseline_root /= args.arithmetic
+    path = baseline_root / commit
     manifest = path / "baseline.json"
     binaries = args.binaries.resolve()
     with TemporaryDirectory(prefix="sengi-changed-") as directory:
         staging = Path(directory)
+        case_id = args.inspect if args.inspect is not None else args.experiment
+        focused = None
+        if case_id is not None:
+            location = record_path(suite_env=env)
+            folder, focused = _inspect_case(location, case_id, args.arithmetic, binaries, staging)
+            if args.inspect is not None:
+                for kernel in focused["kernels"][focused["cases"][case_id]]:
+                    print("  ".join(f"{key}={kernel[key]}" for key in STATS))
+                print(f"SASS: {folder / 'kernel.sass'}")
+                print(f"Recorded {folder / 'codegen.json'}")
+                if args.output and args.output.resolve() != folder.resolve():
+                    write_json(args.output / "codegen.json", focused)
+                    shutil.copyfile(folder / "kernel.sass", args.output / "kernel.sass")
+                return 0
         if args.record_baseline:
             path.mkdir(parents=True, exist_ok=True)
             with (path / ".lock").open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
-                _record(path, commit, baseline_env, binaries, staging, stored=manifest.exists())
+                _record(path, commit, baseline_env, binaries, staging, stored=manifest.exists(), arithmetic=args.arithmetic)
             print(f"Baseline command wall time {monotonic() - started:.2f} s")
             return 0
         if not manifest.is_file():
-            raise ValueError(f"baseline {commit} is missing; use changed --record-baseline --base {commit}")
+            raise ValueError(f"{args.arithmetic} baseline {commit} is missing; use changed --record-baseline --base {commit} --arithmetic {args.arithmetic}")
         base = json.loads(manifest.read_text())
+        if base["codegen"].get("arithmetic") != args.arithmetic:
+            raise ValueError(f"baseline must declare {args.arithmetic} arithmetic: {manifest}")
         if base["schema"] != SCHEMA:
             raise ValueError(f"baseline format changed; re-record {commit} from a main worktree")
         if base["commit"] != commit or base["environment"] != baseline_env:
             raise ValueError(f"baseline does not match the commit, GPU UUID and environment: {manifest}")
         if not args.codegen_only and base.get("control_launches") != _control_launches():
             raise ValueError(f"baseline GPU controls use an old graph size; re-record {commit} from a main worktree")
-        suffix = f"codegen-{args.arithmetic}" if args.codegen_only else f"runs-{args.runs}-{args.arithmetic}"
+        runs = 1 if args.experiment is not None else RUNS_REQUIRED
+        suffix = f"codegen-{args.arithmetic}" if args.codegen_only else f"runs-{runs}-{args.arithmetic}"
+        if args.experiment is not None:
+            suffix += f"-case-{digest(args.experiment)}"
         if args.force_drift:
             suffix += "-forced-drift"
         scope_snapshot = None
@@ -572,13 +619,15 @@ def main(args):
             scope_snapshot = file_hash(args.scope_from)
             suffix += f"-scope-{scope_snapshot}"
         state = record_path(suite_env=env) / "changed" / commit / file_hash(manifest)
+        if focused is not None and state.parents[3].name != location.parent.name:
+            raise ValueError("the candidate tree changed after inspection")
         state.mkdir(parents=True, exist_ok=True)
         with (state / ".lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            return _compare(args, base, path, baseline_env, binaries, staging, started, state, suffix, scope_snapshot)
+            return _compare(args, base, path, baseline_env, binaries, staging, started, state, suffix, scope_snapshot, focused=focused)
 
 
-def _compare(args, base, path, baseline_env, binaries, staging, started, state, suffix, scope_snapshot):
+def _compare(args, base, path, baseline_env, binaries, staging, started, state, suffix, scope_snapshot, *, focused=None):
     commit = base["commit"]
     source_tree = state.parents[3].name
     ledger = state / suffix
@@ -600,7 +649,10 @@ def _compare(args, base, path, baseline_env, binaries, staging, started, state, 
             raise ValueError(f"the codegen scope snapshot does not declare {args.arithmetic} arithmetic")
 
     codegen_file = state / f"codegen-{args.arithmetic}.json"
-    if codegen_file.is_file():
+    if focused is not None:
+        current = focused
+        codegen_seconds = focused["inspection_seconds"]
+    elif codegen_file.is_file():
         current = json.loads(codegen_file.read_text())
         codegen_seconds = 0.0
     else:
@@ -611,7 +663,10 @@ def _compare(args, base, path, baseline_env, binaries, staging, started, state, 
         codegen_seconds = current["wall_seconds"]
     if current["hardware"]["cuda_toolkit"] != base["codegen"]["hardware"]["cuda_toolkit"]:
         raise ValueError("the candidate Warp CUDA toolkit differs from the baseline")
-    changes = _changes(base["codegen"], current)
+    comparison = base["codegen"]
+    if focused is not None:
+        comparison = {"kernels": {k: v for k, v in comparison["kernels"].items() if k in current["kernels"]}}
+    changes = _changes(comparison, current)
     if scope_snapshot and scope_base["hardware"] != current["hardware"]:
         raise ValueError("the codegen scope snapshot uses different hardware or CUDA")
     old_cases, old_kernels = scope_base["cases"], scope_base["kernels"]
@@ -622,6 +677,21 @@ def _compare(args, base, path, baseline_env, binaries, staging, started, state, 
         or cid not in old_cases
         or old_kernels[old_cases[cid]] != current["kernels"][kernel]
     }
+    if args.experiment is not None:
+        cid = args.experiment
+        if cid not in in_scope:
+            raise ValueError("experiment case is absent from the changed scope; inspect changed.json")
+        in_scope = {cid: in_scope[cid]}
+        # Baselines record aggregate worker time, including fixture setup. An
+        # incremental record with no timed cases supplies no per-case estimate.
+        estimated = base["wall_seconds"].get("control check", 0.0)
+        if base["retimed_cases"]:
+            estimated += base["timing_wall_seconds"] / (RUNS_REQUIRED * base["retimed_cases"])
+        row = base["cases"].get(cid)
+        if row:
+            estimated = max(estimated, 5 * row["median_ms"] * row["launches"] / 1000)
+        print(f"Experiment {cid} {in_scope[cid]['case']}, estimated {estimated:.1f} s "
+              "(baseline approximation), budget 300 s", flush=True)
     phases = {"codegen": codegen_seconds}
     attempts = []
     rows = []
@@ -637,7 +707,7 @@ def _compare(args, base, path, baseline_env, binaries, staging, started, state, 
             phase = monotonic()
             for attempt in range(2):
                 timing_runs, issues = _timings(
-                    ROOT, staging, in_scope, binaries, args.runs, lock_fd=lock_fd,
+                    ROOT, staging, in_scope, binaries, 1 if args.experiment is not None else RUNS_REQUIRED, lock_fd=lock_fd,
                     anchor=base["controls"], baseline_cases=base["cases"],
                     references=references, launches=launches, warm_retry=bool(attempt),
                     arithmetic=args.arithmetic,
