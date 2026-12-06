@@ -134,8 +134,10 @@ near-tie differently. Disc ray tangencies can therefore differ between
 first/any and count/all or across BVH layouts. Exact region counts can
 also differ with the BVH leaf size near a rounded contact. Directed box and pruning bounds remain independent of the
 choice. Sengi query modules enable Warp's CUDA `fast_math` in both modes.
-CUDA can flush subnormals. Ray crossings use unscaled arithmetic, and
-expressions outside finite binary32 range have no precision guarantee.
+CUDA can flush subnormals. Ray crossings and Euclidean triangle projection
+use unscaled arithmetic. For triangle projection, choose coordinates that
+keep the edge cross products, signed edge tests and squared plane normal
+in range. Expressions outside finite binary32 range have no precision guarantee.
 
 ## Query families
 

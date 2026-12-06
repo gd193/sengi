@@ -19,29 +19,24 @@ CUDA_CALLABLE inline wp::vec3 project_triangle(wp::vec3 p, wp::vec3 a, wp::vec3 
     const float extent_ab = triangle_extent<A>(ab), extent_bc = triangle_extent<A>(bc);
     const float extent_ca = triangle_extent<A>(ca);
     const float extent = wp::max(extent_ab, wp::max(extent_bc, extent_ca));
-    const auto scale = A::from_float(extent < 0x1p-22f || extent > 0x1p22f ? normalizing_scale(extent) : 1.0f);
-    const auto e0 = vector_scale<A>(ab, scale), e1 = vector_scale<A>(bc, scale), e2 = vector_scale<A>(ca, scale);
     const bool longest_ab = extent == extent_ab, longest_bc = extent == extent_bc;
     using Vector = decltype(vector_sub<A>(bv, av));
-    const auto first = longest_ab ? Vector(e1) : longest_bc ? Vector(e2) : Vector(e0);
-    const auto second = longest_ab ? Vector(e2) : longest_bc ? Vector(e0) : Vector(e1);
-    const auto n = A::cross3(first, second);
-    const float normal_extent = triangle_extent<A>(n);
+    const auto first = longest_ab ? Vector(bc) : longest_bc ? Vector(ca) : Vector(ab);
+    const auto second = longest_ab ? Vector(ca) : longest_bc ? Vector(ab) : Vector(bc);
+    const auto normal = A::cross3(first, second);
+    const float normal_extent = triangle_extent<A>(normal);
     if (normal_extent == 0.f) {
-        const auto d0 = A::dot3(e0, e0), d1 = A::dot3(e1, e1), d2 = A::dot3(e2, e2);
+        const auto d0 = A::dot3(ab, ab), d1 = A::dot3(bc, bc), d2 = A::dot3(ca, ca);
         // A collapsed triangle has the same hull as its longest edge.
         if (A::compare(d0, d1) >= 0 && A::compare(d0, d2) >= 0)
             return closest_segment<A>(p, a, b);
         return A::compare(d1, d2) >= 0 ? closest_segment<A>(p, b, c) : closest_segment<A>(p, c, a);
     }
-    const auto normal = vector_scale<A>(n, A::from_float(
-        normal_extent < 0x1p-22f || normal_extent > 0x1p22f ? normalizing_scale(normal_extent) : 1.0f));
-
     // The policy bounds the signed edge and plane projections on their
     // respective permanents. Retain the selected values for reconstruction.
-    const auto s0 = A::dot3(normal, A::cross3(e0, pa));
-    const auto s1 = A::dot3(normal, A::cross3(e1, pb));
-    const auto s2 = A::dot3(normal, A::cross3(e2, pc));
+    const auto s0 = A::dot3(normal, A::cross3(ab, pa));
+    const auto s1 = A::dot3(normal, A::cross3(bc, pb));
+    const auto s2 = A::dot3(normal, A::cross3(ca, pc));
     const auto zero = A::from_float(0.f);
     const bool outer0 = A::less(s0, zero), outer1 = A::less(s1, zero), outer2 = A::less(s2, zero);
     if (!(outer0 || outer1 || outer2)) {
@@ -59,11 +54,11 @@ CUDA_CALLABLE inline wp::vec3 project_triangle(wp::vec3 p, wp::vec3 a, wp::vec3 
 
     // Only an exterior edge with an interior line projection can contain
     // the minimizer. Otherwise the closest point is a vertex.
-    if (outer0 && A::less(zero, A::dot3(e0, pa)) && A::less(A::dot3(e0, pb), zero))
+    if (outer0 && A::less(zero, A::dot3(ab, pa)) && A::less(A::dot3(ab, pb), zero))
         return closest_segment<A>(p, a, b);
-    if (outer1 && A::less(zero, A::dot3(e1, pb)) && A::less(A::dot3(e1, pc), zero))
+    if (outer1 && A::less(zero, A::dot3(bc, pb)) && A::less(A::dot3(bc, pc), zero))
         return closest_segment<A>(p, b, c);
-    if (outer2 && A::less(zero, A::dot3(e2, pc)) && A::less(A::dot3(e2, pa), zero))
+    if (outer2 && A::less(zero, A::dot3(ca, pc)) && A::less(A::dot3(ca, pa), zero))
         return closest_segment<A>(p, c, a);
     const auto a2 = A::dot3(pa, pa), b2 = A::dot3(pb, pb), c2 = A::dot3(pc, pc);
     if (A::compare(a2, b2) <= 0 && A::compare(a2, c2) <= 0)
