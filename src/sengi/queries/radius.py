@@ -110,8 +110,7 @@ def _make_radius(primitive, arithmetic, ops, predicate, mode, accumulator, stack
     if not 1 <= stack_capacity <= STACK_CAPACITY or not 1 <= block_dim <= 1024:
         raise ValueError("invalid stack capacity or block dimension")
     Query, Geometry = ops.query_type, primitive.data_type
-    Context = make_struct("RadiusContext", {"query": Query, "geometry": Geometry,
-                                           "initial": wp.float32})
+    Context = make_struct("RadiusContext", {"query": Query, "geometry": Geometry})
     if mode == "accumulate":
         State = accumulator.state_type
     else:
@@ -193,7 +192,7 @@ def _make_radius(primitive, arithmetic, ops, predicate, mode, accumulator, stack
             state = wp.static(accumulator.initialize)(query, score_cap)
             state.limit = wp.min(score_cap, 3.4028234e38)
             state.matched = False
-            ctx = Context(query, geometry, score_cap)
+            ctx = Context(query, geometry)
             wp.static(walk)(tree, ctx, state)
             if state.failed:
                 return wp.static(accumulator.finish)(state), -1
@@ -208,7 +207,7 @@ def _make_radius(primitive, arithmetic, ops, predicate, mode, accumulator, stack
                 return 0, -1
             state = State()
             state.limit = wp.min(score_cap, 3.4028234e38)
-            ctx = Context(query, geometry, score_cap)
+            ctx = Context(query, geometry)
             wp.static(walk)(tree, ctx, state)
             if state.failed:
                 return 0, -1

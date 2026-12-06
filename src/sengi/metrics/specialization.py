@@ -142,10 +142,7 @@ def metric_functions(primitive, ops, Context, State):
                upper: wp.vec3, state: wp.ref[State]):
         score = wp.static(node_bound)(ctx.query, lower, upper)
         eligible = score <= state.limit
-        if wp.static(node_test is None):
-            if node == 0 and score == wp.inf and ctx.initial > state.limit:
-                state.failed = True
-        else:
+        if wp.static(node_test is not None):
             if eligible:
                 score, eligible = wp.static(node_test)(ctx.query, tree, ctx.geometry, node, state.limit, score)
         return score, eligible, False

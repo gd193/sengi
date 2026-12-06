@@ -91,7 +91,7 @@ def _make_nearest(primitive, arithmetic, ops, *, predicate=None,
     if not 1 <= stack_capacity <= STACK_CAPACITY or not 1 <= block_dim <= 1024:
         raise ValueError("invalid stack capacity or block dimension")
     Query, Point, Geometry = ops.query_type, primitive.space.point_type, primitive.data_type
-    Context = make_struct("NearestContext", {"query": Query, "geometry": Geometry, "initial": wp.float32})
+    Context = make_struct("NearestContext", {"query": Query, "geometry": Geometry})
     state_fields = {"limit": wp.float32, "failed": wp.bool, "stop": wp.bool,
                     "index": wp.int32, "candidate": ops.candidate_type}
     retain_item = result_policy is not None and result_policy.consumes_item
@@ -151,11 +151,11 @@ def _make_nearest(primitive, arithmetic, ops, *, predicate=None,
             ctx = Context()
             ctx.query = query
             ctx.geometry = geometry
-            ctx.initial = wp.static(ops.to_score)(cap)
-            if not (ctx.initial >= 0.0):
+            score_cap = wp.static(ops.to_score)(cap)
+            if not (score_cap >= 0.0):
                 return result, -1
             state = State()
-            state.limit = wp.min(ctx.initial, 3.4028234e38)
+            state.limit = wp.min(score_cap, 3.4028234e38)
             state.index = -1
             wp.static(walk)(tree, ctx, state)
             if state.failed:
@@ -185,11 +185,11 @@ def _make_nearest(primitive, arithmetic, ops, *, predicate=None,
         ctx = Context()
         ctx.query = query
         ctx.geometry = geometry
-        ctx.initial = wp.static(ops.to_score)(cap)
-        if not (ctx.initial >= 0.0):
+        score_cap = wp.static(ops.to_score)(cap)
+        if not (score_cap >= 0.0):
             return Point(0.0), wp.inf, -1, -1
         state = State()
-        state.limit = wp.min(ctx.initial, 3.4028234e38)
+        state.limit = wp.min(score_cap, 3.4028234e38)
         state.index = -1
         wp.static(walk)(tree, ctx, state)
         if state.failed:

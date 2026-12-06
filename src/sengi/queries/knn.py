@@ -131,7 +131,7 @@ def _make_knn(primitive, arithmetic, k, ops, *, predicate=None,
     Candidates = candidates.storage
     add, limit, sort, get_count = candidates.add, candidates.limit, candidates.sort, candidates.count
     Output = result_policy.result_type if result_policy is not None else Point if return_points else wp.int32
-    Context = make_struct("KnnContext", {"query": Query, "geometry": Geometry, "initial": wp.float32})
+    Context = make_struct("KnnContext", {"query": Query, "geometry": Geometry})
     State = make_struct("KnnState", {"limit": wp.float32, "failed": wp.bool, "stop": wp.bool,
                                  "candidates": Candidates})
 
@@ -190,10 +190,10 @@ def _make_knn(primitive, arithmetic, k, ops, *, predicate=None,
         ctx = Context()
         ctx.query = query
         ctx.geometry = geometry
-        ctx.initial = wp.static(ops.to_score)(cap)
+        score_cap = wp.static(ops.to_score)(cap)
         state = State()
-        state.limit = wp.min(ctx.initial, 3.4028234e38)
-        if not wp.static(ops.valid)(query) or not (cap >= 0.0) or not (ctx.initial >= 0.0):
+        state.limit = wp.min(score_cap, 3.4028234e38)
+        if not wp.static(ops.valid)(query) or not (cap >= 0.0) or not (score_cap >= 0.0):
             state.failed = True
         else:
             wp.static(walk)(tree, ctx, state)

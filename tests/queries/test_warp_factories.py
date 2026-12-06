@@ -447,10 +447,6 @@ def test_ray_cap_rejects_children_outside_padded_slabs(mode, one_hit):
 
 def test_warp_factory_numeric_and_stack_failures():
     primitive = Points3()
-    single = bvh.build(primitive, primitive.data([[0., 0, 0]]))
-    nearest = bind_nearest(single.spec, Euclidean())
-    assert int(nearest(single.data, jnp.array([1.e30, 0, 0]))[3]) == -1
-    assert int(nearest(single.data, jnp.array([1.e30, 0, 0]), .5)[3]) == 0
     rng = np.random.default_rng(4)
     large = bvh.build(primitive, primitive.data(rng.normal(size=(83, 3))))
     limited = bind_nearest(large.spec, Euclidean(), stack_capacity=1)

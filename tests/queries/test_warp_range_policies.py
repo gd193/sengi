@@ -160,22 +160,17 @@ def test_radius_count_preserves_node_admission_on_both_entry_points(primitive, m
     np.testing.assert_array_equal(_radius_count_device(query, index.data, points, caps), expected)
 
 
-def test_packed_count_distinguishes_unbounded_root_overflow_from_a_miss():
+def test_packed_count_prunes_infinite_bound_for_closed_and_unbounded_caps():
     @wp.func
-    def overflow_score(query: wp.vec3, item: PointItem3):
-        return item.a, wp.inf
-
-    @wp.func
-    def overflow_bound(query: wp.vec3, lower: wp.vec3, upper: wp.vec3):
+    def excluded(query: wp.vec3, lower: wp.vec3, upper: wp.vec3):
         return wp.inf
 
     primitive = Points3()
-    index = bvh.build(primitive, primitive.data([[2.**100, 0., 0.]]))
-    metric = NearestCallbacks(overflow_score, overflow_bound)
-    count = bind_radius(index.spec, metric, mode="count")
+    index = bvh.build(primitive, primitive.data([[0., 0., 0.]]))
+    count = bind_radius(index.spec, NearestCallbacks(score, excluded), mode="count")
     values, statuses = jax.jit(count)(index.data, np.zeros((2, 3), np.float32), [4., np.inf])
     np.testing.assert_array_equal(values, [0, 0])
-    np.testing.assert_array_equal(statuses, [0, -1])
+    np.testing.assert_array_equal(statuses, [0, 0])
 
 
 def test_traversal_validation():

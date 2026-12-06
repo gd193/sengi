@@ -220,17 +220,6 @@ def test_raw_score_k1_matches_nearest_and_closed_cap():
     assert_result((result[0], *result[2:]), (np.array([4., 4., np.inf]), 2, 1))
 
 
-def test_euclidean_numerical_overflow_matches_nearest_validity():
-    primitive = Points3()
-    index = bvh.build(primitive, primitive.data([[0., 0, 0]]))
-    query = bind_knn(index.spec, 2, Euclidean())
-    for cap, status in [(np.inf, -1), (.5, 0)]:
-        result = query(index.data, jnp.array([1.e30, 0, 0]), cap)
-        assert int(result[3]) == status and int(result[2]) == 0
-        assert np.isposinf(result[0]).all()
-        np.testing.assert_array_equal(result[1], -1)
-
-
 @pytest.mark.parametrize("return_points", [False, True])
 def test_custom_scalar_query_policy(return_points):
     from dataclasses import dataclass, replace

@@ -299,18 +299,18 @@ def slot_evaluator(Query, Geometry, load, evaluate_item):
 
 def projected_euclidean(space, Geometry, load, closest, *, arithmetic: Arithmetic = FP32, native=None):
     """Adapt a point projection to the ordinary Euclidean score sequence."""
-    headers = merge_native_headers(resolve_native_headers(space), native, NAN_HEADERS, POINT_OPERATIONS_HEADERS)
-    return _projected_euclidean(space, Geometry, load, closest, headers, arithmetic, None)
+    headers = merge_native_headers(resolve_native_headers(space), native, POINT_OPERATIONS_HEADERS)
+    return _projected_euclidean(space, Geometry, load, closest, headers, arithmetic, (ItemCull(_euclidean_cull_limit),))
 
 
-def point_euclidean(space, Geometry, load, closest, bounds, *, arithmetic: Arithmetic = FP32):
-    """Score singleton items directly, using their bounds only on score overflow."""
-    headers = merge_native_headers(resolve_native_headers(space), NAN_HEADERS, POINT_OPERATIONS_HEADERS)
-    return _projected_euclidean(space, Geometry, load, closest, headers, arithmetic, bounds)
+def point_euclidean(space, Geometry, load, closest, *, arithmetic: Arithmetic = FP32):
+    """Score singleton items directly without an item box test."""
+    headers = merge_native_headers(resolve_native_headers(space), POINT_OPERATIONS_HEADERS)
+    return _projected_euclidean(space, Geometry, load, closest, headers, arithmetic, ())
 
 
 @lru_cache(maxsize=None)
-def _projected_euclidean(space, Geometry, load, closest, headers, arithmetic, point_bounds):
+def _projected_euclidean(space, Geometry, load, closest, headers, arithmetic, item_cull):
     Point = space.point_type
     node_bound = space.conservative_box_score
 
@@ -322,21 +322,11 @@ def _projected_euclidean(space, Geometry, load, closest, headers, arithmetic, po
         point = wp.static(closest)(query, item)
         # The projection is inside the primitive bounds. The score's
         # operations preserve the directed box lower bound in both modes.
-        score = squared_distance(query, point)
-        if score < wp.inf:
-            return point, score
-        if wp.static(point_bounds is not None):
-            # A point score already did all of the work of the singleton
-            # box test. Use the bound on overflow to preserve rejection
-            # of an out-of-range item before signaling score failure.
-            lo, hi = wp.static(point_bounds)(item)
-            if wp.static(node_bound)(query, lo, hi) > _euclidean_cull_limit(query, limit):
-                return point, -1.0
-        return point, quiet_nan()
+        return point, squared_distance(query, point)
 
     return EuclideanOps(Point, node_bound, slot_evaluator(Point, Geometry, load, evaluate_item),
                         evaluate_item, point_finalizer(Point, Geometry, Point),
-                        item_cull=() if point_bounds is not None else (ItemCull(_euclidean_cull_limit),),
+                        item_cull=item_cull,
                         native=headers)
 
 

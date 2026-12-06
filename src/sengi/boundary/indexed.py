@@ -189,7 +189,7 @@ def _bind_feature(space: SpaceSpec[P], edge_feature: bool) -> _FeatureBinding[P]
             position, _ = endpoints(item)
             return position
 
-        return point_euclidean(space, SilhouetteMeta, load, point, bounds, arithmetic=arithmetic)
+        return point_euclidean(space, SilhouetteMeta, load, point, arithmetic=arithmetic)
 
     @wp.func
     def sides(item: SilhouetteFeature):
