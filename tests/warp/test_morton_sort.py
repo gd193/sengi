@@ -69,10 +69,12 @@ def test_exact_interleaving(space, device):
     ])
     lower = _points(space, np.zeros((1, dim), np.float32), device)
     upper = _points(space, np.full((1, dim), cells, np.float32), device)
-    keys = sort.morton_keys_device(space, _points(space, coordinates.astype(np.float32), device),
-                                   lower, upper).numpy()
-    np.testing.assert_array_equal(keys, _interleave(coordinates, axis_bits))
+    points = np.vstack((coordinates.astype(np.float32), np.full((1, dim), -1.0, np.float32),
+                        np.full((1, dim), cells, np.float32)))
+    keys = sort.morton_keys_device(space, _points(space, points, device), lower, upper).numpy()
+    np.testing.assert_array_equal(keys[:-2], _interleave(coordinates, axis_bits))
     assert keys[1] == (1 << space.morton_bits) - 1
+    np.testing.assert_array_equal(keys[-2:], keys[:2])
 
 
 @pytest.mark.parametrize("device_name", ["cpu", "cuda:0"])
@@ -112,13 +114,27 @@ def test_quantization_rounding_compounds_near_box_edge(space, max_error, device)
 
 def test_scale_rounding_near_top_2d_cells(device):
     space = Space2()
+    axis_bits = space.morton_bits // space.dimension
+    lower = np.zeros((1, 2), np.float32)
     upper = np.array([[8.471026907427538e-26, 2.4772251094873354e-07]], np.float32)
     points = np.array([[8.345263990207842e-26, 2.4361003170270124e-07]], np.float32)
-    lower = _points(space, np.zeros_like(upper), device)
-    keys = sort.morton_keys_device(space, _points(space, points, device), lower,
+    keys = sort.morton_keys_device(space, _points(space, points, device), _points(space, lower, device),
                                    _points(space, upper, device)).numpy()
-    expected = (points * (np.float32(2**24) / upper)).astype(np.int64)
-    np.testing.assert_array_less(np.abs(_unpack(keys, 2, 24) - expected), 2)
+    expected = _exact_cells(points, lower[0], upper[0], axis_bits)
+    np.testing.assert_array_less(np.abs(_unpack(keys, 2, axis_bits) - expected), 5)
+
+
+def test_quantization_with_large_normal_span(space, device):
+    dim = space.dimension
+    axis_bits = space.morton_bits // dim
+    lower = np.zeros((1, dim), np.float32)
+    upper = np.full((1, dim), 2.**127, np.float32)
+    points = upper * np.float32(0.5)
+    keys = sort.morton_keys_device(space, _points(space, points, device), _points(space, lower, device),
+                                   _points(space, upper, device)).numpy()
+    expected = _exact_cells(points, lower[0], upper[0], axis_bits)
+    max_error = 4 if dim == 2 else 1
+    np.testing.assert_array_less(np.abs(_unpack(keys, dim, axis_bits) - expected), max_error + 1)
 
 
 @pytest.mark.parametrize("begin_bit,end_bit", [(0, 48), (0, 63), (2, 5), (8, 8), (0, 64)])

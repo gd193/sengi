@@ -21,7 +21,7 @@ def cuda():
     return wp.get_device("cuda:0")
 
 
-def run_gpu(cuda, expression, inputs, count=32, *, fast_math=False):
+def run_gpu(cuda, expression, inputs, count=32, *, fast_math=True):
     inputs = wp.array(np.ascontiguousarray(inputs, dtype=np.float32), device=cuda)
     output = wp.empty((inputs.shape[0], 6), dtype=wp.float32, device=cuda)
     kernel = operation_kernel(expression, fast_math=fast_math)
@@ -142,7 +142,7 @@ def pair_inputs():
 
 @pytest.mark.parametrize("name", [
     "from_float", "normalize", "sign", "compare_float", "compare_pair",
-    "add_float", "add_pair", "sub_pair", "mul_float", "mul_pair", "div_float", "div_pair", "sqrt",
+    "add_float", "add_pair", "sub_pair", "mul_float", "mul_pair", "div_float", "div_pair",
     "round_nearest", "round_down", "round_up", "lower_enclosure", "upper_enclosure",
     "relative_error_enclosure",
 ])
@@ -151,9 +151,6 @@ def test_double_word_operations(cuda, name):
              "sub_pair": 3*U**2+13*U**3, "mul_float": 2*U**2, "mul_pair": 5*U**2,
              "div_float": 3*U**2, "div_pair": 14*U**2}
     rows = pair_inputs()
-    if name == "sqrt":
-        rows[:, :2] *= np.where(rows[:, :1] < 0, -1, 1)
-        rows = np.vstack((rows, [[2**-102, 0, 1, 0], [2**-101, 2**-128, 1, 0]]))
     if name.endswith("_enclosure"):
         rows[:, 2] = abs(rows[:, 2])
     if name == "relative_error_enclosure":
@@ -171,10 +168,6 @@ def test_double_word_operations(cuda, name):
         elif name == "sign" or name.startswith("compare"):
             difference = x if name == "sign" else x-b if name == "compare_float" else x-y
             assert words[0] == (difference > 0) - (difference < 0)
-        elif name == "sqrt":
-            value = check_pair(words)
-            radius = Fraction(25, 8)*U**2
-            assert (1-radius)**2*x <= value**2 <= (1+radius)**2*x
         elif name.startswith("round_"):
             assert int(words[0].view(np.uint32)) & 0x7fffffff == binary32(x, name[6:]) & 0x7fffffff
             if words[0]:
@@ -197,6 +190,22 @@ def test_double_word_operations(cuda, name):
             else:
                 expected = x/rhs
             assert abs(check_pair(words) - expected) <= bound[name]*abs(expected)
+
+
+@pytest.mark.parametrize("fast_math", [True, False], ids=["normal", "subnormal-residuals"])
+def test_double_word_sqrt(cuda, fast_math):
+    if fast_math:
+        rows = pair_inputs()
+        rows[:, :2] *= np.where(rows[:, :1] < 0, -1, 1)
+    else:
+        # CUDA fast math may flush the subnormal tail and residual.
+        rows = np.array([[2**-102, 0, 1, 0], [2**-101, 2**-128, 1, 0]], dtype=np.float32)
+    result = run_gpu(cuda, OPS["sqrt"].cfp32, rows, fast_math=fast_math)
+    radius = Fraction(25, 8)*U**2
+    for (a, t, _, _), words in zip(rows, result[:, :2], strict=True):
+        x = fraction(a) + fraction(t)
+        value = check_pair(words)
+        assert (1-radius)**2*x <= value**2 <= (1+radius)**2*x
 
 
 def test_pair_multiplication_omits_low_word_product(cuda):
@@ -316,7 +325,11 @@ def test_normal_arithmetic_is_identical_under_fast_math(cuda, name):
     if name == "orient3d":
         rows = bit_samples(np.random.default_rng(59), (128, 12), -9, 9)
     expr = OPS[name].cfp32
-    expected = run_gpu(cuda, expr, rows)
+    precise = operation_kernel(expr, fast_math=False)
+    fast = operation_kernel(expr, fast_math=True)
+    assert wp.get_module_options(precise.module)["fast_math"] is False
+    assert wp.get_module_options(fast.module)["fast_math"] is True
+    expected = run_gpu(cuda, expr, rows, fast_math=False)
     np.testing.assert_array_equal(run_gpu(cuda, expr, rows, fast_math=True), expected)
 
 

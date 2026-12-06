@@ -90,8 +90,8 @@ def test_precision_headers_device_link(cuda, tmp_path):
 
 @pytest.mark.parametrize("op", SCALAR, ids=lambda op: op.name)
 def test_fp32_matches_handwritten_sass(cuda, op):
-    policy, = _report(cuda, operation_kernel(op.fp32))
-    scalar, = _report(cuda, operation_kernel(op.twin))
+    policy, = _report(cuda, operation_kernel(op.fp32, fast_math=True))
+    scalar, = _report(cuda, operation_kernel(op.twin, fast_math=True))
     assert policy["sass"] == scalar["sass"]
     assert policy["registers"] == scalar["registers"]
     assert policy["stack_bytes"] == scalar["stack_bytes"] == 0
@@ -100,7 +100,7 @@ def test_fp32_matches_handwritten_sass(cuda, op):
 @pytest.mark.parametrize("op", OPERATIONS, ids=lambda op: op.name)
 def test_arithmetic_has_no_fp64_or_local_storage(cuda, op):
     for policy in ("Fp32", "Cfp32"):
-        report = _report(cuda, operation_kernel(op.expression(policy)))
+        report = _report(cuda, operation_kernel(op.expression(policy), fast_math=True))
         _assert_binary32(report)
         for entry in report:
             assert entry["stack_bytes"] == entry["spill_bytes"] == 0
@@ -118,7 +118,9 @@ def test_ops_codegen_ledger_hit_loads_all_modules(cuda, tmp_path, monkeypatch):
 
     assert ops.run(args) == 0
     report = (args.output / "ops.json").read_text()
-    rows = json.loads(report)["rows"]
+    data = json.loads(report)
+    assert data["config"]["fast_math"] is True
+    rows = data["rows"]
     sums = [row for row in rows if row["operation"] == empty_sum.name]
     assert len(sums) == 4
     assert all(row["timing_status"] == "not_applicable" for row in sums)
@@ -135,6 +137,7 @@ def test_ops_codegen_ledger_hit_loads_all_modules(cuda, tmp_path, monkeypatch):
     assert ops.run(args) == 0
     assert (args.output / "ops.json").read_text() == report
     expressions = (op.fp32, op.cfp32, empty_sum.fp32, empty_sum.cfp32)
-    expected = {operation_kernel(expr).module for expr in expressions}
+    expected = {operation_kernel(expr, fast_math=True).module for expr in expressions}
     expected.update(chain_kernel(expr, chains).module for expr in expressions for chains in (1, 4))
     assert set(modules) == expected
+    assert all(wp.get_module_options(module)["fast_math"] is True for module in modules)

@@ -13,7 +13,7 @@ import warp as wp
 from benchmarks.codegen import cuobjdump, inspect_cubin, kernel_cubin
 from benchmarks.gpu import gpu_environment, timing_queue
 from benchmarks.ledger import environment, record_path
-from benchmarks.ops_kernels import OPERATIONS, Operation, chain_kernel, operation_kernel
+from benchmarks.ops_kernels import OPERATIONS, OPS_FAST_MATH, Operation, chain_kernel, operation_kernel
 from benchmarks.results import atomic_file, digest, file_hash, write_json
 from benchmarks.timing import Launch, measure
 
@@ -86,7 +86,8 @@ def _run(args):
     environment_data["cuda_toolkit"] = list(wp.get_cuda_toolkit_version())
     environment_data["cuobjdump_sha256"] = file_hash(Path(cuobjdump()))
     config = dict(select=args.select, launches=args.launches, repeats=args.repeats,
-                  warmups=args.warmups, codegen_only=args.codegen_only, block_dim=BLOCK_DIM)
+                  warmups=args.warmups, codegen_only=args.codegen_only, block_dim=BLOCK_DIM,
+                  fast_math=OPS_FAST_MATH)
     record = record_path(suite_env=environment_data) / "ops" / f"{digest(config)}.json"
     output = Path(args.output)
     cached = json.loads(record.read_text()) if record.is_file() else None
@@ -114,7 +115,7 @@ def _run(args):
     for op in operations:
         for policy in POLICIES:
             expression = op.expression(policy)
-            operation = operation_kernel(expression)
+            operation = operation_kernel(expression, fast_math=OPS_FAST_MATH)
             prepare(operation)
             for workload, (chains, threads, steps) in WORKLOADS.items():
                 kernel = chain_kernel(expression, chains)

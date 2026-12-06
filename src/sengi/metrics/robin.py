@@ -428,9 +428,7 @@ def _planar_curve_robin(geometry, primitive, nearest, coarse, cone, arithmetic):
         distance2 = wp.clamp(stationary2, box2, far2)
         if not (distance2 > 0.0 and wp.isfinite(stationary2)):
             return box2, best, True, True
-        # Limit the lower-bound exponent before exp can overflow. The power
-        # and the inward score rounding both stay below the true objective.
-        exponent = wp.min(80.0, (stationary2/distance2)*0.999999)
+        exponent = (stationary2/distance2)*0.999999
         bound = (distance2*0.999996)*wp.exp(exponent)
         score = wp.max(box2, bound)
         # A positive cone height excludes opposite signs at every feature.

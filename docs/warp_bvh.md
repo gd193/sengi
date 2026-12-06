@@ -316,8 +316,11 @@ As with the Euclidean projection, displacements below one epsilon times
 the input coordinate magnitude may be unresolved. Conservative factors
 apply to traversal bounds.
 
-The calculation requires finite float32 squared distances, including the
-farthest endpoint or vertex of a tested element. The precision target excludes
+Callers must choose coordinates and coefficients that keep intermediate
+results in range. For planar curves this includes the unscaled float32
+exponential, even when the final radius would fit. The calculation also
+requires finite float32 squared distances, including the farthest endpoint
+or vertex of a tested element. The precision target excludes
 extreme inputs, including underflow of squared separations, coefficient products,
 or the height-to-coefficient ratio, overflow of squared distances, and
 far-endpoint denominators arbitrarily close to zero.

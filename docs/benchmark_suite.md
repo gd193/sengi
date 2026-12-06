@@ -187,10 +187,12 @@ keys per second. The command also records the results in the suite ledger.
 ## Native precision operations
 
 The standalone microbenchmark exercises the CUDA headers in
-`sengi.util.precision.FP32.native` and `CFP32.native`. It compiles each specialization on physical
-GPU 1 into the shared Warp cache and measures it on physical GPU 0 under the
-same timing lock as `benchmarks changed`. The GPU 1 command also restores
-missing cubins when it reuses a saved code-generation report.
+`sengi.util.precision.FP32.native` and `CFP32.native`. It uses the query kernels'
+CUDA fast-math setting for standalone code generation and timed chains in both
+arithmetic modes, and records the setting in the JSON configuration. It compiles
+each specialization on physical GPU 1 into the shared Warp cache and measures it
+on physical GPU 0 under the same timing lock as `benchmarks changed`. The GPU 1
+command also restores missing cubins when it reuses a saved code-generation report.
 
 ```bash
 CUDA_VISIBLE_DEVICES=1 python -m benchmarks ops --codegen-only --output /work/ops-build

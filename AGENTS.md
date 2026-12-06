@@ -410,6 +410,10 @@ operations. Let the compiler contract multiply-adds and use its fast
 reciprocal and square-root paths. Keep compensation inside the selected
 CFP32 implementation.
 
+Callers are responsible for keeping intermediate values in the supported
+floating-point range. Document that range and evaluate the formula directly.
+Do not add fallback paths to recover from underflow or overflow.
+
 Never add directed rounding, float bit manipulation, `nextafter` steps,
 epsilon padding, or higher-precision recomputation to make standard FP32
 agree with a reference at a rounding boundary. Existing shared conservative
@@ -637,6 +641,12 @@ Close ordinary FP32 noise during triage. Last-bit differences in reported
 coordinates, either winner of a tie, and changes of side at a numerically
 ambiguous contact are expected under fast math. Reviewers and implementers
 should neither derive error intervals nor change arithmetic to resolve them.
+
+NumPy evaluates its own sequence of rounded operations. If a test rejects
+valid GPU results because it requires agreement with that sequence, keep
+the input and change the assertion to exercise the documented behavior.
+For example, check Morton quantization on the decoded coordinates against
+the allowed cell displacement. Check bit interleaving exactly on known cells.
 
 Assign a fix when a concrete input demonstrates a violated query rule or a
 wrong result on well-separated geometry. For example, rejecting an equal

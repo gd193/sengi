@@ -416,18 +416,10 @@ SENGI_PRECISION_INLINE float rounded_angle(V opposite, V adjacent) {
     return atan2f(round_value<Round::nearest>(opposite), round_value<Round::nearest>(adjacent));
 }
 
-// The transcendental evaluation is binary32. Compose its implementation
-// error with the rounding of the selected exponent and scale. Split large
-// exponents so intermediate exp does not overflow a representable product.
+// Evaluate the exponential in binary32 and the product in the selected arithmetic.
 template <typename A, typename V>
 SENGI_PRECISION_INLINE float rounded_scaled_exp(V scale, V exponent) {
     const float power = round_value<Round::nearest>(exponent);
-    if (power > 192.0f)
-        return INFINITY;
-    if (power > 80.0f) {
-        const auto piece = A::from_float(expf(precision_detail::fdiv_rn(power, 3.0f)));
-        return round_value<Round::nearest>(A::mul(A::mul(A::mul(scale, piece), piece), piece));
-    }
     return round_value<Round::nearest>(A::mul(scale, A::from_float(expf(power))));
 }
 

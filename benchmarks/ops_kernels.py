@@ -8,6 +8,9 @@ import warp as wp
 from sengi.util.precision import FP32
 
 
+OPS_FAST_MATH = True
+
+
 @dataclass(frozen=True)
 class Operation:
     group: str
@@ -197,8 +200,13 @@ STORE = """
 """
 
 
+def _module_options(*, fast_math):
+    return {"cuda_output": "cubin", "fast_math": fast_math,
+            "extra_build_options": FP32.native.to_build_options()}
+
+
 @lru_cache(maxsize=None)
-def operation_kernel(expression, *, fast_math=False):
+def operation_kernel(expression, *, fast_math):
     """Compile one operation per thread with all result words observable."""
     snippet = PACK + "const auto* v = wp::address(inputs, tid, 0);\n" + STORE.replace("EXPRESSION", expression)
 
@@ -206,12 +214,11 @@ def operation_kernel(expression, *, fast_math=False):
     def evaluate(inputs: wp.array2d(dtype=wp.float32), output: wp.array2d(dtype=wp.float32),
                  tid: int, count: int): ...
 
-    @wp.kernel(module="unique", enable_backward=False)
+    @wp.kernel(module="unique", enable_backward=False, module_options=_module_options(fast_math=fast_math))
     def operation(inputs: wp.array2d(dtype=wp.float32), count: int,
                   output: wp.array2d(dtype=wp.float32)):
         evaluate(inputs, output, wp.tid(), count)
 
-    configure(operation, fast_math=fast_math)
     return operation
 
 
@@ -238,15 +245,9 @@ def chain_kernel(expression, chains):
     def evaluate(inputs: wp.array3d(dtype=wp.float32), output: wp.array2d(dtype=wp.uint32),
                  tid: int, steps: int, count: int): ...
 
-    @wp.kernel(module="unique", enable_backward=False)
+    @wp.kernel(module="unique", enable_backward=False, module_options=_module_options(fast_math=OPS_FAST_MATH))
     def chain(inputs: wp.array3d(dtype=wp.float32), steps: int, count: int,
               output: wp.array2d(dtype=wp.uint32)):
         evaluate(inputs, output, wp.tid(), steps, count)
 
-    configure(chain)
     return chain
-
-
-def configure(kernel, *, fast_math=False):
-    wp.set_module_options({"cuda_output": "cubin", "fast_math": fast_math,
-                           "extra_build_options": FP32.native.to_build_options()}, module=kernel.module)
