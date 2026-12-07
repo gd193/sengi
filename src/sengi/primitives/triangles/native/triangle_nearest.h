@@ -5,12 +5,6 @@
 namespace bvh {
 
 template <typename A>
-CUDA_CALLABLE inline wp::vec3 bounded_triangle_projection(
-    wp::vec3 query, wp::vec3 a, wp::vec3 b, wp::vec3 c, const wp::vec3 &lower, const wp::vec3 &upper) {
-    return wp::min(wp::max(project_triangle<A>(query, a, b, c), lower), upper);
-}
-
-template <typename A>
 CUDA_CALLABLE inline wp::vec4 triangle_nearest_candidate(wp::vec3 query, wp::vec3 a,
                                                           wp::vec3 b, wp::vec3 c,
                                                           float limit) {

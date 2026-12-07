@@ -75,15 +75,15 @@ def _make_walk(Context, State, bounds, visit, stack_capacity, near_first, packed
                     if wp.static(indexed_bounds):
                         if state.stop:
                             return
-                    if not (accept_a or accept_b):
+                    if not wp.where(accept_a, True, accept_b):
                         if wp.static(packed_nodes):
                             # Dead ends reconverge before visiting leaves on CUDA.
                             current = wp.uint64(0)
                         break
                     swap = not accept_a
                     if wp.static(near_first):
-                        swap = swap or (accept_b and b < a)
-                    if accept_a and accept_b:
+                        swap = wp.where(swap, True, wp.where(accept_b, b < a, False))
+                    if wp.where(accept_a, accept_b, False):
                         if size == wp.static(stack_capacity):
                             state.failed = True
                             return

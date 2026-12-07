@@ -11,7 +11,7 @@ CUDA_CALLABLE inline float triangle_extent(PrecisionVec3<V> value) {
 // Pick the outgoing edges around the shortest corner to reduce
 // cancellation in the plane normal of a thin triangle.
 template <typename A>
-CUDA_CALLABLE inline wp::vec3 project_triangle(wp::vec3 p, wp::vec3 a, wp::vec3 b, wp::vec3 c) {
+CUDA_CALLABLE inline wp::vec3 bounded_triangle_projection(wp::vec3 p, wp::vec3 a, wp::vec3 b, wp::vec3 c, const wp::vec3 &lower, const wp::vec3 &upper) {
     const auto q = lift3<A>(p);
     const auto av = lift3<A>(a), bv = lift3<A>(b), cv = lift3<A>(c);
     const auto ab = vector_sub<A>(bv, av), bc = vector_sub<A>(cv, bv), ca = vector_sub<A>(av, cv);
@@ -45,11 +45,11 @@ CUDA_CALLABLE inline wp::vec3 project_triangle(wp::vec3 p, wp::vec3 a, wp::vec3 
             // large distances when the query lies far from the face.
             const auto sum = A::add(A::add(s0, s1), s2);
             if (A::less(zero, sum))
-                return round_vector<wp::vec3>(vector_madd<A>(
-                    A::div(s0, sum), vector_sub<A>(cv, av), vector_madd<A>(A::div(s2, sum), ab, av)));
+                return wp::min(wp::max(round_vector<wp::vec3>(vector_madd<A>(
+                    A::div(s0, sum), vector_sub<A>(cv, av), vector_madd<A>(A::div(s2, sum), ab, av))), lower), upper);
         }
         const auto h = A::div(A::dot3(normal, pa), A::dot3(normal, normal));
-        return round_vector<wp::vec3>(vector_madd<A>(A::neg(h), normal, q));
+        return wp::min(wp::max(round_vector<wp::vec3>(vector_madd<A>(A::neg(h), normal, q)), lower), upper);
     }
 
     // Only an exterior edge with an interior line projection can contain
