@@ -154,6 +154,27 @@ def pack_built_tree(spec, data, built: BVHPayload, lo: np.ndarray, hi: np.ndarra
         if np.any(node_lo[internal] > node_lo[child]) or np.any(node_hi[internal] < node_hi[child]):
             raise ValueError("tree internal bounds must enclose their children")
 
+    # Each packed node is 32 bytes. Keep root zero and put siblings at
+    # (2, 3), (4, 5), ... . In an odd-sized tree the last pair wraps to
+    # slot one, avoiding a padding node. Retain the builder's left-child
+    # order across pairs so consecutively allocated SAH subtrees stay local.
+    if len(count) > 1:
+        parents = np.flatnonzero(internal)
+        parents = parents[np.argsort(left[parents], kind="stable")]
+        order = np.empty(len(count), dtype=np.int32)
+        order[0] = 0
+        order[2::2] = left[parents]
+        order[3::2] = right[parents[:-1]]
+        order[1] = right[parents[-1]]
+        rank = np.empty_like(order)
+        rank[order] = np.arange(len(order), dtype=np.int32)
+        left, right = left[order], right[order]
+        branches = internal[order]
+        left[branches] = rank[left[branches]]
+        right[branches] = rank[right[branches]]
+        node_lo, node_hi = node_lo[order], node_hi[order]
+        offset, count = offset[order], count[order]
+
     return pack_device_tree(spec, data, node_lo, node_hi, left, right, offset, count, ids)
 
 

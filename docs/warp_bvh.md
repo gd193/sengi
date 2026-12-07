@@ -31,7 +31,10 @@ point, distance, original_id, status = nearest(lbvh.data, points)
 
 The default leaf-size threshold is 4. Set it with `bvh.Config(leaf_size_threshold=...)`. Select
 `builder="lbvh"` to partition in Morton order. Both builders pack geometry
-into leaf order for traversal. Both support depths up to 64 edges from the root.
+into leaf order for traversal. During packing, root zero is preserved and
+32-byte nodes are grouped into sibling pairs starting at even slots. The
+last pair uses the final slot and slot one. Per-node data must use the
+node IDs from the packed tree. Both support depths up to 64 edges from the root.
 If a split would require a deeper tree, construction raises `ValueError`.
 A larger leaf threshold or a different builder can produce a shallower tree.
 Packed traversal reads one 32-byte record per node. The dynamic JAX leaf

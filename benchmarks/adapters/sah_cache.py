@@ -26,12 +26,12 @@ def _builder_version(space_type):
     # The SAH tree is a function of the primitive bounds, the leaf size and the
     # code that turns them into nodes: bounds validation, the build entry point,
     # the space's point embedding and SAH measure, the binned builder and payload
-    # validation. Other code in these modules (device functions, LBVH, packing
-    # redone on every load) leaves cached trees valid.
+    # validation. The cached node numbering is assigned while packing the built tree.
     measure = space_type.sah_measure_for
     modules = (sah, surface, bounds, tree)
     return digest([file_hash(Path(module.__file__)) for module in modules] + [
         inspect.getsource(device_tree.build_device_tree),
+        inspect.getsource(device_tree.pack_built_tree),
         inspect.getsource(space_type.embed_points_np),
         f"{measure.__module__}.{measure.__qualname__}",
     ])

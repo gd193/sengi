@@ -40,6 +40,8 @@ The five-minute wall limit includes startup, queueing and any control-drift retr
 An experiment reports a directional change or an inconclusive result within
 the noise threshold. Each experiment has its own ledger entry. The orchestrator
 uses unscoped `--acceptance` on the final candidate for each affected mode.
+Unscoped timing also checks the prepared inputs and index against the
+baseline, so a change in node numbering is timed even for identical cubins.
 
 To retime only cases whose kernels changed since a previous candidate, pass
 `--scope-from` with that candidate's `codegen-fp32.json` or
@@ -75,7 +77,7 @@ relocations. The report includes registers, stack bytes, local load/store
 counts and instruction count. Spill bytes are marked unavailable when the
 cubin cannot distinguish spills from explicitly allocated local arrays.
 
-Only cases mapped to changed or new kernels enter candidate timing. Each run
+Each timing run
 is a separate process on GPU 0 under the shared timing lock. It takes five
 samples after three launches and 300 ms of steady graph warm-up. New cases
 select a launch tier with a single-launch probe. The tiers are one launch per

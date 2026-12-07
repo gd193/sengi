@@ -47,3 +47,25 @@ def test_packing_rejects_invalid_binary_layout(field, position, value, error):
     lo, hi = (primitive.space.embed_points_np(b) for b in primitive.bounds(data))
     with pytest.raises(ValueError, match=error):
         pack_built_tree(IndexSpec(primitive), data, tree, lo, hi)
+
+
+@pytest.mark.parametrize("builder", ["sah", "lbvh"])
+def test_built_tree_packs_siblings_and_preserves_leaf_bounds(builder):
+    from sengi import bvh
+    from sengi.primitives.points import Points2, Points3
+
+    for primitive in (Points2(), Points3()):
+        points = np.random.default_rng(42).normal(size=(37, primitive.space.dimension)).astype(np.float32)
+        tree = bvh.build(primitive, primitive.data(points), builder=builder,
+                         config=bvh.Config(leaf_size_threshold=1)).data.tree
+        arrays, _ = validate_tree(tree, len(points))
+        left, right = arrays["node_left"], arrays["node_right"]
+        branches = arrays["node_leaf_count"] == 0
+        assert branches.sum() > 1
+        assert np.all(left[branches] % 2 == 0)
+        np.testing.assert_array_equal(right[branches], (left[branches] % (len(left) - 1)) + 1)
+        leaves = np.flatnonzero(~branches)
+        ids = np.asarray(tree.prim_ids)[arrays["node_leaf_offset"][leaves]]
+        xyz = primitive.space.embed_points_np(points)[ids]
+        np.testing.assert_array_equal(np.asarray(tree.node_lower)[leaves], xyz)
+        np.testing.assert_array_equal(np.asarray(tree.node_upper)[leaves], xyz)

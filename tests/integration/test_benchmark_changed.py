@@ -196,7 +196,8 @@ def test_changed_rejects_scope_from_other_arithmetic(tmp_path):
         changed._compare(args, base, tmp_path, {}, None, tmp_path, 0., state, "runs-3-cfp32", file_hash(snapshot))
 
 
-def test_focused_experiment_queues_despite_rough_estimate(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("layout_change", [False, True])
+def test_focused_experiment_queues_despite_rough_estimate(tmp_path, monkeypatch, capsys, layout_change):
     from types import SimpleNamespace
     state = tmp_path / "tree" / "env" / "changed" / "base" / "manifest"
     hardware = {"cuda_toolkit": [13, 4]}
@@ -209,6 +210,18 @@ def test_focused_experiment_queues_despite_rough_estimate(tmp_path, monkeypatch,
     candidate.update(cases={"b": "k"}, plan={"b": candidate["plan"]["b"]}, inspection_seconds=1)
     args.codegen_only = False
     base.update(controls={}, array_directory="arrays")
+
+    if layout_change:
+        base["codegen"] = candidate
+        fixture = {"geometry_sha256": "geometry", "input_sha256": "inputs", "index_sha256": "aligned"}
+        base["cases"]["b"] = fixture | {"index_sha256": "original", "median_ms": 1, "launches": 1,
+                                       "references": {}}
+
+        def fixtures(mode, config, *args, **kwargs):
+            assert mode == "fixtures" and set(config["cases"]) == {"b"}
+            return {"cases": {"b": fixture}}
+
+        monkeypatch.setattr(changed, "_worker", fixtures)
 
     class Queued(Exception):
         pass

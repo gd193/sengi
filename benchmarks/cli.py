@@ -81,7 +81,7 @@ def main(argv=None, *, started=None):
     )
     report.add_argument("runs", nargs="+", type=Path)
     report.add_argument("--output", type=Path)
-    changed = commands.add_parser("changed", help="time only cases with changed Sengi codegen")
+    changed = commands.add_parser("changed", help="time cases with changed kernels, inputs or packed indexes")
     mode = changed.add_mutually_exclusive_group(required=True)
     mode.add_argument("--record-baseline", action="store_true")
     mode.add_argument("--codegen-only", action="store_true")

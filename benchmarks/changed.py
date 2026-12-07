@@ -1,4 +1,4 @@
-"""Record a main baseline and gate only cases whose Sengi cubins changed."""
+"""Record a main baseline and gate changed kernels and prepared workloads."""
 
 import csv
 import fcntl
@@ -677,6 +677,14 @@ def _compare(args, base, path, baseline_env, binaries, staging, started, state, 
         or cid not in old_cases
         or old_kernels[old_cases[cid]] != current["kernels"][kernel]
     }
+    # A host packing change can affect timing while producing identical cubins.
+    # A caller-supplied codegen snapshot explicitly requests kernel-only scope.
+    unchecked = {cid: entry for cid, entry in current["plan"].items() if cid not in in_scope}
+    if unchecked and not args.codegen_only and scope_snapshot is None:
+        fixtures = _worker("fixtures", {"cases": unchecked, "binaries": str(binaries),
+                                        "arithmetic": args.arithmetic}, ROOT, staging, gpu=1)
+        affected, _ = _case_scope(base, current | {"plan": unchecked}, fixtures["cases"])
+        in_scope.update(affected)
     if args.experiment is not None:
         cid = args.experiment
         if cid not in in_scope:

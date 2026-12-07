@@ -1,7 +1,8 @@
 """BVH payload — flat SoA arrays describing a binary AABB tree.
 
 The host builders return this JAX-array pytree. Warp construction packs
-it into its query payload without changing the host tree's ordering.
+it into its query payload with sibling pairs grouped together and primitive slots
+in the builder's leaf order.
 
 Layout (N_nodes total, N_leaves <= N_nodes, N_prim_refs >= n_primitives):
   node_lower:        (N_nodes, 3)   per-node AABB lower bound
