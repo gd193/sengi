@@ -181,6 +181,27 @@ def test_jit_matches_device(space, count, device_name, platform):
                                       jax.jit(partial(sort.sort_permutation, end_bit=space.morton_bits))(keys))
 
 
+def test_morton_order_in_cuda_command_buffer(space, device):
+    # Exercise XLA command-buffer replay even for this small composition.
+    @partial(jax.jit, compiler_options={"xla_gpu_graph_min_graph_size": 1})
+    def ordered(points):
+        lower, upper = sort.point_bounds(space, points)
+        boxed = sort.morton_keys(space, points, lower, upper)
+        keys = sort.morton_keys(space, points)
+        order = sort.sort_permutation(keys, begin_bit=4, end_bit=16)
+        return keys, boxed, points[order], order
+
+    rng = np.random.default_rng(42)
+    with jax.enable_x64(), jax.default_device(wp.device_to_jax(device)):
+        for _ in range(4):
+            points = rng.random((131072, space.dimension), dtype=np.float32)
+            keys, boxed, gathered, indices = ordered(points)
+            expected = np.argsort((np.asarray(keys) >> 4) & 0xfff, kind="stable")
+            np.testing.assert_array_equal(keys, boxed)
+            np.testing.assert_array_equal(indices, expected)
+            np.testing.assert_array_equal(gathered, points[expected])
+
+
 def test_sort_uses_nondefault_cuda_device(device):
     if wp.get_cuda_device_count() < 2:
         pytest.skip("requires two visible CUDA GPUs")

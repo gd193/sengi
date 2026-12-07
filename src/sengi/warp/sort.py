@@ -1,6 +1,7 @@
 """Warp Morton keys, point bounds and stable radix-sort permutations."""
 
 from dataclasses import dataclass
+from functools import partial
 
 import jax
 import warp as wp
@@ -175,6 +176,24 @@ def sort_permutation_device(keys, *, begin_bit=0, end_bit=64):
     return _sort_permutation(keys, begin_bit, end_bit)
 
 
+def _jax_scratch_callable(func):
+    # CUDA allocation nodes belong to a top-level graph. Let Warp capture
+    # callbacks that allocate scratch and let JAX select the execution target.
+    def bind(mode):
+        return wp.jax_callable(func, graph_mode=mode, **_JAX_CALL_OPTIONS)
+
+    cpu = bind(wp.JaxCallableGraphMode.JAX)
+    cuda = bind(wp.JaxCallableGraphMode.WARP)
+
+    def invoke(*arrays, static_args=(), output_dims):
+        def run(call, *inputs):
+            return call(*inputs, *static_args, output_dims=output_dims)
+
+        return jax.lax.platform_dependent(*arrays, cpu=partial(run, cpu), cuda=partial(run, cuda))
+
+    return invoke
+
+
 @dataclass(frozen=True)
 class _MortonCallables:
     bounds: object
@@ -200,8 +219,8 @@ def _bind_jax_morton(space):
 
     return _MortonCallables(
         wp.jax_callable(bounds, num_outputs=2, output_dims=(1,), **_JAX_CALL_OPTIONS),
-        wp.jax_callable(keys, **_JAX_CALL_OPTIONS),
-        wp.jax_callable(keys_in_box, **_JAX_CALL_OPTIONS),
+        _jax_scratch_callable(keys),
+        _jax_scratch_callable(keys_in_box),
         kernels.build_options,
     )
 
@@ -239,7 +258,7 @@ def sort_permutation(keys, *, begin_bit=0, end_bit=64):
     if keys.ndim != 1:
         raise ValueError("keys must be one-dimensional")
     _validate_sort_count(keys.shape[0])
-    result, = wp.jax_callable(_jax_sort, **_JAX_CALL_OPTIONS)(
-        keys, begin_bit, end_bit, output_dims=keys.shape[0],
+    result, = _jax_scratch_callable(_jax_sort)(
+        keys, static_args=(begin_bit, end_bit), output_dims=keys.shape[0],
     )
     return result
