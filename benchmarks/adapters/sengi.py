@@ -244,7 +244,10 @@ def bound_query(case, spec, block_dim=None, *, arithmetic=FP32):
     block = block_dim or _BLOCK_DIMS[query]
     metric = METRICS[case.metric]
     if query == "closest_point":
-        return nearest.bind(spec, metric, arithmetic=arithmetic, block_dim=block)
+        return nearest.bind(
+            spec, metric, arithmetic=arithmetic, block_dim=block,
+            group_leaves=params.get("group_leaves"),
+        )
     if query == "nearest_selected":
         return nearest.bind(
             spec,

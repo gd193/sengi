@@ -93,7 +93,7 @@ def _make_nearest(primitive, arithmetic, ops, *, predicate=None,
     Query, Point, Geometry = ops.query_type, primitive.space.point_type, primitive.data_type
     Context = make_struct("NearestContext", {"query": Query, "geometry": Geometry})
     state_fields = {"limit": wp.float32, "failed": wp.bool, "stop": wp.bool,
-                    "index": wp.int32, "candidate": ops.candidate_type}
+                    "slot": wp.int32, "candidate": ops.candidate_type}
     retain_item = result_policy is not None and result_policy.consumes_item
     if retain_item:
         state_fields["item"] = primitive.item_type
@@ -122,12 +122,13 @@ def _make_nearest(primitive, arithmetic, ops, *, predicate=None,
                 candidate, score = wp.static(ops.evaluate_item)(ctx.query, item, state.limit)
             else:
                 candidate, score = wp.static(ops.evaluate)(ctx.query, ctx.geometry, slot, state.limit)
-            if not wp.isfinite(score):
-                state.failed = True
-            elif score >= 0.0 and (score < state.limit or (state.index < 0 and score == state.limit)):
+            state.failed = wp.where(wp.isfinite(score), state.failed, True)
+            # The initial cap is closed. Later candidates must strictly improve the score.
+            improves = wp.where(state.slot < 0, score <= state.limit, score < state.limit)
+            if wp.where(score >= 0.0, improves, False):
                 state.limit = score
                 state.candidate = candidate
-                state.index = _read_id(tree.prim_ids, slot)
+                state.slot = slot
                 if wp.static(retain_item):
                     state.item = item
 
@@ -156,20 +157,21 @@ def _make_nearest(primitive, arithmetic, ops, *, predicate=None,
                 return result, -1
             state = State()
             state.limit = wp.min(score_cap, 3.4028234e38)
-            state.index = -1
+            state.slot = -1
             wp.static(walk)(tree, ctx, state)
             if state.failed:
                 return result, -1
-            if state.index < 0:
+            if state.slot < 0:
                 return result, 0
             point = wp.static(ops.finalize)(query, geometry, state.candidate)
             distance = wp.static(ops.to_distance)(state.limit)
             if not wp.isfinite(point) or not wp.isfinite(distance) or distance < 0.0:
                 return result, -1
+            index = _read_id(tree.prim_ids, state.slot)
             if wp.static(retain_item):
-                result = wp.static(build)(query, state.item, state.index, point, distance)
+                result = wp.static(build)(query, state.item, index, point, distance)
             else:
-                result = wp.static(build)(state.index, point)
+                result = wp.static(build)(index, point)
             return result, 1
 
         return bind_device_query(SelectedNearestQuery, primitive, block_dim,
@@ -190,17 +192,17 @@ def _make_nearest(primitive, arithmetic, ops, *, predicate=None,
             return Point(0.0), wp.inf, -1, -1
         state = State()
         state.limit = wp.min(score_cap, 3.4028234e38)
-        state.index = -1
+        state.slot = -1
         wp.static(walk)(tree, ctx, state)
         if state.failed:
             return Point(0.0), wp.inf, -1, -1
-        if state.index < 0:
+        if state.slot < 0:
             return Point(0.0), wp.inf, -1, 0
         point = wp.static(ops.finalize)(query, geometry, state.candidate)
         distance = wp.static(ops.to_distance)(state.limit)
         if not wp.isfinite(point) or not wp.isfinite(distance) or distance < 0.0:
             return Point(0.0), wp.inf, -1, -1
-        return point, distance, state.index, 1
+        return point, distance, _read_id(tree.prim_ids, state.slot), 1
 
     inputs = [("queries", wp.array(dtype=Query)), ("caps", wp.array(dtype=wp.float32))]
     outputs = [("out_point", wp.array(dtype=Point)), ("out_distance", wp.array(dtype=wp.float32)),

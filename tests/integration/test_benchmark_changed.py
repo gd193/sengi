@@ -79,7 +79,7 @@ def test_cubin_fingerprint_includes_initialized_constant(tmp_path):
 
     def fingerprint(coefficient):
         source.write_text(f"""
-.version 7.5
+.version 7.8
 .target sm_{arch}
 .address_size 64
 

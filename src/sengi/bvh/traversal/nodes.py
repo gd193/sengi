@@ -33,7 +33,8 @@ def node_functions(packed_nodes: bool) -> NodeFunctions:
 
         @wp.func
         def child_indices(tree: DeviceTree, node: int, current: wp.uint64):
-            return node_lower(current), node_upper(current)
+            # Only leaf ranges carry tag bits. Internal nodes store two plain int32 IDs.
+            return wp.int32(current), wp.int32(current >> wp.uint64(32))
 
         @wp.func
         def is_leaf(tree: DeviceTree, node: int, current: wp.uint64):

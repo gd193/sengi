@@ -35,7 +35,7 @@ CATALOG = {
         NEAREST_OUTPUTS,
         ALL_PRIMITIVES,
         angular=("points2", "points3", "segments2", "segments3", "edges"),
-        parameters=("cap",),
+        parameters=("cap", "group_leaves"),
     ),
     "nearest_selected": Query(
         "Closest point emitted through a custom ID/point result policy",

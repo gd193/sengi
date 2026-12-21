@@ -202,8 +202,16 @@ def test_external_primitive_id_point_result():
     )
     primitive = ExternalPoints()
     positions = np.array([[4., 0., 0.], [1., 0., 0.]], np.float32)
-    tree, geometry = bvh.build(primitive, ExternalArrays(positions)).data
-    query = bind_nearest(bvh.IndexSpec(primitive), evaluate=external_evaluate,
+    index = bvh.build(primitive, ExternalArrays(positions), builder="lbvh",
+                      config=bvh.Config(leaf_size_threshold=1))
+    tree, geometry = index.data
+    # The winner is packed in slot zero but has original ID one.
+    np.testing.assert_array_equal(tree.prim_ids, [1, 0])
+    nearest = bind_nearest(index.spec, evaluate=external_evaluate, lower_bound=external_bound)
+    _, _, ids, statuses = nearest(index.data, np.zeros((1, 3), np.float32), 1.)
+    np.testing.assert_array_equal(statuses, [1])
+    np.testing.assert_array_equal(ids, [1])
+    query = bind_nearest(index.spec, evaluate=external_evaluate,
                          lower_bound=external_bound, result_policy=IdPoint())
     output, status = _selected_nearest(query, tree, geometry, [[0., 0., 0.]])
     assert int(status[0]) == 1

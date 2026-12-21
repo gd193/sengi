@@ -1,6 +1,7 @@
 import json
 
 import numpy as np
+import pytest
 
 from benchmarks.assets import Geometry
 from benchmarks.cases import Case
@@ -139,8 +140,6 @@ def test_polygon_silhouette_accepts_distinct_native_numbering():
 
 
 def test_workload_types_are_checked_before_generation():
-    import pytest
-
     from benchmarks.workloads import builtin_geometry, make_inputs
 
     geometry = builtin_geometry("points3", 16)
@@ -245,6 +244,20 @@ def test_near_surface_radius_fixture_samples_both_sides_and_empty_space():
     assert np.any(offsets < -radii) and np.any(offsets > radii)
     assert np.any(np.abs(offsets) < radii / 2)
     assert np.all(np.abs(offsets) <= 2 * radii)
+
+
+@pytest.mark.parametrize("primitive", ["triangles", "points3", "segments2", "points2"])
+def test_closest_point_leaf_scheduling(primitive):
+    from benchmarks.adapters.sengi import PRIMITIVES, launch_query
+    from sengi.bvh import IndexSpec
+    from sengi.queries import nearest
+
+    spec = IndexSpec(PRIMITIVES[primitive])
+    case = Case("closest_point", primitive, "tiny")
+    assert launch_query(case, spec) is nearest.bind(spec)
+    for grouped, schedule in ((True, "grouped"), (False, "flat")):
+        case = Case("closest_point", primitive, "tiny", parameters={"group_leaves": grouped})
+        assert launch_query(case, spec).describe()["components"]["scheduling"] == schedule
 
 
 def test_triangle_benchmark_binds_requested_arithmetic():

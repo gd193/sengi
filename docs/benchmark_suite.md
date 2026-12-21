@@ -130,6 +130,11 @@ for a result for the current tree before running tests.
 
 ## Choosing the comparison
 
+For Sengi's `closest_point` query, use `--param group_leaves=true` to group
+leaf visits or `--param group_leaves=false` for flat traversal. Omitting the
+parameter keeps the metric's scheduling hint. Both schedules use the same
+BVH and query inputs for a fixed case.
+
 | Preset | Coverage |
 | --- | --- |
 | `smoke` | Small triangle and point cases for checking the setup |
