@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
+from benchmarks.execution import TIMING_SCOPES
 from benchmarks.results import file_hash
 
 KD_VARIANTS = (
@@ -229,6 +230,12 @@ def _write_fixture(directory, geometry, jobs, options, block):
         )
     ]
 
+    orders = {job.case.order for job in jobs}
+    if orders == {"morton"}:
+        lines.append("query_order\tmorton")
+    elif orders != {"original"}:
+        raise ValueError("native fixtures require one order, original or morton")
+
     def array_row(record, key, array):
         value = np.ascontiguousarray(array, dtype=array.dtype.newbyteorder("<"))
         fingerprint = hashlib.sha256(f"{value.dtype.str}:{value.shape}\n".encode())
@@ -394,7 +401,7 @@ def execute(name, geometry, jobs, options):
         "launches": options.launches,
         "warmups": max(1, options.warmups) if name == "fcpw" else options.warmups,
         "repeats": options.repeats,
-        "timing_scope": "resident kernel",
+        "timing_scope": TIMING_SCOPES[jobs[0].case.order],
         "instrumentation": "CUPTI activity" if name == "optix" else "CUDA graph events",
         "precision": {
             "input": "float32",
@@ -411,6 +418,8 @@ def execute(name, geometry, jobs, options):
             else "native default"
         ),
     }
+    if jobs[0].case.order == "morton":
+        metadata.update(instrumentation="CUDA graph events", warmups=max(1, options.warmups))
     if name == "optix":
         shader_hashes = {shader.name: ptx_record["sha256"]}
     if shader_hashes:
@@ -469,6 +478,8 @@ def _verify_artifact(file, record, owner):
     sources.add(root / "fixture.h")
     if owner in {"cubql", "cudakdtree"}:
         sources.add(root / "cuda_fixture.h")
+    if file.name in {"cubql_mesh", "optix_mesh", "fcpw_queries"}:
+        sources.update((root / "morton_order.cu", root / "morton_order.h", root / "cuda_fixture.h"))
     for source in sources:
         key = str(source.relative_to(root))
         if not source.is_file() or record["sources"].get(key) != _runtime_digest(source):

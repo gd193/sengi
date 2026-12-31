@@ -12,7 +12,7 @@ import subprocess
 import tomllib
 from collections import Counter, defaultdict
 from contextlib import nullcontext
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
@@ -45,10 +45,37 @@ def support(name, case, primitive, closed):
     return native.support(name, case, primitive, closed)
 
 
+def query_order(preset, requested, geometry, primitive, metric):
+    eligible = primitive == "triangles" and metric == "euclidean"
+    if requested:
+        if requested != "original" and not eligible:
+            raise ValueError("Morton ordering requires Euclidean triangle mesh cases")
+        return requested
+    if eligible and geometry not in workloads.BUILTINS:
+        if preset in ("triangles", "boundary"):
+            return "morton"
+    return "original"
+
+
+def workload_id(case):
+    """Keep the saved mesh IDs and expected mismatches independent of scheduling."""
+    spec = asdict(case)
+    del spec["order"]
+    return digest(spec)
+
+
 def plan(args):
     assets_by_name = assets.discover_assets(args.assets)
     preset = selected_suite(args)
-    selected = args.adapter or ADAPTERS
+    requested = args.order
+    if requested == "presorted" and set(args.adapter or ()) - {"sengi", "warp"}:
+        raise ValueError("presorted diagnostics support only Sengi and Warp")
+    defaults = ADAPTERS
+    if requested == "presorted":
+        defaults = ("sengi", "warp")
+    elif preset == "triangles" and not set(args.mesh or ()).intersection(workloads.BUILTINS):
+        defaults = ("sengi", "warp", "cubql", "fcpw", "optix")
+    selected = args.adapter or defaults
     if unknown := set(selected).difference(ADAPTERS):
         raise ValueError(f"unknown adapter(s): {sorted(unknown)}")
     if args.query and (unknown := set(args.query).difference(cases.CATALOG)):
@@ -115,16 +142,16 @@ def plan(args):
                         metric=metric,
                         parameters=parameters,
                     )
-                    case_id = digest(asdict(case))
-                    jobs[case_id] = (
-                        case,
-                        primitive,
-                        closed,
-                        {
-                            name: support(name, case, primitive, closed)
-                            for name in selected
-                        },
-                    )
+                    key = workload_id(case)
+                    adapters = {name: support(name, case, primitive, closed) for name in selected}
+                    order = query_order(preset, requested, geometry, primitive, metric)
+                    cid = key
+                    if order == "presorted" or (
+                        order == "original" and preset in ("triangles", "boundary")
+                        and geometry in workloads.TRIANGLE_BASELINE
+                    ):
+                        cid += "-" + order
+                    jobs[cid] = (replace(case, order=order), primitive, closed, adapters)
     if not jobs:
         raise ValueError("no cases matched the selection")
     return jobs
@@ -182,7 +209,7 @@ def check_answers(job, geometry, outputs, expected, adapter, peer):
             job.case, geometry, job.inputs, outputs, expected
         )
         expectation = (
-            EXPECTED_MISMATCHES.get((job.key, adapter)) if peer == "sengi" else None
+            EXPECTED_MISMATCHES.get((workload_id(job.case), adapter)) if peer == "sengi" else None
         )
         reason = ""
         if expectation is not None:
@@ -277,6 +304,13 @@ def fixture_key(case):
         case.seed if point_fixture else 73,
         case.workload if point_fixture else "gaussian",
     )
+
+
+def execution_group(case):
+    """Bound live inputs and reference answers without splitting a measured batch."""
+    batch = case.batch_size if case.batch_size >= 1_000_000 else None
+    query = case.query if case.batch_size >= 3_000_000 else None
+    return fixture_key(case), case.order, batch, query
 
 
 def load_fixture(key, *, root=None, cache=None):
@@ -413,7 +447,7 @@ def run(args, jobs):
                 "builder": options.builder if name == "sengi" else None,
             }
             item["id"] = digest(
-                [cid, name, {k: v for k, v in settings.items() if k != "binaries"}, hw]
+                [cid, case.order, name, {k: v for k, v in settings.items() if k != "binaries"}, hw]
             )
             if not reason and name in native.NAMES:
                 native_pairs.add((name, primitive))
@@ -429,9 +463,10 @@ def run(args, jobs):
                 planned_reason=reason or missing or "",
             )
             rows.append(item)
-            groups[fixture_key(case)].append((item, case))
+            groups[execution_group(case)].append((item, case))
     manifest = {
         "schema": RUN_SCHEMA,
+        "suite": selected_suite(args),
         "settings": settings,
         "hardware": hw,
         "provenance": provenance(options, native_pairs),
@@ -457,7 +492,7 @@ def run(args, jobs):
         else:
             write_json(saved, manifest)
         try:
-            for key, group in groups.items():
+            for (key, order, *_), group in groups.items():
                 active = []
                 for item, case in group:
                     if item["planned_status"] == "ready":
@@ -471,8 +506,8 @@ def run(args, jobs):
                         )
                 if not active:
                     continue
-                name, size, seed, workload = key
-                print(f"{name}/{size}: {len(active)} executions", flush=True)
+                name, size, *_ = key
+                print(f"{name}/{size} {order}: {len(active)} executions", flush=True)
                 try:
                     geom = load_fixture(key, root=args.assets, cache=args.cache)
                 except (OSError, RuntimeError, ValueError) as exc:

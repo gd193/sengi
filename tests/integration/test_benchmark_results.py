@@ -1,7 +1,6 @@
 """Exercise resumable publication and the comparison gate through the benchmark CLI."""
 
 import json
-from dataclasses import asdict
 
 import numpy as np
 import pytest
@@ -113,10 +112,10 @@ def test_expected_mismatch_is_strict_through_run_and_resume(
     from benchmarks import runner
     from benchmarks.cases import Case
     from benchmarks.expected_mismatches import ExpectedMismatch, FieldMismatch
-    from benchmarks.results import digest, report_rows
+    from benchmarks.results import report_rows
 
     case = Case("count_hits", "sphere", "small", batch_size=2)
-    key = digest(asdict(case))
+    key = runner.workload_id(case)
     reason = "The reference misses a crossing in the first ray."
     expectation = ExpectedMismatch(reason, (0,), (FieldMismatch("value", (1,), (2,)),))
     monkeypatch.setattr(
@@ -160,6 +159,34 @@ def test_expected_mismatch_is_strict_through_run_and_resume(
         assert f"XPASS sphere/small count_hits (warp, {key}) {reason}" in output
 
 
+def test_mesh_baseline_matches_the_saved_sweep():
+    import csv
+    from argparse import Namespace
+    from pathlib import Path
+
+    from benchmarks import runner
+
+    args = Namespace(
+        suite="triangles", order=None, assets=None, adapter=None, params={},
+        **dict.fromkeys(("mesh", "size", "query", "workload", "count", "seed", "metric")),
+    )
+    args.count = [131072, 1048576]
+    mesh = runner.plan(args)
+    baseline = Path(__file__).resolve().parents[2] / "benchmarks/baselines/mesh-fp32.csv"
+    with baseline.open() as stream:
+        saved_rows = {(row["case_id"], row["adapter"]): row for row in csv.DictReader(stream)}
+    assert len(saved_rows) == 4560
+    assert {(cid, adapter) for cid, (_, _, _, adapters) in mesh.items()
+            for adapter in adapters} == saved_rows.keys()
+    saved = {cid for cid, adapter in saved_rows if adapter == "sengi"}
+    assert len(mesh) == 912
+    assert mesh.keys() == saved
+    assert {case.order for case, *_ in mesh.values()} == {"morton"}
+    args.order = "original"
+    guards = runner.plan(args)
+    assert guards.keys() == {cid + "-original" for cid in saved}
+
+
 def test_full_suite_contains_the_distinct_cases_from_every_preset():
     from argparse import Namespace
 
@@ -167,6 +194,7 @@ def test_full_suite_contains_the_distinct_cases_from_every_preset():
 
     args = Namespace(
         suite="full",
+        order=None,
         assets=None,
         adapter=["sengi"],
         mesh=None,
@@ -326,3 +354,66 @@ def test_fp32_reference_precision_matches_sengi(tmp_path):
     assert candidate["verified"] and reference["verified"]
     assert candidate["precision"]["internal"] == reference["precision"]["internal"] == "fp32"
     assert "precision" not in reference.get("ratio_note", "")
+
+
+def test_order_selection_and_diagnostic_coverage(capsys):
+    selection = [
+        "list", "--coverage", "--mesh", "bunny", "--size", "small",
+        "--query", "first_hit", "--count", "100000",
+    ]
+    assert main(selection) == 0
+    primary, *fields = capsys.readouterr().out.split()
+    assert "morton" in fields and "cubql" in fields
+    assert main([*selection, "--order", "presorted"]) == 0
+    row = capsys.readouterr().out
+    assert row.startswith(primary + "-presorted ")
+    assert "presorted sengi | warp" in row and "cubql" not in row
+    for args in (["--mesh", "points3", "--size", "1024", "--order", "morton"],
+                 ["--adapter", "cubql", "--order", "presorted"]):
+        with pytest.raises(SystemExit) as exc:
+            main([*selection, *args])
+        assert exc.value.code == 2
+
+
+def test_native_fixture_uses_one_order_per_group(tmp_path):
+    from dataclasses import replace
+
+    from benchmarks.adapters.native import _write_fixture
+    from benchmarks.assets import Geometry
+    from benchmarks.cases import Case
+    from benchmarks.execution import Job, Timing
+
+    geometry = Geometry("sphere", "small", "triangles", {})
+    case = Case("closest_point", "sphere", "small", batch_size=2, order="morton")
+    job = Job(case, {"points": np.zeros((2, 3), np.float32)}, "mesh")
+    guard = Job(replace(case, order="original"), job.inputs, "mesh-original")
+    for item in (job, guard):
+        root = tmp_path / item.key
+        root.mkdir()
+        _write_fixture(root, geometry, [item], Timing(), 128)
+        manifest = (root / "manifest.tsv").read_text()
+        assert ("query_order\tmorton" in manifest) == (item is job)
+    with pytest.raises(ValueError, match="one order"):
+        _write_fixture(tmp_path, geometry, [job, guard], Timing(), 128)
+
+
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="requires a CUDA GPU")
+def test_morton_modes_restore_gpu_results(tmp_path):
+    from benchmarks.execution import TIMING_SCOPES
+
+    original = {}
+    for mode in ("original", "morton", "presorted"):
+        path = tmp_path / mode
+        args = [
+            "run", "--mesh", "sphere", "--size", "small",
+            "--query", "closest_point,all_hits,aabb_overlap,nearest_selected,sample_boundary",
+            "--adapter", "sengi", "--count", "257", "--repeats", "1",
+        ]
+        assert main([*args, "--order", mode, "--output", str(path)]) == 0
+        for row in load_rows(path):
+            assert row["metadata"]["timing_scope"] == TIMING_SCOPES[mode]
+            key = row["case"]["query"]
+            if mode == "original":
+                original[key] = row["outputs"]
+            else:
+                assert row["outputs"] == original[key]

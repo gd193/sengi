@@ -219,6 +219,7 @@ def write_report(roots, path, *, fp32_only=False):
                 continue
             fields = (
                 "hardware",
+                "order",
                 "launches",
                 "warmups",
                 "repeats",

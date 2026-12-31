@@ -56,10 +56,10 @@ template<int K> __device__ void sort_entries(uint64_t (&entry)[K]) {
 }
 
 template<class Launch>
-void measure(Launch launch, const Fixture &fixture, cudaStream_t stream,
-             const std::string& prefix) {
+std::vector<double> graphSamples(Launch launch, cudaStream_t stream, int warmups,
+                                 int launches, int repeats) {
     // Warm ordinary launches before capturing the resident query workload.
-    for (int i = 0; i < fixture.warmups; ++i)
+    for (int i = 0; i < warmups; ++i)
         launch();
     check(cudaGetLastError());
     check(cudaStreamSynchronize(stream));
@@ -67,7 +67,7 @@ void measure(Launch launch, const Fixture &fixture, cudaStream_t stream,
     cudaGraph_t g;
     cudaGraphExec_t x;
     check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal));
-    for (int i = 0; i < fixture.launches; ++i)
+    for (int i = 0; i < launches; ++i)
         launch();
     check(cudaStreamEndCapture(stream, &g));
     check(cudaGraphInstantiate(&x, g, nullptr, nullptr, 0));
@@ -78,21 +78,27 @@ void measure(Launch launch, const Fixture &fixture, cudaStream_t stream,
     cudaEvent_t a, b;
     check(cudaEventCreate(&a));
     check(cudaEventCreate(&b));
-    std::ofstream f(prefix + ".ms");
-    f.precision(12);
-    for (int i = 0; i < fixture.repeats; ++i) {
+    std::vector<double> samples;
+    for (int i = 0; i < repeats; ++i) {
         check(cudaEventRecord(a, stream));
         check(cudaGraphLaunch(x, stream));
         check(cudaEventRecord(b, stream));
         check(cudaEventSynchronize(b));
         float ms;
         check(cudaEventElapsedTime(&ms, a, b));
-        f << ms / fixture.launches << '\n';
+        samples.push_back(ms / launches);
     }
     check(cudaEventDestroy(a));
     check(cudaEventDestroy(b));
     check(cudaGraphExecDestroy(x));
     check(cudaGraphDestroy(g));
+    return samples;
+}
+
+template<class Launch>
+void measure(Launch launch, const Fixture &fixture, cudaStream_t stream,
+             const std::string& prefix) {
+    writeSamples(prefix, graphSamples(launch, stream, fixture.warmups, fixture.launches, fixture.repeats));
 }
 
 template<class Run>

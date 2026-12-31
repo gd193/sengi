@@ -8,7 +8,7 @@ import numpy as np
 import warp as wp
 from warp.types import is_array
 
-from benchmarks.execution import launches_for
+from benchmarks.execution import TIMING_SCOPES, launches_for
 from benchmarks.gpu import sm_clock
 from sengi.bvh.device_tree import validate_packed_node_layout
 from sengi.warp.arrays import validate_device_array
@@ -57,12 +57,15 @@ def bind_kernel(kernel, parameters, inputs, size, device, block_dim, shapes=None
     return Launch(kernel, resident, outputs, size, device, block_dim)
 
 
-def measure(launch, options, *, estimate_launches=False, record_clocks=False):
+def measure(launch, options, *, order="original", input_names=(), estimate_launches=False, record_clocks=False):
     device = launch.device
     if not device.is_cuda:
         raise ValueError("resident query timing requires a CUDA GPU")
     launches = options.launches
     with wp.ScopedDevice(device):
+        if order != "original":
+            from benchmarks.morton_order import ordered_launch
+            launch = ordered_launch(launch, input_names, order)
         start, stop = wp.Event(enable_timing=True), wp.Event(enable_timing=True)
         for _ in range(max(1, options.warmups)):
             launch()
@@ -95,11 +98,13 @@ def measure(launch, options, *, estimate_launches=False, record_clocks=False):
         wp.synchronize_event(events[-1][1])
         clock_after = sm_clock(device.uuid) if record_clocks else None
         samples = [wp.get_event_elapsed_time(a, b) / launches for a, b in events]
+        if order == "presorted":
+            launch.restore()
 
     metadata = {
         "device": str(device),
         "device_model": device.name,
-        "timing_scope": "resident kernel",
+        "timing_scope": TIMING_SCOPES[order],
         "instrumentation": "CUDA graph events",
         "block_dim": launch.block_dim,
         "launches": launches,

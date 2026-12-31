@@ -63,6 +63,9 @@ def main(argv=None, *, started=None):
     run.add_argument("--warmups", type=positive, default=Timing.warmups)
     for cmd in (query, run):
         cmd.add_argument("--suite")
+        cmd.add_argument("--order", choices=("morton", "original", "presorted"),
+                         help="mesh order: Morton end-to-end (default for mesh sweeps), "
+                              "original, or presorted kernel diagnostic (Sengi and Warp)")
         cmd.add_argument("--assets", type=Path)
         for flag in ("mesh", "size", "query", "adapter", "workload", "metric"):
             cmd.add_argument("--" + flag, type=words, help="comma-separated selections")
@@ -198,6 +201,7 @@ def main(argv=None, *, started=None):
                     case.metric,
                     case.workload,
                     case.batch_size,
+                    case.order,
                     " | ".join(
                         name + (f" (unsupported: {reason})" if reason else "")
                         for name, reason in support.items()

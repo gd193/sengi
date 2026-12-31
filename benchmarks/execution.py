@@ -20,6 +20,13 @@ class Job:
     key: str
 
 
+TIMING_SCOPES = {
+    "original": "resident kernel",
+    "morton": "resident Morton sort, gather, query and scatter",
+    "presorted": "resident kernel on Morton-ordered inputs",
+}
+
+
 def selected_suite(args):
     return args.suite or (
         "triangles" if args.mesh or args.query or args.size else "full"

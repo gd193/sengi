@@ -14,6 +14,8 @@ python -m benchmarks report /work/baseline /work/candidate
 
 The default unfiltered run selects `full`. It combines the seven non-opt-in presets below in one process, measures identical cases once, and shares each geometry build across its queries for each adapter. It retains every mesh tier, the 8,192-query triangle batches, the full point kNN sweep, and the saturation batches up to 131,072. The full suite has a 20-minute end-to-end budget on a lab RTX 3090 with prepared assets and reference binaries. For the full suite the Linux CLI sends SIGTERM to the process group at 19m 50s and allows up to ten seconds for cleanup and a partial report. Targeted runs can be timed separately. Use a fresh directory on local storage for wall measurements. The default timing schedule uses one warmup, one launch per timed sample, and three samples. The Sengi and Warp adapters replay each captured graph for about 300 ms before recording consecutive CUDA event samples.
 
+**Historical mesh numbers at 131,072 and 1,048,576 queries.** The [FP32 baseline CSV](../benchmarks/baselines/mesh-fp32.csv) contains all 4,560 backend/workload pairs from Cougar GPU 0 (RTX 3090), including 2,544 measured pairs and the unsupported cells. The 2026-12-09 run used Sengi revision `59427576960cc538f45dc567205ab5e0bc746c29`, SAH, leaf size 4, and seed 404. Compare `raw_ms` for original-order queries and `e2e_ms` for Morton-ordered queries with restoration. Use `ordered_ms` only for query execution on an already sorted batch. Times are medians of five GPU samples in one process. `output_check` compares each restored output with the same backend's original output. `original_reference_check` preserves the independent cross-library comparison, including the 234 mismatches. The lab archive at `/system/user/publicwork/volkmann/sengi-assets/perf-distance/morton-e2e-dec09/` contains the raw samples, timing methodology and reproduction archive. The sibling `mesh-throughput-ZCKp3FKv/` contains the unsorted run manifest and measurement records for the two-run report command.
+
 The smoke run samples queries near a sphere and checks nearest neighbors on points. It can use Sengi on its own. Build the independent libraries before timing them. A full run includes reasons for skipped adapter/query pairs. A missing explicitly selected adapter, an execution failure, a pending execution, an unexpected mismatch, or an unexpected pass of a listed comparison produces a nonzero exit code. A report can be generated for a partial run. Reports require the GPU-only run format because older records could certify results using host-computed answers. [Building and selecting the reference libraries](../benchmarks/references/README.md)
 
 ## Timing a changed kernel
@@ -162,7 +164,7 @@ Sengi stores validated SAH triangle and point-cloud trees in `asset/sah/` on the
 ## Reading results
 
 - `run.json` contains the planned matrix, machine and device, timing settings, package versions, source fingerprints and binary hashes. Each finished execution has an atomically published result under `results/`. Geometry, inputs and answers use content-addressed NPZ files under `arrays/`. Run the same command with `--resume` to finish a partial run with matching settings and provenance.
-- `summary.csv` reports median batch milliseconds, median absolute deviation (MAD) and queries per second. The individual record contains every raw repeat, the timing method, build or preparation times where measured, and validation details. GPU measurements cover warmed resident queries. Only CUDA devices are accepted. The build scope column describes the work included by each library. For cached Sengi SAH indexes, `sah_cache` records a hit or miss. A miss reports `build_ms` including the cache write. A hit reports `index_load_ms` including geometry preparation and device transfers. Its boundary time covers joint preparation for the requested boundary queries. Automatic within-run ratios require matching device, instrumentation and timing scope. OptiX records CUPTI kernel durations while graph events include gaps between kernels. `sengi_over_reference` above one means the reference completed the batch sooner.
+- `summary.csv` reports median batch milliseconds, median absolute deviation (MAD) and queries per second. The individual record contains every raw repeat, the timing method, build or preparation times where measured, and validation details. GPU measurements cover warmed resident queries. Only CUDA devices are accepted. The build scope column describes the work included by each library. For cached Sengi SAH indexes, `sah_cache` records a hit or miss. A miss reports `build_ms` including the cache write. A hit reports `index_load_ms` including geometry preparation and device transfers. Its boundary time covers joint preparation for the requested boundary queries. Automatic within-run ratios require matching device, instrumentation and timing scope. Original-order OptiX records CUPTI kernel durations while graph events include gaps between kernels. `sengi_over_reference` above one means the reference completed the batch sooner.
 - Run reports include unsupported, missing, failed, mismatched and unchecked cells. The first adapter with a valid result anchors each case, with Sengi preferred. The compared_to column identifies the peer. A query without a GPU reference is timed and marked unchecked. Host-side validation checks returned fields and compares GPU outputs. `verified` includes a Sengi row validated through its paired reference. The agreeing_adapters and disagreeing_adapters columns name the visible peers on both sides of each comparison. A disagreement marks the case disputed. Each agreeing pair retains its verification and eligible timing ratio. Builder, leaf-size and precision differences are flagged alongside those ratios. Sampling stays unchecked when either adapter accepts fewer than 16 draws or the comparison tolerance (six paired standard errors plus the absolute tolerance) exceeds 10% of the smaller area estimate. A statistically significant disagreement still counts as a mismatch. Two-run reports pair the same case and adapter, identify changed settings, and show speed ratios for verified matches with the same fixture hashes and execution settings.
 - A comparison against Sengi is `xfail` when its exact case and adapter reproduce the reviewed mismatch in the listed output fields, query rows, and returned values within the usual comparison tolerance. Output contract violations and changed disagreements remain `mismatch`. The console counts `xfail` separately and the CSV gives the reason. A run can exit zero with any number of expected failures. Their raw timings remain available under the disputed case, with no verified ratio for the disagreeing pair. A listed comparison that now validates produces a strict `xpass`. The console identifies the case and adapter to remove from the list, and the run exits nonzero. [Reviewed expected mismatches](../benchmarks/expected_mismatches.py)
 - Input, output and internal precision are recorded separately. Both `run` and `changed` accept `--arithmetic {fp32,cfp32}`. The default is `fp32`. The run records the selected arithmetic. All audited binary32 rows use the `fp32` internal precision label. Sengi compensated rows use `cfp32`. Use `python -m benchmarks report /work/triangles --fp32-only` to select audited FP32 rows. Verification in this view requires both members of the pair to pass that filter.
@@ -175,6 +177,33 @@ Sengi stores validated SAH triangle and point-cloud trees in `asset/sah/` on the
 **A query** needs a catalog entry specifying the primitive requirements, parameters, named inputs and outputs. Add its workload fields and validation rule, bind it in the Sengi adapter and add an implementation to each applicable reference. Include a small fixture with a known answer. Select the mode by name immediately or add it to a preset. The weighted radius case exercises this path through an application-provided accumulation policy. [Catalog](../benchmarks/cases.py) · [Workloads and presets](../benchmarks/workloads.py) · [Answer validation](../benchmarks/queries/validation.py) · [Adapters](../benchmarks/adapters/)
 
 **A native reference** declares its supported cases, build command, named fixture inputs and output decoder. Keep library-specific kernels and shaders with that library under `benchmarks/references/`. The shared harness handles timing and fixture exchange. All adapters emit the same case answer fields so reporting and correctness rules stay independent of library choice.
+
+## Morton-ordered mesh queries
+
+Use `--order` with `list --coverage` or `run` to select the work inside the
+timing interval. Use separate output directories for different orders.
+
+| Order | Timed GPU work | Role |
+| --- | --- | --- |
+| `morton` | Bounds, keys, stable radix sort, input gather, query and output scatter | Primary for `triangles` and `boundary` mesh sweeps |
+| `original` | Query on the supplied input rows | Regression check and default for other suites |
+| `presorted` | Query on a batch sorted once before timing | Sengi and Warp diagnostic only |
+
+The anchor is the query point, ray origin or box center. Every mode returns
+results in original row order. BVH construction, host transfers and fixture
+preparation are outside the timing interval. The BVH builder is independent
+of query ordering. The benchmark supports Morton order on Euclidean triangle
+mesh workloads. Raw samples are stored in the run's result records.
+
+The presorted diagnostic uses Sengi's public `morton_order` on GPU and
+restores rows after the timed launches. For end-to-end measurement, the
+Sengi and Warp adapters capture the underlying Warp key and permutation
+operations on the same stream as the query. These timings cover resident
+Warp execution, excluding JAX dispatch. Native mesh adapters use the shared
+Morton encoding and CUB radix sort. FCPW includes clearing interaction
+records for shaders that write hits only. All end-to-end adapters use CUDA
+graph events. Rebuild the native binaries before comparing changes. The archived FP32 sweep used stream
+events for native Morton batches and remains historical evidence.
 
 ## GPU Morton sort throughput
 

@@ -176,10 +176,13 @@ class Case:
     seed: int = 404
     metric: str = "euclidean"
     parameters: dict = field(default_factory=dict)
+    order: str = "original"
 
     def __post_init__(self):
         from benchmarks.workloads import WORKLOADS
 
+        if self.order not in ("original", "morton", "presorted"):
+            raise ValueError(f"unknown query order: {self.order}")
         if self.query not in CATALOG:
             raise ValueError(f"unknown query: {self.query}")
         if self.workload not in WORKLOADS:

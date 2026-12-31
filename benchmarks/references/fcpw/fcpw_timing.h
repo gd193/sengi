@@ -1,4 +1,5 @@
 #pragma once
+#include "morton_order.h"
 #include <cuda.h>
 #include <dlfcn.h>
 #include <algorithm>
@@ -36,6 +37,7 @@ struct CudaDriver {
     decltype(&cuGraphGetNodes) cuGraphGetNodes_fn = load<decltype(&cuGraphGetNodes)>(CUDA_NAME(cuGraphGetNodes));
     decltype(&cuGraphInstantiateWithFlags) cuGraphInstantiateWithFlags_fn = load<decltype(&cuGraphInstantiateWithFlags)>(CUDA_NAME(cuGraphInstantiateWithFlags));
     decltype(&cuGraphKernelNodeGetParams) cuGraphKernelNodeGetParams_fn = load<decltype(&cuGraphKernelNodeGetParams)>(CUDA_NAME(cuGraphKernelNodeGetParams));
+    decltype(&cuLaunchKernel) cuLaunchKernel_fn = load<decltype(&cuLaunchKernel)>(CUDA_NAME(cuLaunchKernel));
     decltype(&cuGraphLaunch) cuGraphLaunch_fn = load<decltype(&cuGraphLaunch)>(CUDA_NAME(cuGraphLaunch));
     decltype(&cuGraphNodeGetType) cuGraphNodeGetType_fn = load<decltype(&cuGraphNodeGetType)>(CUDA_NAME(cuGraphNodeGetType));
     decltype(&cuStreamBeginCapture) cuStreamBeginCapture_fn = load<decltype(&cuStreamBeginCapture)>(CUDA_NAME(cuStreamBeginCapture));
@@ -51,6 +53,8 @@ inline CudaDriver& driver() { static CudaDriver api; return api; }
 
 extern "C" void* switchBenchmarkQueueStream(rhi::ICommandQueue*, void*);
 extern "C" void completeBenchmarkHeapEvents(rhi::IDevice*, void*);
+
+void initializeInteractions(unsigned *, int, CUstream);
 
 struct KernelTiming {
     std::vector<double> samples_ms;
@@ -78,12 +82,13 @@ struct NativeGraphResources {
     }
 };
 
-template<class Query>
-KernelTiming timeKernelOnly(
-    fcpw::GPUContext& context, const fcpw::ComputeShader& shader,
-    const Query& query,
-    const std::function<void(const fcpw::ComputeShader&, const fcpw::ShaderCursor&)>& bindBvh,
-    uint32_t groups, uint32_t launches, uint32_t repeats, int warmups, std::vector<fcpw::GPUInteraction>& result) {
+template <class Query>
+KernelTiming timeResidentQuery(
+    bool mortonOrder, bool sparseWrites, fcpw::GPUContext &context,
+    const fcpw::ComputeShader &shader, const Query &query,
+    const std::function<void(const fcpw::ComputeShader &, const fcpw::ShaderCursor &)> &bindBvh,
+    uint32_t groups, uint32_t launches, uint32_t repeats, int warmups,
+    std::vector<fcpw::GPUInteraction> &result) {
     using namespace fcpw;
     NativeHandle native;
     if (context.queue->getNativeHandle(&native) != SLANG_OK || native.type != NativeHandleType::CUstream)
@@ -152,27 +157,55 @@ KernelTiming timeKernelOnly(
         if (timing.captured_kernels != 1) throw std::runtime_error("expected exactly one FCPW kernel");
         cudaCheck(driver().cuFuncGetAttribute_fn(&timing.regs, CU_FUNC_ATTRIBUTE_NUM_REGS, params.func), "get register count");
         cudaCheck(driver().cuFuncGetAttribute_fn(&timing.local_bytes, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, params.func), "get local memory");
-        cudaCheck(driver().cuGraphCreate_fn(&native_graph.kernels, 0), "create kernel-only graph");
-        CUgraphNode previous = nullptr;
-        for (uint32_t i = 0; i < launches; ++i) {
-            CUgraphNode current;
-            cudaCheck(driver().cuGraphAddKernelNode_fn(&current, native_graph.kernels, previous ? &previous : nullptr,
-                                          previous ? 1 : 0, &params), "add FCPW kernel node");
-            previous = current;
-        }
-        cudaCheck(driver().cuGraphInstantiateWithFlags_fn(&native_graph.kernel_exec, native_graph.kernels, 0), "instantiate kernel-only graph");
-        cudaCheck(driver().cuGraphLaunch_fn(native_graph.kernel_exec, stream), "warm kernel-only graph");
-        cudaCheck(driver().cuStreamSynchronize_fn(stream), "warm graph sync");
-        cudaCheck(driver().cuEventCreate_fn(&native_graph.start, 0), "create start event");
-        cudaCheck(driver().cuEventCreate_fn(&native_graph.stop, 0), "create stop event");
-        for (uint32_t repeat = 0; repeat < repeats; ++repeat) {
-            cudaCheck(driver().cuEventRecord_fn(native_graph.start, stream), "record start");
-            cudaCheck(driver().cuGraphLaunch_fn(native_graph.kernel_exec, stream), "launch kernel-only graph");
-            cudaCheck(driver().cuEventRecord_fn(native_graph.stop, stream), "record stop");
-            cudaCheck(driver().cuEventSynchronize_fn(native_graph.stop), "wait for stop");
-            float ms;
-            cudaCheck(driver().cuEventElapsedTime_fn(&ms, native_graph.start, native_graph.stop), "elapsed event time");
-            timing.samples_ms.push_back(double(ms) / launches);
+        if (mortonOrder) {
+            static_assert(sizeof(GPUInteraction) == 10 * sizeof(unsigned));
+            MortonBatch order(query.nQueries);
+            auto ptr = [](const auto &buf) { return (unsigned *)buf.buffer->getDeviceAddress(); };
+            if constexpr (requires { query.rays; })
+                order.input(ptr(query.rays), sizeof(GPURay));
+            else
+                order.input(ptr(query.boundingSpheres), sizeof(GPUBoundingSphere));
+            if constexpr (requires { query.randNums; })
+                order.input(ptr(query.randNums), sizeof(fcpw::float3));
+            if constexpr (requires { query.flipNormalOrientation; })
+                order.input(ptr(query.flipNormalOrientation), 4);
+            order.output(ptr(query.interactions), sizeof(GPUInteraction));
+            timing.samples_ms = order.measure(stream, warmups, launches, repeats, [&] {
+                if (sparseWrites)
+                    initializeInteractions(ptr(query.interactions), query.nQueries, stream);
+                // Record the actual shader as a node in the outer Morton graph.
+                cudaCheck(driver().cuLaunchKernel_fn(
+                    params.func, params.gridDimX, params.gridDimY, params.gridDimZ,
+                    params.blockDimX, params.blockDimY, params.blockDimZ,
+                    params.sharedMemBytes, stream, params.kernelParams, params.extra),
+                    "launch captured FCPW kernel");
+            });
+        } else {
+            cudaCheck(driver().cuGraphCreate_fn(&native_graph.kernels, 0), "create kernel-only graph");
+            CUgraphNode previous = nullptr;
+            for (uint32_t i = 0; i < launches; ++i) {
+                CUgraphNode current;
+                cudaCheck(driver().cuGraphAddKernelNode_fn(&current, native_graph.kernels, previous ? &previous : nullptr,
+                                              previous ? 1 : 0, &params), "add FCPW kernel node");
+                previous = current;
+            }
+            cudaCheck(driver().cuGraphInstantiateWithFlags_fn(&native_graph.kernel_exec, native_graph.kernels, 0), "instantiate kernel-only graph");
+            cudaCheck(driver().cuGraphLaunch_fn(native_graph.kernel_exec, stream), "warm kernel-only graph");
+            cudaCheck(driver().cuStreamSynchronize_fn(stream), "warm graph sync");
+            cudaCheck(driver().cuEventCreate_fn(&native_graph.start, 0), "create start event");
+            cudaCheck(driver().cuEventCreate_fn(&native_graph.stop, 0), "create stop event");
+            for (uint32_t repeat = 0; repeat < repeats; ++repeat) {
+                cudaCheck(driver().cuEventRecord_fn(native_graph.start, stream), "record start");
+                cudaCheck(driver().cuGraphLaunch_fn(native_graph.kernel_exec, stream),
+                          "launch kernel-only graph");
+                cudaCheck(driver().cuEventRecord_fn(native_graph.stop, stream), "record stop");
+                cudaCheck(driver().cuEventSynchronize_fn(native_graph.stop), "wait for stop");
+                float ms;
+                cudaCheck(
+                    driver().cuEventElapsedTime_fn(&ms, native_graph.start, native_graph.stop),
+                    "elapsed event time");
+                timing.samples_ms.push_back(double(ms) / launches);
+            }
         }
         completeBenchmarkHeapEvents(context.device.get(), stream);
     }

@@ -1,3 +1,4 @@
+#include "morton_order.h"
 // Resident, single-mesh cuBQL triangle queries. Pass the exported fixture directory.
 #include <cuda_runtime.h>
 #include <climits>
@@ -142,7 +143,32 @@ template <Mode mode>
 void bench(const Fixture &fixture, const std::string &path, Inputs in, Outputs out, cudaStream_t stream) {
     const int block = fixture.block;
     auto launch = [&] { query<mode><<<(in.n + block - 1) / block, block, 0, stream>>>(in, out); };
-    measure(launch, fixture, stream, path);
+    if (fixture.mortonOrder) {
+        MortonBatch batch(in.n, in.lower != nullptr);
+        batch.input(in.p);
+        batch.input(in.o);
+        batch.input(in.lower);
+        batch.input(in.upper);
+        batch.input(in.d);
+        batch.input(in.radii);
+        batch.input(in.min_t);
+        batch.input(in.max_t);
+        batch.input(in.excluded);
+        if constexpr (mode != first_hit && mode != closest_point && mode != knn)
+            batch.output(out.value);
+        if constexpr (mode == first_hit || mode == closest_point || mode == knn ||
+                      mode == all_hits) {
+            int width = 4 * (mode == knn ? 4 : mode == all_hits ? in.max_hits : 1);
+            batch.output(out.ids, width);
+            batch.output(out.dist, width);
+        }
+        if constexpr (mode == closest_point)
+            batch.output(out.points);
+        writeSamples(path, batch.measure(stream, fixture.warmups, fixture.launches, fixture.repeats,
+                                         launch));
+    } else {
+        measure(launch, fixture, stream, path);
+    }
     if constexpr (mode != first_hit && mode != closest_point && mode != knn)
         save(path + ".value", out.value, in.n);
     if constexpr (mode == first_hit || mode == closest_point || mode == knn || mode == all_hits) {

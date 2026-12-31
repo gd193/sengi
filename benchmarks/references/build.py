@@ -276,8 +276,34 @@ def _compile(args, selected, stage):
         }
 
     sources = source_hashes()
+    # Link the same resident sort implementation into each mesh benchmark.
+    # Compile it separately because FCPW and OptiX use host C++ compilers.
+    ordered_meshes = {"cubql_mesh", "fcpw_queries", "optix_mesh"}
+    objects = {}
+    if selected & {"cubql", "fcpw", "optix"}:
+        import warp
+
+        warp_headers = Path(warp.__file__).resolve().parent / "native"
+        package_src = ROOT.parents[1] / "src"
+        def compile_object(source, extra_flags=()):
+            target = stage / (source.stem + ".o")
+            cmd = [args.cuda / "bin/nvcc", "-ccbin", args.cuda_host, "-std=c++17",
+                   "-O3", "-arch=sm_" + args.arch, "-Xcompiler", "-fPIC",
+                   *extra_flags, "-c", source, "-o", target]
+            subprocess.run(list(map(str, cmd)), check=True)
+            return target
+
+        objects["order"] = compile_object(ROOT / "morton_order.cu", [
+            "-DWP_ENABLE_CUDA=1", "-I" + str(warp_headers), "-I" + str(package_src)])
+        if "fcpw" in selected:
+            objects["interactions"] = compile_object(ROOT / "fcpw/initialize_interactions.cu")
+
     for name, flags in _commands(args, selected):
         binary = stage / name
+        if name in ordered_meshes:
+            flags = [*flags, objects["order"]]
+            if name == "fcpw_queries":
+                flags += [objects["interactions"], "-lcudart"]
         command = list(map(str, [*flags, "-o", binary]))
         print(shlex.join(command), flush=True)
         subprocess.run(command, check=True)
@@ -293,6 +319,11 @@ def _compile(args, selected, stage):
         }
         if name == "fcpw_queries":
             artifacts[name].update(runtime_sha256=runtime, auxiliary=auxiliary)
+        if name in ordered_meshes:
+            key_header = package_src / "sengi/util/native/morton.h"
+            artifacts[name].setdefault("runtime_sha256", {})[str(key_header)] = file_hash(key_header)
+    for obj in objects.values():
+        obj.unlink()
     if sources != source_hashes():
         raise RuntimeError("native sources changed during compilation; rebuild")
     for path in stage.iterdir():

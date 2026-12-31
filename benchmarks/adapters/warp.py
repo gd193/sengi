@@ -419,7 +419,7 @@ def execute(geometry, jobs, options):
         launch = bind_kernel(
             kernel, parameters, inputs, job.case.batch_size, device, options.block_dim or block
         )
-        arrays, samples, timing = measure(launch, options)
+        arrays, samples, timing = measure(launch, options, order=job.case.order, input_names=input_names)
         if job.case.query == "nearest_selected":
             selected, status = arrays
             arrays = selected["point"], selected["distance"], selected["id"], status

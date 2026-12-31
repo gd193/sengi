@@ -180,7 +180,7 @@ def main():
         from benchmarks.codegen import fingerprints
 
         args = SimpleNamespace(
-            suite="full", adapter=runner.ADAPTERS, assets=Path.cwd() / "asset", params={},
+            suite="full", order=None, adapter=runner.ADAPTERS, assets=Path.cwd() / "asset", params={},
             **dict.fromkeys(("mesh", "size", "query", "workload", "count", "seed", "metric")),
         )
         jobs = runner.plan(args)

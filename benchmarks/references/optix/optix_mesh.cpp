@@ -1,3 +1,4 @@
+#include "morton_order.h"
 // Hardware triangle intersection using an indexed OptiX GAS and one ray per query.
 #include "fixture.h"
 #include "optix_mesh.h"
@@ -191,34 +192,53 @@ int main(int argc, char **argv) try {
         auto launch = [&] {
             check(optixLaunch(pipeline, stream, params, sizeof(batch), &sbt, n, 1, 1));
         };
-        if (std::getenv("OPTIX_BENCH_DEBUG"))
-            std::cerr << mode << " warmup\n";
-        for (int j = 0; j < fixture.warmups; ++j)
-            launch();
-        check(cudaStreamSynchronize(stream));
-        check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL));
-        for (int r = 0; r < fixture.repeats; ++r) {
-            for (int j = 0; j < fixture.launches; ++j) launch();
-            check(cudaStreamSynchronize(stream));
-        }
-        check(cuptiActivityDisable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL));
-        check(cuptiActivityFlushAll(0));
         const auto &path = item.prefix;
-        {
-            std::lock_guard lock(intervalsMutex);
-            if (intervals.size() != size_t(fixture.launches * fixture.repeats))
-                throw std::runtime_error( "unexpected number of timed kernels: " +
-                                         std::to_string(intervals.size()));
-            std::sort(intervals.begin(), intervals.end());
-            std::ofstream samples(path + ".ms");
-            samples.precision(12);
-            for (int r = 0; r < fixture.repeats; ++r) {
-                uint64_t ns = 0;
-                for (int j = 0; j < fixture.launches; ++j)
-                    ns += intervals[r * fixture.launches + j].second - intervals[r * fixture.launches + j].first;
-                samples << ns / (fixture.launches * 1e6) << "\n";
+        if (fixture.mortonOrder) {
+            MortonBatch order(n);
+            order.input(batch.points);
+            order.input(batch.origins);
+            order.input(batch.directions);
+            order.input(batch.min_t);
+            order.input(batch.max_t);
+            if (mode != "first_hit")
+                order.output(batch.value);
+            if (mode == "first_hit" || mode == "all_hits") {
+                order.output(batch.face, 4 * batch.max_hits);
+                order.output(batch.dist, 4 * batch.max_hits);
             }
-            intervals.clear();
+            writeSamples(path, order.measure(stream, fixture.warmups, fixture.launches,
+                                             fixture.repeats, launch));
+        } else {
+            if (std::getenv("OPTIX_BENCH_DEBUG"))
+                std::cerr << mode << " warmup\n";
+            for (int j = 0; j < fixture.warmups; ++j)
+                launch();
+            check(cudaStreamSynchronize(stream));
+            check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL));
+            for (int r = 0; r < fixture.repeats; ++r) {
+                for (int j = 0; j < fixture.launches; ++j)
+                    launch();
+                check(cudaStreamSynchronize(stream));
+            }
+            check(cuptiActivityDisable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL));
+            check(cuptiActivityFlushAll(0));
+            {
+                std::lock_guard lock(intervalsMutex);
+                if (intervals.size() != size_t(fixture.launches * fixture.repeats))
+                    throw std::runtime_error("unexpected number of timed kernels: " +
+                                             std::to_string(intervals.size()));
+                std::sort(intervals.begin(), intervals.end());
+                std::ofstream samples(path + ".ms");
+                samples.precision(12);
+                for (int r = 0; r < fixture.repeats; ++r) {
+                    uint64_t ns = 0;
+                    for (int j = 0; j < fixture.launches; ++j)
+                        ns += intervals[r * fixture.launches + j].second -
+                              intervals[r * fixture.launches + j].first;
+                    samples << ns / (fixture.launches * 1e6) << "\n";
+                }
+                intervals.clear();
+            }
         }
         if (mode != "first_hit")
             dump(path + ".value", batch.value, n);

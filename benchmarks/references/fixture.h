@@ -48,6 +48,7 @@ struct Fixture {
     std::unordered_map<std::string, NativeArray> geometry;
     std::vector<NativeCase> cases;
     int block, warmups, launches, repeats, leaf;
+    bool mortonOrder = false;
 
     explicit Fixture(const std::string &directory) {
         std::ifstream manifest(directory + "/manifest.tsv");
@@ -62,7 +63,11 @@ struct Fixture {
             std::istringstream row(line);
             std::string record, name, path, dtype, shape;
             row >> record;
-            if (record == "case") {
+            if (record == "query_order") {
+                if (!(row >> name) || name != "morton")
+                    throw std::runtime_error("invalid query order");
+                mortonOrder = true;
+            } else if (record == "case") {
                 NativeCase item;
                 if (!(row >> item.key >> item.mode >> item.count) || item.count < 1)
                     throw std::runtime_error("invalid case in native fixture");
@@ -103,6 +108,12 @@ struct Fixture {
         return geometry.at(name).read<T>();
     }
 };
+
+inline void writeSamples(const std::string& prefix, const std::vector<double>& times) {
+    std::ofstream samples(prefix + ".ms");
+    samples.precision(12);
+    for (double ms : times) samples << ms << '\n';
+}
 
 template<class T> void writeArray(const std::string &path, const std::vector<T> &data) {
     if (!std::ofstream(path, std::ios::binary).write(

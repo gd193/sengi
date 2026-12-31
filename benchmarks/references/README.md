@@ -11,7 +11,9 @@ checkouts and selected with `python -m benchmarks run --adapter ...`.
 | `optix` | Hardware triangle ray crossings, first hit, occlusion and point parity. |
 | `cudakdtree_fixed`, `cudakdtree_heap`, `cudakdtree_fixed_stack`, `cudakdtree_heap_stack` | 2D/3D point KNN with CCT or stack traversal. |
 
-GPU timings use CUDA graph events, with CUPTI activity timing for OptiX.
+The default mesh sweep captures the full Morton pipeline in a CUDA graph
+and times replays with CUDA events. Original-order OptiX uses CUPTI activity
+timing. Rebuild all mesh adapters after changing the shared timing code.
 Construction,
 transfers, shader compilation and result decoding are outside the timing
 interval. Point KNN reports squared distances. Heap candidates are sorted and
@@ -25,7 +27,7 @@ headers and libraries. Select the architecture with `--arch`. The native build
 manifest records the command, compiler versions, upstream revisions and content
 hashes for each executable. Use a work-drive output directory.
 
-The triangle baseline used cuBQL `20f9db19`, FCPW `e498ca81`, Slang-RHI
+The earlier small-batch triangle comparison used cuBQL `20f9db19`, FCPW `e498ca81`, Slang-RHI
 `12f1bffb`, and OptiX 9.1 `f1f6dd80`. The previous
 point-KNN comparison used cuBQL `d2e62a39` and cudaKDTree `37ce4c37`.
 For a build that includes triangles and points, use a cuBQL revision that
@@ -44,7 +46,7 @@ python -m benchmarks build --adapter cubql,fcpw,optix,cudakdtree \
     --cudakdtree "$CUDA_KD_TREE" --fcpw "$FCPW" --fcpw-build "$ART/fcpw-build" \
     --optix "$OPTIX" --output "$ART/bin"
 python -m benchmarks run --suite triangles --binaries "$ART/bin" \
-    --count 512 --param radius=0.05 --output "$ART/triangles"
+    --output "$ART/triangles"
 python -m benchmarks run --suite point_knn --binaries "$ART/bin" \
     --mesh points2,points3 --size 1024 --count 1024 --output "$ART/knn"
 python -m benchmarks report "$ART/triangles"
@@ -64,6 +66,7 @@ The runner writes a temporary directory with `manifest.tsv`, `arrays/`, and
 size, warmups, launches per repeat, repeats and leaf threshold. Subsequent
 tab-separated records have these fields.
 
+- `query_order morton` enables end-to-end ordering for the whole fixture. Omit it for original order.
 - `geometry NAME PATH DTYPE SHAPE` describes each geometry array.
 - `case KEY MODE BATCH_SIZE` opens one selected case and sets its output prefix
   to `out/KEY`.

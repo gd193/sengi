@@ -97,13 +97,12 @@ void execute(const Fixture &fixture, const std::string &source,
                 shader.loadProgram(context, mode == "star_radius" || mode == "sample_boundary"
                                                 ? boundary : module, libs, entry);
                 std::vector<GPUInteraction> hits;
-                auto times = timeKernelOnly(context, shader, query, bind,
-                    countThreadGroups(item.count, fixture.block, false),
-                    fixture.launches, fixture.repeats, fixture.warmups, hits);
-                std::ofstream samples(item.prefix + ".ms");
-                samples.precision(12);
-                for (auto ms : times.samples_ms)
-                    samples << ms << "\n";
+                auto times = timeResidentQuery(
+                    fixture.mortonOrder, mode != "star_radius" && mode != "sample_boundary",
+                    context, shader, query, bind,
+                    countThreadGroups(item.count, fixture.block, false), fixture.launches,
+                    fixture.repeats, fixture.warmups, hits);
+                writeSamples(item.prefix, times.samples_ms);
 
                 writeArray(item.prefix + ".bin", hits);
                 std::ofstream(item.prefix + ".json")

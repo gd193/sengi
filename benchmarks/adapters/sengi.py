@@ -432,6 +432,7 @@ def execute(geometry, jobs, options, *, launches=None, record_clocks=False, reco
             count = options.launches if launches is None else launches.get(job.key)
             arrays, samples, timing = measure(
                 launch, replace(options, launches=count or options.launches),
+                order=case.order, input_names=CATALOG[case.query].inputs,
                 estimate_launches=count is None, record_clocks=record_clocks,
             )
             if case.query == "nearest_selected":
