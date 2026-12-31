@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from benchmarks.gpu import gpu_environment, work_root
+from benchmarks.gpu import work_root
 from benchmarks.results import digest
 
 TOOL_ROOT = Path(__file__).resolve().parents[1]
@@ -36,14 +36,13 @@ def tree_hash(root=ROOT):
         return git("write-tree", root=root, env=env)
 
 
-def environment():
+def environment(hardware):
     return {
         "host": platform.node(),
         "platform": platform.platform(),
         "python": platform.python_version(),
         "packages": {package: importlib.metadata.version(package) for package in PACKAGES},
-        "gpu0": gpu_environment(0),
-        "gpu1": gpu_environment(1),
+        "gpu": hardware,
     }
 
 

@@ -1,4 +1,4 @@
-"""Workers for GPU 1 code generation and independent GPU 0 timing runs."""
+"""Isolated CUDA workers for preparation, controls and independent timing runs."""
 
 import json
 import sys
@@ -19,6 +19,7 @@ from benchmarks.execution import (
     adapter_results,
     control_drift,
 )
+from benchmarks.gpu import verify_device
 from benchmarks.queries.validation import carried_dispute
 from benchmarks.results import array_digest, digest, file_hash, write_json
 from benchmarks.storage import (
@@ -163,23 +164,41 @@ def execute(config, options):
 
     for fixture, geometry, geometry_sha, cases in grouped_fixtures(pending):
         print(f"{fixture[:2]}: {len(cases)} cases", flush=True)
-        jobs = runner.make_jobs(cases, geometry)
+        groups = list(planner.execution_groups(cases))
+        ordered = {cid: case for group in groups for cid, case in group.items()}
         stream = adapter_results(
             "sengi",
             geometry,
-            jobs,
+            runner.make_jobs(ordered, geometry),
             options,
             launches=config["launches"],
             record_clocks=True,
             cases=cases,
         )
-        for job, outputs, samples, metadata in stream:
-            row = measure_case(
-                config, geometry, geometry_sha, job, options, outputs, samples, metadata
-            )
-            save_record(checkpoint / job.key, row, context=context)
-            result["cases"][job.key] = row
-            del job, outputs
+        prepared = {}
+        for group in groups:
+            for item, fresh, checks in collect_group(
+                config, geometry, group, stream, options, prepared
+            ):
+                job, outputs, samples, metadata = item
+                row = measure_case(
+                    config,
+                    geometry,
+                    geometry_sha,
+                    job,
+                    options,
+                    outputs,
+                    samples,
+                    metadata,
+                    fresh,
+                    checks,
+                )
+                save_record(checkpoint / job.key, row, context=context)
+                result["cases"][job.key] = row
+                del item, job, outputs
+        if next(stream, None) is not None:
+            raise ValueError("unexpected extra Sengi answer")
+        del prepared
     for key, entry in config["builds"].items():
         if key in result["builds"]:
             continue
@@ -204,8 +223,67 @@ def execute(config, options):
     return result
 
 
+def collect_group(config, geometry, group, stream, options, prepared):
+    """Compare small batches together. Keep only one large Sengi answer live."""
+    pending = {}
+    requests = defaultdict(list)
+    tiers = {}
+    for cid in group:
+        item = next(stream, None)
+        if item is None or item[0].key != cid:
+            raise ValueError(f"missing or out-of-order Sengi result for {cid}")
+        job, metadata = item[0], item[3]
+        names = config["refresh_references"].get(cid, ())
+        if not names:
+            yield item, {}, {}
+            del item, job
+            continue
+        pending[cid] = item, {}, {}
+        tiers[cid] = metadata["launches"]
+        for name in names:
+            requests[name].append(job)
+
+    for name, jobs in requests.items():
+        missing = (
+            native.available(name, jobs[0].case, geometry.primitive, options)
+            if name != "warp"
+            else None
+        )
+        if missing:
+            for job in jobs:
+                pending[job.key][1][name] = {"status": "missing", "reason": missing}
+            continue
+        remaining = {job.key for job in jobs}
+        for job, answers, times, timing in runner.timed_batches(
+            name, geometry, jobs, options, tiers, prepared=prepared
+        ):
+            cid = job.key
+            if cid not in remaining or timing["launches"] != tiers[cid]:
+                raise ValueError(f"unexpected {name} case or launch tier for {cid}")
+            remaining.remove(cid)
+            item, fresh, checks = pending[cid]
+            fresh[name] = dict(
+                sample_record(times, timing, job.case.order, options.repeats),
+                output_sha256=array_digest(answers),
+            )
+            checks[name] = compare(job, geometry, name, answers, item[1])
+            del answers
+        if remaining:
+            raise ValueError(f"missing {name} measurements for {sorted(remaining)}")
+    yield from pending.values()
+
+
 def measure_case(
-    config, geometry, geometry_sha, job, options, outputs, samples, metadata
+    config,
+    geometry,
+    geometry_sha,
+    job,
+    options,
+    outputs,
+    samples,
+    metadata,
+    fresh,
+    checks,
 ):
     cid, case = job.key, job.case
     entry = config["cases"][cid]
@@ -221,28 +299,8 @@ def measure_case(
     if expected and any(row[key] != value for key, value in expected.items()):
         raise ValueError(f"prepared fixture changed while recording {cid}")
 
-    refs = config["references"].get(cid, {}).copy()
-    fresh = {}
-    checks = {}
+    refs = config["references"].get(cid, {})
     matched = replace(options, launches=metadata["launches"])
-    for name in config["refresh_references"].get(cid, ()):
-        missing = (
-            native.available(name, case, geometry.primitive, matched)
-            if name != "warp"
-            else None
-        )
-        if missing:
-            fresh[name] = {"status": "missing", "reason": missing}
-            continue
-        ((_, answers, times, timing),) = adapter_results(name, geometry, [job], matched)
-        if timing["launches"] != matched.launches:
-            raise ValueError(f"reference launch tier changed for {cid}")
-        fresh[name] = dict(
-            sample_record(times, timing, case.order, options.repeats),
-            output_sha256=array_digest(answers),
-        )
-        checks[name] = compare(job, geometry, name, answers, outputs)
-        del answers
     row.update(
         validate_outputs(config, geometry, job, outputs, row, refs, matched, checks)
     )
@@ -334,6 +392,7 @@ def validate_outputs(
 def main():
     mode, raw_config, raw_output = sys.argv[1:]
     config = json.loads(Path(raw_config).read_text())
+    verify_device(config["gpu_uuid"])
     options = Timing(
         repeats=5,
         warmups=3,

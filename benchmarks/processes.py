@@ -6,21 +6,33 @@ import subprocess
 import sys
 from time import monotonic
 
-from benchmarks.gpu import (
-    gpu_environment,
-)
+from benchmarks.gpu import reserve_gpu
 from benchmarks.ledger import TOOL_ROOT
 from benchmarks.results import (
     write_json,
 )
 
 
-def worker(mode, config, source, staging, gpu, *, lock_fd=None):
+def codegen(config, source, staging, gpu, prepare_gpu):
+    if prepare_gpu is None or prepare_gpu in (gpu.uuid, gpu.index):
+        return worker("codegen", config, source, staging, gpu=gpu)
+
+    def compatible(info):
+        return all(
+            info[key] == gpu.hardware[key]
+            for key in ("compute_cap", "driver_version", "cuda_toolkit")
+        )
+
+    with reserve_gpu(prepare_gpu, eligible=compatible) as compiler:
+        return worker("codegen", config, source, staging, gpu=compiler)
+
+
+def worker(mode, config, source, staging, *, gpu):
     request = staging / "request.json"
     output = staging / "response.json"
-    write_json(request, config)
+    write_json(request, config | {"gpu_uuid": gpu.uuid})
     env = os.environ | {
-        "CUDA_VISIBLE_DEVICES": gpu_environment(gpu)["uuid"],
+        "CUDA_VISIBLE_DEVICES": gpu.uuid,
         "PYTHONPATH": os.pathsep.join((str(source / "src"), str(TOOL_ROOT))),
         "PYTHONSAFEPATH": "1",
         "PYTHONUNBUFFERED": "1",
@@ -38,7 +50,7 @@ def worker(mode, config, source, staging, gpu, *, lock_fd=None):
         cwd=source,
         env=env,
         check=True,
-        pass_fds=(lock_fd,) if lock_fd is not None else (),
+        pass_fds=(gpu.fd,),
     )
     result = json.loads(output.read_text())
     result["wall_seconds"] = monotonic() - start
@@ -52,7 +64,7 @@ def timings(
     binaries,
     runs,
     *,
-    lock_fd,
+    gpu,
     anchor,
     baseline_cases=None,
     references=None,
@@ -94,7 +106,7 @@ def timings(
             "warm_retry": warm_retry and index == 0,
         }
         print(f"Timing run {index + 1}/{runs}", flush=True)
-        measured = worker("timing", request, source, staging, gpu=0, lock_fd=lock_fd)
+        measured = worker("timing", request, source, staging, gpu=gpu)
         results.append(measured)
         if measured["drift"]:
             return results, [dict(issue, run=index + 1) for issue in measured["drift"]]

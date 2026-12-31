@@ -1,6 +1,7 @@
 """Benchmark runs persist point-KNN failures and validated answers."""
 
 import csv
+from contextlib import nullcontext
 
 import numpy as np
 import pytest
@@ -37,7 +38,7 @@ def test_point_knn_uses_squared_caps_and_scores(dimension):
 
 @pytest.mark.parametrize("failure_stage", ["prepare", "execute", "validate", None])
 def test_point_knn_run_persists_failures(tmp_path, monkeypatch, failure_stage):
-    monkeypatch.setattr("benchmarks.runner.hardware", lambda device: {"gpu": "fixture"})
+    monkeypatch.setattr("benchmarks.gpu.selected_device", lambda selector: nullcontext({}))
     output = tmp_path / "run"
 
     def execute(geometry, jobs, options, **kwargs):

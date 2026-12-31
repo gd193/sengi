@@ -6,7 +6,7 @@ from subprocess import run
 import pytest
 import warp as wp
 
-from benchmarks import changed, discovery, ledger, processes, recording, regression
+from benchmarks import changed, discovery, gpu, ledger, processes, recording, regression
 
 
 def test_regression_requires_three_independent_medians():
@@ -207,7 +207,7 @@ def test_checkpoints_are_bounded_and_integrity_checked(tmp_path):
 def test_timing_workers_freeze_probe_tier_and_reject_drift(monkeypatch, tmp_path):
     requests = []
 
-    def worker(mode, request, source, staging, gpu, *, lock_fd):
+    def worker(mode, request, source, staging, *, gpu):
         requests.append(request["launches"].copy())
         if len(requests) == 1:
             return {
@@ -223,7 +223,7 @@ def test_timing_workers_freeze_probe_tier_and_reject_drift(monkeypatch, tmp_path
         {"case": {}},
         tmp_path,
         3,
-        lock_fd=None,
+        gpu=None,
         checkpoints=tmp_path / "passes",
         budget_root=tmp_path,
         anchor={"memory_copy": {"median_ms": 1.0}},
@@ -251,7 +251,7 @@ def test_changed_rejects_external_scope():
 
 
 @pytest.mark.parametrize("layout_change", [False, True])
-def test_focused_experiment_queues_despite_rough_estimate(
+def test_focused_experiment_times_despite_rough_estimate(
     tmp_path, monkeypatch, capsys, layout_change
 ):
     from types import SimpleNamespace
@@ -303,17 +303,26 @@ def test_focused_experiment_queues_despite_rough_estimate(
 
     monkeypatch.setattr(processes, "worker", fixtures)
 
-    class Queued(Exception):
+    class Started(Exception):
         pass
 
-    def queue():
-        raise Queued
+    def start(*args, **kwargs):
+        raise Started
 
-    monkeypatch.setattr(changed, "timing_queue", queue)
+    monkeypatch.setattr(processes, "timings", start)
     monkeypatch.setattr(recording, "preflight_storage", lambda *args: None)
-    with pytest.raises(Queued):
+    with pytest.raises(Started):
         changed._compare(
-            args, base, {}, None, tmp_path, 0.0, state, "experiment", focused=candidate
+            args,
+            base,
+            {},
+            None,
+            tmp_path,
+            0.0,
+            state,
+            "experiment",
+            gpu=None,
+            focused=candidate,
         )
     output = capsys.readouterr().out
     assert (
@@ -345,7 +354,6 @@ def test_experiment_cli_limits_the_process_group(monkeypatch):
 
 def test_main_baselines_are_recorded_and_selected_by_mode(tmp_path, monkeypatch):
     import json
-    from contextlib import nullcontext
 
     from benchmarks import cli
     from benchmarks.results import write_json
@@ -355,23 +363,27 @@ def test_main_baselines_are_recorded_and_selected_by_mode(tmp_path, monkeypatch)
     monkeypatch.setattr(
         changed, "git", lambda *args: "" if args[0] == "rev-list" else "main-commit"
     )
-    monkeypatch.setattr(
-        changed,
-        "environment",
-        lambda: {gpu: {"compute_cap": 86} for gpu in ("gpu0", "gpu1")},
-    )
+    hardware = {
+        "uuid": "GPU-B",
+        "name": "B",
+        "compute_cap": "8.6",
+        "cuda_toolkit": [13, 4],
+    }
+    other = hardware | {"uuid": "GPU-A"}
+    devices = [("7", other), ("3", hardware)]
+    monkeypatch.setattr(gpu, "visible_gpus", lambda: devices)
+    monkeypatch.setattr(gpu, "_idle", lambda uuid: True)
+    monkeypatch.setattr(gpu, "work_root", lambda: tmp_path)
     monkeypatch.setattr(changed, "tree_hash", lambda *args: "tree")
     monkeypatch.setattr(recording, "tree_hash", changed.tree_hash)
     monkeypatch.setattr(recording, "git", changed.git)
-    monkeypatch.setattr(recording, "timing_queue", lambda: nullcontext(None))
-    monkeypatch.setattr(changed, "timing_queue", lambda: nullcontext(None))
     monkeypatch.setattr(
         changed, "record_path", lambda **kwargs: tmp_path / "tree" / "env"
     )
-    hardware = {"cuda_toolkit": list(wp.get_cuda_toolkit_version())}
     worker_modes = []
 
     def worker(mode, config, *args, **kwargs):
+        assert kwargs["gpu"].uuid == "GPU-B"
         worker_modes.append((mode, config["arithmetic"]))
         if mode == "codegen":
             return {
@@ -387,13 +399,19 @@ def test_main_baselines_are_recorded_and_selected_by_mode(tmp_path, monkeypatch)
         pytest.fail(f"unexpected worker {mode}")
 
     def timings(*args, arithmetic, **kwargs):
+        assert kwargs["gpu"].uuid == "GPU-B"
         worker_modes.append(("timing", arithmetic))
         return [{"controls": {"control": {"samples_ms": [1]}}, "wall_seconds": 0}], []
 
     monkeypatch.setattr(processes, "worker", worker)
     monkeypatch.setattr(processes, "timings", timings)
     for mode in ("fp32", "cfp32"):
-        assert cli.main(["changed", "--record-baseline", "--arithmetic", mode]) == 0
+        assert (
+            cli.main(
+                ["changed", "--record-baseline", "--gpu", "3", "--arithmetic", mode]
+            )
+            == 0
+        )
         assert cli.main(["changed", "--acceptance", "--arithmetic", mode]) == 0
     assert worker_modes == [
         (phase, mode)
@@ -401,8 +419,17 @@ def test_main_baselines_are_recorded_and_selected_by_mode(tmp_path, monkeypatch)
         for phase in ("codegen", "timing", "codegen", "fixtures")
     ]
     root = tmp_path / "sengi-baselines"
-    fp32 = json.loads((root / "main-commit" / "baseline.json").read_text())
-    manifest = root / "cfp32" / "main-commit" / "baseline.json"
+    (fp32_path,) = (root / "fp32" / "GPU-B").glob("*/main-commit/baseline.json")
+    fp32 = json.loads(fp32_path.read_text())
+    (manifest,) = (root / "cfp32" / "GPU-B").glob("*/main-commit/baseline.json")
+    assert fp32["environment"]["gpu"] == hardware
+    with pytest.raises(SystemExit):
+        cli.main(["changed", "--acceptance", "--gpu", "GPU-A"])
+    with monkeypatch.context() as patch:
+        patch.setattr(discovery, "protocol_identity", lambda: "different")
+        with pytest.raises(SystemExit):
+            cli.main(["changed", "--acceptance"])
+
     assert fp32["codegen"]["arithmetic"] == "fp32"
     assert json.loads(manifest.read_text())["codegen"]["arithmetic"] == "cfp32"
     write_json(manifest, fp32)
@@ -545,6 +572,7 @@ def test_recording_streams_references_once_and_resumes_each_case(tmp_path, monke
 
     monkeypatch.setattr(processes, "worker", execute)
     monkeypatch.setattr(worker, "adapter_results", fixture_adapter)
+    monkeypatch.setattr(worker.runner, "adapter_results", fixture_adapter)
     monkeypatch.setattr(worker, "preflight", lambda *args, **kwargs: None)
     monkeypatch.setattr(worker, "controls_run", lambda options: {"controls": {}})
 
@@ -555,7 +583,7 @@ def test_recording_streams_references_once_and_resumes_each_case(tmp_path, monke
             cases,
             tmp_path,
             3,
-            lock_fd=None,
+            gpu=None,
             anchor=None,
             recording=True,
             budget_root=tmp_path,
@@ -662,7 +690,7 @@ def test_partial_pass_binds_controls_and_case_identity(
             entries,
             binaries,
             1,
-            lock_fd=None,
+            gpu=None,
             anchor=None if recording_pass else {"copy": {"median_ms": 1.0}},
             checkpoints=tmp_path / "passes",
             budget_root=tmp_path,
@@ -727,6 +755,8 @@ def test_new_morton_experiment_checks_current_original(monkeypatch):
             "index_sha256": "packed",
             "timing_scope": TIMING_SCOPES["morton"],
         },
+        {},
+        {},
     )
     assert checked == ["original"]
     assert row["validation"] == "unverified change"
@@ -740,7 +770,6 @@ def test_new_morton_experiment_checks_current_original(monkeypatch):
 def test_full_resume_is_independent_of_drift_route(
     tmp_path, monkeypatch, preflight_drift
 ):
-    from contextlib import nullcontext
     from dataclasses import asdict
 
     from benchmarks.cases import Case
@@ -791,7 +820,6 @@ def test_full_resume_is_independent_of_drift_route(
     monkeypatch.setattr(recording, "_worktree", lambda commit: tmp_path)
     monkeypatch.setattr(recording, "tree_hash", lambda *args: "tree")
     monkeypatch.setattr(recording, "_previous_baseline", lambda *args: previous)
-    monkeypatch.setattr(recording, "timing_queue", lambda: nullcontext(None))
     monkeypatch.setattr(discovery, "case_scope", lambda *args: (plan.copy(), set()))
     monkeypatch.setattr(processes, "worker", worker)
     monkeypatch.setattr(processes, "timings", timings)
@@ -800,12 +828,226 @@ def test_full_resume_is_independent_of_drift_route(
             recording.record(
                 tmp_path,
                 "main",
-                env,
+                {"gpu": env},
                 tmp_path,
                 tmp_path,
+                gpu=None,
+                prepare_gpu=None,
                 stored=False,
                 arithmetic="fp32",
             )
         preflight_drift = not preflight_drift
     assert calls.count("controls") == 1
     assert calls[-1] == calls[-2] and calls[-1].name.startswith("full-")
+
+
+def test_gpu_selection_follows_cuda_visibility_and_uuid_locks(tmp_path, monkeypatch):
+    monkeypatch.setattr(gpu, "work_root", lambda: tmp_path)
+    monkeypatch.setattr(
+        gpu.subprocess, "check_output", lambda *a, **kw: '[["GPU-C","GPU-B"],[13,4]]'
+    )
+    busy = {"GPU-C"}
+
+    def smi(query, uuid=None):
+        if uuid is None:
+            return "\n".join(
+                f"{i}, GPU-{letter}, Example, 123, 8.6"
+                for i, letter in enumerate("ABC")
+            )
+        if "pid" in query:
+            return "999999" if uuid in busy else ""
+        return "0"
+
+    monkeypatch.setattr(gpu, "_smi", smi)
+    with pytest.raises(ValueError, match="visibility"), gpu.reserve_gpu("0"):
+        pytest.fail("hidden GPU selected")
+    with pytest.raises(ValueError, match="busy"), gpu.reserve_gpu("GPU-C"):
+        pytest.fail("busy GPU selected")
+    with gpu.reserve_gpu(None) as first:
+        assert first.uuid == "GPU-B" and first.index == "1"
+        with pytest.raises(ValueError, match="locked"), gpu.reserve_gpu("1"):
+            pytest.fail("same GPU selected twice")
+        busy.clear()
+        with gpu.reserve_gpu(None) as second:
+            assert second.uuid == "GPU-C"
+    with gpu.reserve_gpu("GPU-B") as again:
+        assert again.hardware == first.hardware
+
+
+def test_workers_pin_the_reserved_device_and_require_compatible_codegen(
+    tmp_path, monkeypatch
+):
+    import json
+
+    info = {
+        "uuid": "GPU-T",
+        "name": "timing",
+        "compute_cap": "8.6",
+        "driver_version": "123",
+        "cuda_toolkit": [13, 4],
+    }
+    prep = info | {"uuid": "GPU-P"}
+    monkeypatch.setattr(gpu, "work_root", lambda: tmp_path)
+    monkeypatch.setattr(gpu, "visible_gpus", lambda: [("5", info), ("4", prep)])
+    monkeypatch.setattr(gpu, "_idle", lambda uuid: True)
+    launched = []
+
+    def launch(command, *, env, pass_fds, **kwargs):
+        uuid = env["CUDA_VISIBLE_DEVICES"]
+        assert json.loads(Path(command[-2]).read_text())["gpu_uuid"] == uuid
+        assert len(pass_fds) == 1
+        launched.append((command[-3], uuid))
+        Path(command[-1]).write_text("{}")
+
+    monkeypatch.setattr(processes.subprocess, "run", launch)
+    with gpu.reserve_gpu("5") as timing:
+        processes.codegen({}, tmp_path, tmp_path, timing, None)
+        processes.codegen({}, tmp_path, tmp_path, timing, "4")
+        processes.worker("controls", {}, tmp_path, tmp_path, gpu=timing)
+        processes.worker("timing", {}, tmp_path, tmp_path, gpu=timing)
+        prep["compute_cap"] = "9.0"
+        with pytest.raises(ValueError, match="incompatible"):
+            processes.codegen({}, tmp_path, tmp_path, timing, "4")
+    assert launched == [
+        ("codegen", "GPU-T"),
+        ("codegen", "GPU-P"),
+        ("controls", "GPU-T"),
+        ("timing", "GPU-T"),
+    ]
+
+
+def test_selected_device_checks_warp_and_restores_visibility(tmp_path, monkeypatch):
+    import os
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "4,2")
+    monkeypatch.setattr(gpu, "work_root", lambda: tmp_path)
+    info = {"uuid": "GPU-B", "name": "B"}
+    monkeypatch.setattr(gpu, "visible_gpus", lambda: [("2", info)])
+    monkeypatch.setattr(gpu, "_idle", lambda uuid: True)
+    devices = [SimpleNamespace(uuid="GPU-A")]
+    monkeypatch.setattr(wp, "get_cuda_devices", lambda: devices)
+    with pytest.raises(ValueError, match="Warp sees"), gpu.selected_device("2"):
+        pytest.fail("worker used the wrong GPU")
+    assert os.environ["CUDA_VISIBLE_DEVICES"] == "4,2"
+    devices[0].uuid = "GPU-B"
+    pids = {"99999"}
+    monkeypatch.setattr(gpu, "_compute_pids", lambda uuid: pids)
+    with pytest.raises(ValueError, match="another compute"), gpu.selected_device("2"):
+        pytest.fail("a competing process started during preparation")
+    pids.clear()
+    with gpu.selected_device("GPU-B") as hardware:
+        assert hardware == info and os.environ["CUDA_VISIBLE_DEVICES"] == "GPU-B"
+    assert os.environ["CUDA_VISIBLE_DEVICES"] == "4,2"
+
+
+def test_reference_groups_match_order_and_launch_tier(monkeypatch):
+    from dataclasses import replace
+
+    import numpy as np
+
+    from benchmarks import changed_worker as worker
+    from benchmarks.cases import Case
+    from benchmarks.execution import TIMING_SCOPES, Job, Timing
+
+    case = Case("aabb_overlap", "bunny", "small", batch_size=1)
+    jobs = [
+        Job(case, {}, "a"),
+        Job(replace(case, order="morton"), {}, "b"),
+        Job(case, {}, "c"),
+        Job(case, {}, "d"),
+    ]
+    outputs = {"value": np.zeros(1, np.int32)}
+    tiers = {"a": 32, "b": 32, "c": 4, "d": 32}
+    calls = []
+
+    def measure(name, geometry, batch, options, *, prepared):
+        calls.append((name, tuple(job.key for job in batch), options.launches))
+        assert options.graph_warmup_ms == 0
+        for job in batch:
+            yield job, outputs, [1.0] * options.repeats, {
+                "device": options.device,
+                "timing_scope": TIMING_SCOPES[job.case.order],
+                "launches": options.launches,
+            }
+
+    monkeypatch.setattr(worker.runner, "adapter_results", measure)
+    monkeypatch.setattr(worker, "compare", lambda *args: {"status": "pass"})
+    config = {"refresh_references": dict.fromkeys(tiers, ("warp",))}
+    stream = ((job, outputs, [], {"launches": tiers[job.key]}) for job in jobs)
+    collected = list(worker.collect_group(config, None, tiers, stream, Timing(), {}))
+    assert calls == [
+        ("warp", ("a", "d"), 32),
+        ("warp", ("b",), 32),
+        ("warp", ("c",), 4),
+    ]
+    assert [item[0].key for item, _, _ in collected] == list(tiers)
+    assert all(refs["warp"]["metadata"]["launches"] == tiers[item[0].key]
+               and checks["warp"]["status"] == "pass" for item, refs, checks in collected)
+    with pytest.raises(ValueError, match="missing or out-of-order"):
+        list(worker.collect_group(config, None, tiers, iter(()), Timing(), {}))
+
+
+def test_warmup_is_paid_by_controls_only(monkeypatch):
+    from benchmarks import controls
+    from benchmarks.execution import Timing, comparable
+
+    seen = []
+    monkeypatch.setattr(controls.wp, "get_device", lambda _: None)
+    monkeypatch.setattr(controls.wp, "full", lambda *a, **kw: (1,))
+    monkeypatch.setattr(controls.wp, "empty_like", lambda source: None)
+
+    def capture(launch, options, **kwargs):
+        seen.append(options.graph_warmup_ms)
+        return (), [1.0], {"launches": options.launches, "sm_clock_mhz": [1000, 1000]}
+
+    monkeypatch.setattr(controls, "measure", capture)
+    options = Timing(repeats=5, warmups=3)
+    controls.measure_controls(options)
+    assert seen == [300, 300]
+    assert options.graph_warmup_ms == 0
+    metadata = dict(vars(options), instrumentation="CUDA graph events", timing_scope="resident kernel")
+    assert comparable(metadata, metadata)
+    assert not comparable(metadata, dict(metadata, graph_warmup_ms=300))
+
+
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="requires a CUDA GPU")
+def test_gpu_worker_groups_and_resumes_both_orders(tmp_path, monkeypatch):
+    from dataclasses import asdict, replace
+
+    from benchmarks import changed_worker as worker
+    from benchmarks.cases import Case
+    from benchmarks.execution import Timing, comparable
+
+    entries = {}
+    for query in ("radius_any", "aabb_overlap"):
+        case = Case(query, "bunny", "small", batch_size=1024, workload="near_surface")
+        for order in ("original", "morton"):
+            cid = query if order == "morton" else query + "-original"
+            entries[cid] = {"case": asdict(replace(case, order=order)), "generator": "test"}
+    config = {
+        "cases": entries,
+        "recording": True,
+        "references": {},
+        "refresh_references": {cid: ["warp"] for cid in entries},
+        "baseline_cases": {},
+        "expected_inputs": {},
+        "control_anchor": None,
+        "warm_retry": False,
+        "checkpoint": str(tmp_path / "pass"),
+        "budget_root": str(tmp_path),
+        "launches": {},
+        "builds": {},
+    }
+    options = Timing(repeats=5, warmups=3)
+    with gpu.selected_device(None):
+        result = worker.execute(config, options)
+        assert not result["drift"] and result["cases"].keys() == entries.keys()
+        recording.verify_orders(
+            entries, {cid: row["output_sha256"] for cid, row in result["cases"].items()}
+        )
+        for row in result["cases"].values():
+            assert row["validation"] == "reference validated"
+            assert comparable(row["metadata"], row["references"]["warp"]["metadata"])
+        monkeypatch.setattr(worker, "controls_run", lambda *_: pytest.fail("remeasured"))
+        assert worker.execute(config, options) == result

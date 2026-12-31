@@ -112,11 +112,10 @@ def test_ops_codegen_ledger_hit_loads_all_modules(cuda, tmp_path, monkeypatch):
     cases = {op.name, empty_sum.name}
     args = SimpleNamespace(codegen_only=True, select=sorted(cases), output=tmp_path / "report",
                            launches=1, repeats=1, warmups=1)
-    monkeypatch.setattr(ops, "gpu_environment", lambda index: {"uuid": str(cuda.uuid)})
-    monkeypatch.setattr(ops, "environment", dict)
+    hardware = {"uuid": str(cuda.uuid)}
     monkeypatch.setattr(ops, "record_path", lambda **kwargs: tmp_path / "ledger")
 
-    assert ops.run(args) == 0
+    assert ops.run(args, hardware) == 0
     report = (args.output / "ops.json").read_text()
     data = json.loads(report)
     assert data["config"]["fast_math"] is True
@@ -134,7 +133,7 @@ def test_ops_codegen_ledger_hit_loads_all_modules(cuda, tmp_path, monkeypatch):
 
     monkeypatch.setattr(wp, "load_module", load_module)
     monkeypatch.setattr(ops, "_resources", lambda *args: pytest.fail("ledger hit repeated cubin inspection"))
-    assert ops.run(args) == 0
+    assert ops.run(args, hardware) == 0
     assert (args.output / "ops.json").read_text() == report
     expressions = (op.fp32, op.cfp32, empty_sum.fp32, empty_sum.cfp32)
     expected = {operation_kernel(expr, fast_math=True).module for expr in expressions}

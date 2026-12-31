@@ -7,6 +7,7 @@ import warp as wp
 from benchmarks.timing import Launch, measure
 
 CONTROL_LAUNCHES = 256
+CONTROL_WARMUP_MS = 300
 MIN_CONTROL_SAMPLE_MS = 1.0
 
 
@@ -38,7 +39,7 @@ def control_record(samples, metadata):
 
 def measure_controls(options):
     # Batch launches so the CUDA-event timer can resolve a 1% change.
-    options = replace(options, launches=CONTROL_LAUNCHES)
+    options = replace(options, launches=CONTROL_LAUNCHES, graph_warmup_ms=CONTROL_WARMUP_MS)
     device = wp.get_device(options.device)
     source = wp.full(1 << 20, 2.0, dtype=wp.float32, device=device)
     output = wp.empty_like(source)

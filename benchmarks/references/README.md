@@ -13,8 +13,9 @@ checkouts and selected with `python -m benchmarks run --adapter ...`.
 
 The default mesh sweep captures the full Morton pipeline in a CUDA graph
 and times replays with CUDA events. Original-order OptiX uses CUPTI activity
-timing. Rebuild every native adapter for this timing protocol. CUDA graphs warm for
-300 ms before sampling except in the full merge suite, which warms each graph once. The harness uses zero repeats internally to regenerate
+timing. Native references replay each captured graph once before sampling.
+The 300 ms warm-up applies to the worker controls. Independent cases with the
+same geometry, order and launch count can share a native process and index. The harness uses zero repeats internally to regenerate
 a reference answer without measuring it.
 Construction, transfers, shader compilation and result decoding are outside the timing
 interval. Point KNN reports squared distances. Heap candidates are sorted and

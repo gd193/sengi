@@ -16,9 +16,40 @@ The default run measures the four-mesh triangle sweep at 10k, 30k, 100k, 300k, 1
 
 **Historical mesh numbers at 131,072 and 1,048,576 queries.** The [FP32 baseline CSV](../benchmarks/baselines/mesh-fp32.csv) contains all 4,560 backend/workload pairs from Cougar GPU 0 (RTX 3090), including 2,544 measured pairs and the unsupported cells. The 2026-12-09 run used Sengi revision `59427576960cc538f45dc567205ab5e0bc746c29`, SAH, leaf size 4, and seed 404. Compare `raw_ms` for original-order queries and `e2e_ms` for Morton-ordered queries with restoration. Use `ordered_ms` only for query execution on an already sorted batch. Times are medians of five GPU samples in one process. `output_check` compares each restored output with the same backend's original output. `original_reference_check` preserves the independent cross-library comparison, including the 234 mismatches. The lab archive at `/system/user/publicwork/volkmann/sengi-assets/perf-distance/morton-e2e-dec09/` contains the raw samples, timing methodology and reproduction archive. The sibling `mesh-throughput-ZCKp3FKv/` contains the unsorted run manifest and measurement records for the two-run report command.
 
-The explicit `full` suite checks merge coverage with a 20-minute budget on a lab RTX 3090. Its smaller triangle batches serve that time limit. The Linux CLI sends SIGTERM at 19m 50s and allows ten seconds for cleanup and a partial report. Use a fresh directory on local storage for wall measurements. All graph adapters replay each captured graph once before sampling in `full`. Only performance sweeps and the other presets add a 300 ms warm-up. Comparisons require matching warm-up durations.
+The explicit `full` suite checks merge coverage with a 20-minute budget on a lab RTX 3090. Its smaller triangle batches serve that time limit. The Linux CLI sends SIGTERM at 19m 50s and allows ten seconds for cleanup and a partial report. Use a fresh directory on local storage for wall measurements. Each captured query graph gets one untimed replay before sampling. The mesh, baseline and boundary timing runs warm the GPU with the worker controls. The merge and correctness suites skip these controls. Comparisons require matching warm-up settings.
 
 The smoke run samples queries near a sphere and checks nearest neighbors on points. It can use Sengi on its own. Build the independent libraries before timing them. A full run includes reasons for skipped adapter/query pairs. A missing explicitly selected adapter, an execution failure, a pending execution, an unexpected mismatch, or an unexpected pass of a listed comparison produces a nonzero exit code. A report can be generated for a partial run. Reports require the GPU-only run format because older records could certify results using host-computed answers. [Building and selecting the reference libraries](../benchmarks/references/README.md)
+
+## Selecting a GPU
+
+Check assignments and live usage first. On shared machines, restrict
+`CUDA_VISIBLE_DEVICES` to the eligible allocation before launching. The CLI
+can check local activity and locks. It cannot see external assignments.
+
+`run`, `check`, `changed`, `ops` and `sort` select the first idle, unlocked
+device in CUDA visibility order. Use `--gpu` with a physical `nvidia-smi`
+index or full GPU UUID to pin a device. A hidden, busy or locked selection
+fails immediately. Each command holds a lock under
+`$SENGI_WORK_ROOT/gpu-locks/<uuid>.lock` across preparation and execution.
+All checkouts on the same host must share this root. Workers see only their
+reserved UUID as logical `cuda:0`. Native adapters inherit that selection.
+
+One GPU can run every stage. With two eligible devices, `changed` accepts
+`--prepare-gpu` for code generation on a second device with matching compute
+capability, driver and Warp CUDA toolkit. It holds that device's lock for the
+code generation worker. Fixture checks, controls and measurements stay on
+the selected timing GPU. For example, with both physical indices visible,
+
+```sh
+python -m benchmarks changed --record-baseline --base main --gpu 3 --binaries /work/bin
+python -m benchmarks changed --acceptance --gpu 3 --prepare-gpu 5
+```
+
+Automatic comparisons consider only devices with a baseline for the requested
+commit, arithmetic, environment and protocol. Use the same UUID to resume an
+interrupted recording or acceptance pass. `run --resume` reads the saved UUID
+when no GPU is specified. A two-run report checks the timing protocol and labels different GPU UUIDs
+exploratory and omits the candidate-to-baseline ratio.
 
 ## Fast and slow FP32 correctness sweeps
 
@@ -30,16 +61,16 @@ The default recording uses 8,192 queries per case across 19 triangle query famil
 | `fast` (default) | Bunny and Armadillo at 5,120 triangles | 38 | During iteration |
 | `slow` | Bunny, Armadillo, sphere and torus at all six resolutions through 1,310,720 triangles | 456 | Before merging |
 
-Record one original-order snapshot on GPU 0 from a known-good revision with the
+Record one original-order snapshot from a known-good revision with the
 rebuilt GPU references. The default destination is
 `$SENGI_WORK_ROOT/snapshots/fp32`. To select another directory, use
 `run --output DIR` and `check --snapshot DIR`.
 
 ```sh
-CUDA_VISIBLE_DEVICES=0 python -m benchmarks run --suite correctness --repeats 1 --binaries /work/bin
-CUDA_VISIBLE_DEVICES=1 python -m benchmarks check
-CUDA_VISIBLE_DEVICES=1 python -m benchmarks check --query closest_point
-CUDA_VISIBLE_DEVICES=1 python -m benchmarks check --slow
+python -m benchmarks run --suite correctness --repeats 1 --binaries /work/bin
+python -m benchmarks check
+python -m benchmarks check --query closest_point
+python -m benchmarks check --slow
 ```
 
 The warm replay targets are 15 seconds for fast and two minutes for slow.
@@ -83,10 +114,10 @@ Each has independent launch counts, medians, reference results and verdicts.
 Both gate acceptance. The smaller `full` suite keeps its original order.
 
 Inspection compiles the selected
-specialization on GPU 1 and records its resources and disassembly in
+specialization and records its resources and disassembly in
 `codegen.json` and `kernel.sass`. An experiment reuses this inspection or
-builds it on demand. The estimate printed before queueing is advisory.
-The five-minute wall limit includes startup, queueing and any control-drift retry.
+builds it on demand. The estimate printed before timing is advisory.
+The five-minute wall limit includes startup, preparation and any control-drift retry.
 An experiment reports a directional change or an inconclusive result within
 the noise threshold. A new case without a baseline has no independent result
 to compare against. It reports an unverified change and exits with status 1,
@@ -106,9 +137,12 @@ Generator identity avoids constructing large batches during discovery. Actual
 input hashes are checked at execution. Exported reports never select scope.
 
 The default base is the merge base with local `main`. Baselines live under
-`$SENGI_WORK_ROOT/sengi-baselines/<commit>/` for FP32 and
-`$SENGI_WORK_ROOT/sengi-baselines/cfp32/<commit>/` for CFP32. They identify the GPU 0 UUID,
-driver, CUDA toolkit and package versions. Recording a new main commit looks
+`$SENGI_WORK_ROOT/sengi-baselines/<arithmetic>/<uuid>/<environment>/<commit>/`.
+The environment hash includes the measurement protocol, timing GPU, driver,
+CUDA toolkit, disassembler and package versions. The preparation device is
+recorded in the code generation evidence. Older baselines stay in place as
+historical evidence and require a fresh recording for regression checks.
+Recording a new main commit looks
 for the latest first-parent baseline in the same environment. It carries a
 Sengi measurement forward when the cubin, workload, ordering pipeline and prepared index match.
 Reference measurements require matching inputs, adapter and settings, and
@@ -124,7 +158,7 @@ The CSV separates disputed ratios from verified ratios. New mismatches and
 structural failures block acceptance. Rebuild the native adapters when moving
 to this protocol. The baseline records the binaries directory for later replay.
 
-Recording checks the GPU 0 controls before reusing a previous baseline.
+Recording checks the timing GPU’s controls before reusing a previous baseline.
 Preflight drift over 1% causes a full refresh of Sengi and the references.
 Each incremental timing process checks its controls against the same
 baseline. If a worker drifts, the recorder retries once after a short GPU
@@ -133,16 +167,19 @@ Run `--record-baseline` in a main worktree to refresh a baseline for the same
 commit. Baselines from before the fingerprint and validation format change
 require a fresh record.
 
-The GPU 1 codegen pass loads each baseline-suite Sengi kernel with its normal
+The code generation pass loads each baseline-suite Sengi kernel with its normal
 launch block size. It uses `cuobjdump` on Warp's resident cubins and compares
 machine instructions, resource usage, initialized device data and
 relocations. The report includes registers, stack bytes, local load/store
 counts and instruction count. Spill bytes are marked unavailable when the
 cubin cannot distinguish spills from explicitly allocated local arrays.
 
-Each timing run
-is a separate process on GPU 0 under the shared timing lock. It takes five
-samples after three launches and 300 ms of steady graph warm-up. New cases
+Each independent timing pass runs in its own process under the timing GPU’s UUID lock.
+At the start of the pass, the memory and arithmetic controls each warm for 300 ms.
+This cost is paid once per control measurement, including drift checks and retries.
+Each query takes five samples after three warm-up launches and one untimed
+replay of its graph. This protocol has a separate identity from the former
+300 ms per-case warm-up. Record fresh timings for comparisons. New cases
 select a launch tier with a single-launch probe. The tiers are one launch per
 sample at 1 ms or above, four at 0.25 ms or above, and 32 below that. The
 baseline stores the tier. Each comparable GPU reference and subsequent
@@ -169,15 +206,27 @@ specified in AGENTS.md. An unexpected pass identifies the expected-mismatch entr
 to remove.
 
 Set `SENGI_WORK_ROOT` to share baselines, ledger records, caches and the
-GPU 0 timing lock between worktrees. It defaults to
+per-device locks between worktrees. It defaults to
 the user's `sengi-benchmarks/` directory on the lab work drive when available,
 and `output/benchmark-work/` elsewhere. Benchmark commands that time
 or compile kernels default their caches under `$SENGI_WORK_ROOT/sengi-cache/`.
 Set `WARP_CACHE_PATH`, `JAX_COMPILATION_CACHE_DIR`, `SENGI_ASSET_CACHE`,
-`SENGI_SAH_CACHE` and `TMPDIR` to override the individual paths. The snapshot budget is 2 GiB including geometry. Each performance recording
+and `SENGI_SAH_CACHE` to override individual cache paths. Native fixture files
+and worker scratch use the system temporary directory. Set `TMPDIR` to a
+private job directory on local storage for large runs. The snapshot budget is 2 GiB including geometry. Each performance recording
 has a 1 GiB evidence budget including checkpoints. Shared caches and native
 binaries are separate. The runner estimates memory and scratch needs before
 timing and keeps large batches intact. Completed cases are recorded atomically.
+Both the general runner and regression workers schedule one geometry at a time.
+They reuse the Sengi and Warp indexes and the current seeded mesh draw across
+queries and orders. Each query retains its own parameters, output digest,
+validation and checkpoint. Compatible reference cases share an invocation
+only within one adapter, geometry, order and launch count. Small cases are
+grouped up to an estimated 64 MiB of batch data. A larger case runs alone,
+as does every batch of at least one million queries. The estimate excludes
+geometry, temporary generation arrays and device working space. On interruption
+only completed, validated records are reusable.
+
 Resume a baseline or acceptance pass by repeating the command with the same revision,
 tooling, environment and reference identities. Each pass saves its controls
 before the first case. Completed passes retain those controls. Partial passes
@@ -198,13 +247,13 @@ visible CUDA devices. If the source tree changes during pytest, the ledger
 skips publication.
 
 ```sh
-export CUDA_VISIBLE_DEVICES=1 XLA_PYTHON_CLIENT_PREALLOCATE=false
+export XLA_PYTHON_CLIENT_PREALLOCATE=false
 SENGI_TEST_LEDGER=full python -m pytest
 ```
 
 During iteration, run the test files that exercise the change. Use
 `SENGI_TEST_LEDGER=targeted` to record those runs. Run the full pytest suite
-on GPU 1 once for the final candidate with `SENGI_TEST_LEDGER=full`. Check the ledger
+once on an eligible GPU for the final candidate with `SENGI_TEST_LEDGER=full`. Check the ledger
 for a result for the current tree before running tests.
 
 ## Choosing the comparison
@@ -286,11 +335,10 @@ events for native Morton batches and remains historical evidence.
 
 ## GPU Morton sort throughput
 
-Run the sort benchmark on physical GPU 0. It uses the shared timing lock
-and resident CUDA graph event measurements.
+The sort benchmark uses the selected GPU’s lock and resident CUDA graph events.
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 python -m benchmarks sort --output /work/morton-sort
+python -m benchmarks sort --output /work/morton-sort
 ```
 
 The benchmark sorts 1 million and 10 million resident unsigned keys at
@@ -304,14 +352,14 @@ keys per second. The command also records the results in the suite ledger.
 The standalone microbenchmark exercises the CUDA headers in
 `sengi.util.precision.FP32.native` and `CFP32.native`. It uses the query kernels'
 CUDA fast-math setting for standalone code generation and timed chains in both
-arithmetic modes, and records the setting in the JSON configuration. It compiles
-each specialization on physical GPU 1 into the shared Warp cache and measures it
-on physical GPU 0 under the same timing lock as `benchmarks changed`. The GPU 1
-command also restores missing cubins when it reuses a saved code-generation report.
+arithmetic modes, and records the setting in the JSON configuration. The timing command
+loads or compiles each specialization before sampling. The optional
+`--codegen-only` command populates the shared Warp cache and restores missing
+cubins even when it reuses a saved code generation report.
 
 ```bash
-CUDA_VISIBLE_DEVICES=1 python -m benchmarks ops --codegen-only --output /work/ops-build
-CUDA_VISIBLE_DEVICES=0 python -m benchmarks ops --output /work/ops
+python -m benchmarks ops --codegen-only --output /work/ops-build
+python -m benchmarks ops --output /work/ops
 ```
 
 Use `--select` with comma-separated operation names for focused measurements.

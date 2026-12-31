@@ -236,7 +236,6 @@ def run(args):
     settings, groups = select(root, sweep, args.query)
     print(f"{sweep} FP32 sweep: {sum(map(len, groups.values()))} cases", flush=True)
     options = Timing(
-        device=args.device,
         builder=settings["builder"],
         leaf_size=settings["leaf_size"],
         block_dim=settings["block_dim"],

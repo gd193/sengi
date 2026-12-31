@@ -384,10 +384,7 @@ def support(case, primitive, closed):
     return None
 
 
-def execute(geometry, jobs, options):
-    if not jobs:
-        return
-    device = wp.get_device(options.device)
+def _prepare(geometry, options, device):
     start = perf_counter()
     vertices = wp.array(geometry.arrays["vertices"], dtype=wp.vec3, device=device)
     faces = wp.array(
@@ -404,6 +401,19 @@ def execute(geometry, jobs, options):
     )
     wp.synchronize_device(device)
     build_ms = (perf_counter() - start) * 1000
+    return mesh, transfer_ms, build_ms
+
+
+def execute(geometry, jobs, options, *, prepared=None):
+    if not jobs:
+        return
+    device = wp.get_device(options.device)
+    if prepared is not None and "warp" in prepared:
+        mesh, transfer_ms, build_ms = prepared["warp"]
+    else:
+        mesh, transfer_ms, build_ms = _prepare(geometry, options, device)
+        if prepared is not None:
+            prepared["warp"] = mesh, transfer_ms, build_ms
     warp_version = version("warp-lang")
     for job in jobs:
         binding, input_names, output_names, block = _BINDINGS[job.case.query]

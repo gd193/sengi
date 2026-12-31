@@ -14,7 +14,7 @@ from benchmarks.execution import (
 )
 from benchmarks.gpu import (
     cache_defaults,
-    timing_queue,
+    reserve_gpu,
     work_root,
 )
 from benchmarks.ledger import ROOT, TOOL_ROOT, environment, git, record_path, tree_hash
@@ -34,7 +34,7 @@ from benchmarks.storage import (
 )
 
 
-def _inspect_case(location, case_id, arithmetic, binaries, staging):
+def _inspect_case(location, case_id, arithmetic, binaries, staging, gpu, prepare_gpu):
     folder = location / "inspection" / arithmetic / digest(case_id)
     folder.mkdir(parents=True, exist_ok=True)
     snapshot = folder / "codegen.json"
@@ -44,8 +44,7 @@ def _inspect_case(location, case_id, arithmetic, binaries, staging):
         if snapshot.is_file():
             focused = read_record(snapshot)
         else:
-            focused = processes.worker(
-                "codegen",
+            focused = processes.codegen(
                 {
                     "binaries": str(binaries),
                     "arithmetic": arithmetic,
@@ -53,7 +52,8 @@ def _inspect_case(location, case_id, arithmetic, binaries, staging):
                 },
                 ROOT,
                 staging,
-                gpu=1,
+                gpu,
+                prepare_gpu,
             )
             if tree_hash() != location.parent.name:
                 raise ValueError("the candidate tree changed during inspection")
@@ -72,15 +72,6 @@ def main(args):
     ):
         raise ValueError("--force-drift requires candidate timing")
     cache_defaults()
-    import warp as wp
-
-    env = environment()
-    env["protocol"] = discovery.protocol_identity()
-    env["cuda_toolkit"] = list(wp.get_cuda_toolkit_version())
-    env["cuobjdump_sha256"] = file_hash(Path(cuobjdump()))
-    if env["gpu0"]["compute_cap"] != env["gpu1"]["compute_cap"]:
-        raise ValueError("GPU 0 and GPU 1 must have the same CUDA compute capability")
-    baseline_env = {key: value for key, value in env.items() if key != "gpu1"}
     commit = (
         git("rev-parse", "--verify", f"{args.base}^{{commit}}")
         if args.base
@@ -88,10 +79,38 @@ def main(args):
     )
     if args.record_baseline:
         git("merge-base", "--is-ancestor", commit, "main")
-    baseline_root = work_root() / "sengi-baselines"
-    if args.arithmetic != "fp32":
-        baseline_root /= args.arithmetic
-    path = baseline_root / commit
+    tools = {
+        "protocol": discovery.protocol_identity(),
+        "cuobjdump_sha256": file_hash(Path(cuobjdump())),
+    }
+
+    def baseline_path(env):
+        return (
+            work_root()
+            / "sengi-baselines"
+            / args.arithmetic
+            / env["gpu"]["uuid"]
+            / digest(env)
+            / commit
+        )
+
+    def eligible(info):
+        return (
+            args.record_baseline
+            or args.inspect is not None
+            or (baseline_path(environment(info) | tools) / "baseline.json").is_file()
+        )
+
+    with reserve_gpu(
+        args.gpu,
+        eligible=eligible,
+        reason=f"has no matching {args.arithmetic} baseline for {commit}",
+    ) as gpu:
+        env = environment(gpu.hardware) | tools
+        return _run(args, started, commit, env, baseline_path(env), gpu)
+
+
+def _run(args, started, commit, env, path, gpu):
     manifest = path / "baseline.json"
     binaries = (args.binaries or Path("output/benchmarks/bin")).resolve()
     with TemporaryDirectory(prefix="sengi-changed-") as directory:
@@ -101,7 +120,13 @@ def main(args):
         if case_id is not None:
             location = record_path(suite_env=env)
             folder, focused = _inspect_case(
-                location, case_id, args.arithmetic, binaries, staging
+                location,
+                case_id,
+                args.arithmetic,
+                binaries,
+                staging,
+                gpu,
+                args.prepare_gpu,
             )
             if args.inspect is not None:
                 for kernel in focused["kernels"][focused["cases"][case_id]]:
@@ -120,9 +145,11 @@ def main(args):
                     missing = recording.record(
                         path,
                         commit,
-                        baseline_env,
+                        env,
                         binaries,
                         staging,
+                        gpu=gpu,
+                        prepare_gpu=args.prepare_gpu,
                         stored=manifest.exists(),
                         arithmetic=args.arithmetic,
                     )
@@ -141,7 +168,7 @@ def main(args):
             raise ValueError(
                 f"baseline format changed; re-record {commit} from a main worktree"
             )
-        if base["commit"] != commit or base["environment"] != baseline_env:
+        if base["commit"] != commit or base["environment"] != env:
             raise ValueError(
                 f"baseline does not match the commit, GPU UUID and environment: {manifest}"
             )
@@ -194,18 +221,19 @@ def main(args):
             return _compare(
                 args,
                 base,
-                baseline_env,
+                env,
                 binaries,
                 staging,
                 started,
                 state,
                 suffix,
+                gpu=gpu,
                 focused=focused,
             )
 
 
 def _compare(
-    args, base, baseline_env, binaries, staging, started, state, suffix, *, focused=None
+    args, base, env, binaries, staging, started, state, suffix, *, gpu, focused=None
 ):
     commit = base["commit"]
     source_tree = state.parents[3].name
@@ -217,7 +245,7 @@ def _compare(
         previous["tree"] != source_tree
         or previous["base"] != commit
         or previous["arithmetic"] != args.arithmetic
-        or previous["environment"] != baseline_env
+        or previous["environment"] != env
     ):
         raise ValueError("stale comparison record")
     if previous and previous["summary"]["exit_status"] != INCONCLUSIVE:
@@ -235,12 +263,12 @@ def _compare(
         current = read_record(codegen_file)
         codegen_seconds = 0.0
     else:
-        current = processes.worker(
-            "codegen",
+        current = processes.codegen(
             {"binaries": str(binaries), "arithmetic": args.arithmetic},
             ROOT,
             staging,
-            gpu=1,
+            gpu,
+            args.prepare_gpu,
         )
         if tree_hash() != source_tree:
             raise ValueError("the candidate tree changed during code generation")
@@ -280,7 +308,7 @@ def _compare(
             {"cases": plan, "binaries": str(binaries), "arithmetic": args.arithmetic},
             ROOT,
             staging,
-            gpu=1,
+            gpu=gpu,
         )
         in_scope, _ = discovery.case_scope(base, current, fixtures["cases"])
         expected_inputs = fixtures["cases"]
@@ -327,52 +355,51 @@ def _compare(
             if cid in base["cases"]
         }
         baseline_cases = base["cases"]
-        with timing_queue() as lock_fd:
-            phase = monotonic()
-            retry = checkpoints / "retry.json"
-            if retry.exists():
-                attempts.append(read_record(retry, context=str(ledger)))
-            for attempt in range(len(attempts), 2):
-                timing_runs, issues = processes.timings(
-                    ROOT,
-                    staging,
-                    in_scope,
-                    binaries,
-                    1 if args.experiment is not None else RUNS_REQUIRED,
-                    lock_fd=lock_fd,
-                    anchor=base["controls"],
-                    checkpoints=checkpoints / str(attempt),
-                    budget_root=ledger,
-                    baseline_cases=baseline_cases,
-                    expected_inputs={cid: expected_inputs[cid] for cid in in_scope},
-                    builds=builds,
-                    references=references,
-                    launches=launches,
-                    warm_retry=bool(attempt),
-                    arithmetic=args.arithmetic,
-                )
-                if args.force_drift:
-                    issues.append({"forced": True})
-                attempts.append(
-                    {
-                        "controls": [run["controls"] for run in timing_runs],
-                        "drift": issues,
-                    }
-                )
-                if not issues:
-                    break
-                if not attempt:
-                    with budget(ledger, BASELINE_LIMIT):
-                        save_record(retry, attempts[0], context=str(ledger))
-                rejected = checkpoints / str(attempt)
-                if rejected.exists():
-                    shutil.rmtree(rejected)
-                print(
-                    f"Control drift {issues}."
-                    + ("" if attempt else " Retrying after GPU warm-up."),
-                    flush=True,
-                )
-            phases["candidate timing"] = monotonic() - phase
+        phase = monotonic()
+        retry = checkpoints / "retry.json"
+        if retry.exists():
+            attempts.append(read_record(retry, context=str(ledger)))
+        for attempt in range(len(attempts), 2):
+            timing_runs, issues = processes.timings(
+                ROOT,
+                staging,
+                in_scope,
+                binaries,
+                1 if args.experiment is not None else RUNS_REQUIRED,
+                gpu=gpu,
+                anchor=base["controls"],
+                checkpoints=checkpoints / str(attempt),
+                budget_root=ledger,
+                baseline_cases=baseline_cases,
+                expected_inputs={cid: expected_inputs[cid] for cid in in_scope},
+                builds=builds,
+                references=references,
+                launches=launches,
+                warm_retry=bool(attempt),
+                arithmetic=args.arithmetic,
+            )
+            if args.force_drift:
+                issues.append({"forced": True})
+            attempts.append(
+                {
+                    "controls": [run["controls"] for run in timing_runs],
+                    "drift": issues,
+                }
+            )
+            if not issues:
+                break
+            if not attempt:
+                with budget(ledger, BASELINE_LIMIT):
+                    save_record(retry, attempts[0], context=str(ledger))
+            rejected = checkpoints / str(attempt)
+            if rejected.exists():
+                shutil.rmtree(rejected)
+            print(
+                f"Control drift {issues}."
+                + ("" if attempt else " Retrying after GPU warm-up."),
+                flush=True,
+            )
+        phases["candidate timing"] = monotonic() - phase
         if not issues:
             rows = [
                 regression.row(
@@ -427,7 +454,7 @@ def _compare(
         "base": commit,
         "candidate": git("rev-parse", "HEAD"),
         "dirty": source_tree != git("rev-parse", "HEAD^{tree}"),
-        "environment": baseline_env,
+        "environment": env,
         "changes": changes,
         "scope": in_scope,
         "rows": rows,

@@ -33,7 +33,7 @@ def selected_suite(args):
 
 def require_cuda_device(device):
     if not isinstance(device, str) or not re.fullmatch(r"cuda(?::[0-9]+)?", device):
-        raise ValueError("benchmarks require a CUDA GPU (--device cuda:N)")
+        raise ValueError("benchmarks require a CUDA GPU")
 
 
 @dataclass(frozen=True)
@@ -48,7 +48,7 @@ class Timing:
     binaries: Path = Path("output/benchmarks/bin")
     reference_leaf_size: int = 4
     arithmetic: str = "fp32"
-    graph_warmup_ms: int = 300
+    graph_warmup_ms: int = 0
 
     def __post_init__(self):
         require_cuda_device(self.device)
@@ -95,7 +95,7 @@ def adapter_results(name, geometry, jobs, options, **kwargs):
     if name == "sengi":
         return sengi.execute(geometry, jobs, options, **kwargs)
     if name == "warp":
-        return warp.execute(geometry, jobs, options)
+        return warp.execute(geometry, jobs, options, **kwargs)
     return native.execute(name, geometry, jobs, options)
 
 

@@ -12,6 +12,14 @@ def protocol_identity():
         [
             file_hash(root / name)
             for name in (
+                "gpu.py",
+                "changed_worker.py",
+                "performance.py",
+                "runner.py",
+                "planner.py",
+                "adapters/warp.py",
+                "adapters/native.py",
+                "processes.py",
                 "timing.py",
                 "execution.py",
                 "controls.py",

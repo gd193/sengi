@@ -11,9 +11,15 @@ import numpy as np
 import warp as wp
 
 from benchmarks.codegen import cuobjdump, inspect_cubin, kernel_cubin
-from benchmarks.gpu import gpu_environment, timing_queue
+from benchmarks.execution import Timing
 from benchmarks.ledger import environment, record_path
-from benchmarks.ops_kernels import OPERATIONS, OPS_FAST_MATH, Operation, chain_kernel, operation_kernel
+from benchmarks.ops_kernels import (
+    OPERATIONS,
+    OPS_FAST_MATH,
+    Operation,
+    chain_kernel,
+    operation_kernel,
+)
 from benchmarks.results import atomic_file, digest, file_hash, write_json
 from benchmarks.timing import Launch, measure
 
@@ -35,22 +41,37 @@ def _inputs(operation, rng):
 
 
 def _resources(kernel, device):
-    functions = inspect_cubin(kernel_cubin(kernel, device, BLOCK_DIM), include_operations=True)
-    caller, = (record for record in functions if record["name"].endswith("_cuda_kernel_forward"))
+    functions = inspect_cubin(
+        kernel_cubin(kernel, device, BLOCK_DIM), include_operations=True
+    )
+    (caller,) = (
+        record
+        for record in functions
+        if record["name"].endswith("_cuda_kernel_forward")
+    )
     return caller
 
 
-def _measure_row(kernel, host, row, device, args):
+def _measure_row(kernel, host, row, device, timing):
     threads, steps, chains = row["threads"], row["steps"], row["chains"]
     resident = wp.array(host, dtype=wp.float32, device=device)
-    launch = Launch(kernel, [resident, steps, 32],
-                    [wp.empty((threads, chains), dtype=wp.uint32, device=device)],
-                    threads, device, BLOCK_DIM)
-    _, samples, metadata = measure(launch, args, record_clocks=True)
+    launch = Launch(
+        kernel,
+        [resident, steps, 32],
+        [wp.empty((threads, chains), dtype=wp.uint32, device=device)],
+        threads,
+        device,
+        BLOCK_DIM,
+    )
+    _, samples, metadata = measure(launch, timing, record_clocks=True)
     center = median(samples)
     count = threads * steps * chains
-    row.update(samples_ms=samples, median_ms=center, metadata=metadata,
-               mad_ms=median(abs(x - center) for x in samples))
+    row.update(
+        samples_ms=samples,
+        median_ms=center,
+        metadata=metadata,
+        mad_ms=median(abs(x - center) for x in samples),
+    )
     if row["workload"] == "latency":
         row["latency_ns"] = center * 1e6 / count
     else:
@@ -59,9 +80,20 @@ def _measure_row(kernel, host, row, device, args):
 
 def _write(output, data):
     write_json(output / "ops.json", data)
-    fields = ("group", "operation", "policy", "workload", "registers",
-              "stack_bytes", "spill_bytes", "timing_status",
-              "latency_ns", "throughput_gops", "median_ms", "mad_ms")
+    fields = (
+        "group",
+        "operation",
+        "policy",
+        "workload",
+        "registers",
+        "stack_bytes",
+        "spill_bytes",
+        "timing_status",
+        "latency_ns",
+        "throughput_gops",
+        "median_ms",
+        "mad_ms",
+    )
     stream = io.StringIO(newline="")
     writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
     writer.writeheader()
@@ -69,25 +101,21 @@ def _write(output, data):
     atomic_file(output / "ops.csv", lambda file: file.write(stream.getvalue().encode()))
 
 
-def run(args):
-    if args.codegen_only:
-        return _run(args)
-    with timing_queue():
-        return _run(args)
-
-
-def _run(args):
-    index = 1 if args.codegen_only else 0
+def run(args, hardware):
+    timing = Timing(launches=args.launches, repeats=args.repeats, warmups=args.warmups)
     device = wp.get_device("cuda:0")
-    hardware = gpu_environment(index)
-    if str(device.uuid).removeprefix("GPU-").lower() != hardware["uuid"].removeprefix("GPU-").lower():
-        raise ValueError(f"expose only physical GPU {index} for this ops command")
-    environment_data = environment()
-    environment_data["cuda_toolkit"] = list(wp.get_cuda_toolkit_version())
+    environment_data = environment(hardware)
     environment_data["cuobjdump_sha256"] = file_hash(Path(cuobjdump()))
-    config = dict(select=args.select, launches=args.launches, repeats=args.repeats,
-                  warmups=args.warmups, codegen_only=args.codegen_only, block_dim=BLOCK_DIM,
-                  fast_math=OPS_FAST_MATH)
+    config = {
+        "select": args.select,
+        "launches": args.launches,
+        "repeats": args.repeats,
+        "warmups": timing.warmups,
+        "graph_warmup_ms": timing.graph_warmup_ms,
+        "codegen_only": args.codegen_only,
+        "block_dim": BLOCK_DIM,
+        "fast_math": OPS_FAST_MATH,
+    }
     record = record_path(suite_env=environment_data) / "ops" / f"{digest(config)}.json"
     output = Path(args.output)
     cached = json.loads(record.read_text()) if record.is_file() else None
@@ -102,9 +130,6 @@ def _run(args):
 
     @cache
     def prepare(kernel):
-        if not args.codegen_only:
-            # Only GPU 1 may compile a module. GPU 0 requires a prepared cubin.
-            kernel_cubin(kernel, device, BLOCK_DIM)
         wp.load_module(kernel.module, device=device, block_dim=BLOCK_DIM)
 
     @cache
@@ -123,23 +148,40 @@ def _run(args):
                 if cached is not None:
                     continue
                 caller, loop = resources(operation), resources(kernel)
-                row = dict(group=op.group, operation=op.name, policy=policy, workload=workload,
-                           registers=caller["registers"], stack_bytes=caller["stack_bytes"],
-                           spill_bytes=caller["spill_bytes"], callees=caller["callees"], loop=loop,
-                           threads=threads, steps=steps, chains=chains)
+                row = {
+                    "group": op.group,
+                    "operation": op.name,
+                    "policy": policy,
+                    "workload": workload,
+                    "registers": caller["registers"],
+                    "stack_bytes": caller["stack_bytes"],
+                    "spill_bytes": caller["spill_bytes"],
+                    "callees": caller["callees"],
+                    "loop": loop,
+                    "threads": threads,
+                    "steps": steps,
+                    "chains": chains,
+                }
                 if op.name == "sum_0":
                     row["timing_status"] = "not_applicable"
                 elif not args.codegen_only:
                     host = _inputs(op, np.random.default_rng(42))
-                    _measure_row(kernel, host, row, device, args)
+                    _measure_row(kernel, host, row, device, timing)
                 rows.append(row)
     if cached is not None:
         _write(output, cached)
         print(f"Reused {record}")
         return 0
-    data = {"config": config, "hardware": hardware, "rows": rows,
-            "summary": {"operation_count": len(operations), "row_count": len(rows),
-                        "timed": any("samples_ms" in row for row in rows)}}
+    data = {
+        "config": config,
+        "hardware": hardware,
+        "rows": rows,
+        "summary": {
+            "operation_count": len(operations),
+            "row_count": len(rows),
+            "timed": any("samples_ms" in row for row in rows),
+        },
+    }
     write_json(record, data)
     _write(output, data)
     print(f"{len(rows)} rows written to {output} and recorded at {record}")

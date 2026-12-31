@@ -1,6 +1,7 @@
 """Shared GPU execution, validation and deterministic fixture preparation."""
 
 import platform
+from collections import defaultdict
 from dataclasses import asdict, replace
 
 import numpy as np
@@ -65,19 +66,48 @@ def load_fixture(key, *, root=None, cache=None):
     return assets.load_geometry(name, size, root=root, cache=cache)
 
 
-def make_jobs(cases_by_id, geometry):
+def make_jobs(cases_by_id, geometry, *, draws=None):
+    if draws is None:
+        draws = workloads.mesh_batches(geometry)
     # Only small point kNN batches share arrays across different k values.
     batches = {}
     for cid, case in cases_by_id.items():
-        if case.query == "knn" and case.batch_size < 1_000_000:
+        if (
+            case.query == "knn"
+            and case.workload in workloads.POINT_WORKLOADS
+            and case.batch_size < 1_000_000
+        ):
             spec = asdict(case)
             spec["parameters"].pop("k", None)
             input_id = digest(spec)
             if input_id not in batches:
-                batches[input_id] = workloads.make_inputs(case, geometry)
+                batches[input_id] = workloads.make_inputs(case, geometry, draws=draws)
             yield Job(case, batches[input_id], cid)
         else:
-            yield Job(case, workloads.make_inputs(case, geometry), cid)
+            yield Job(case, workloads.make_inputs(case, geometry, draws=draws), cid)
+
+
+def timed_batches(name, geometry, jobs, options, tiers, *, prepared=None):
+    state = (
+        {"prepared": prepared}
+        if prepared is not None and name in ("sengi", "warp")
+        else {}
+    )
+    if name == "sengi" and tiers is not None:
+        yield from adapter_results(
+            name, geometry, jobs, options, launches=tiers, **state
+        )
+        return
+    grouped = defaultdict(list)
+    for job in jobs:
+        count = (
+            options.launches if tiers is None else tiers.get(job.key, options.launches)
+        )
+        grouped[count, job.case.order].append(job)
+    for (count, _), group in grouped.items():
+        yield from adapter_results(
+            name, geometry, group, replace(options, launches=count), **state
+        )
 
 
 def reproduce(name, geometry, job, options, record):

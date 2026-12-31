@@ -10,19 +10,18 @@ import subprocess
 import tomllib
 from collections import Counter, defaultdict
 from contextlib import nullcontext
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
 
-from benchmarks import runner
+from benchmarks import discovery, runner, workloads
 from benchmarks.adapters import native
 from benchmarks.execution import (
     Timing,
-    adapter_results,
     selected_suite,
 )
-from benchmarks.planner import execution_group
+from benchmarks.planner import execution_groups, fixture_key
 from benchmarks.results import (
     RUN_SCHEMA,
     array_digest,
@@ -142,33 +141,28 @@ def save_measurement(
     return status
 
 
-def timed_batches(name, geometry, jobs, options, tiers):
-    if name == "sengi" and tiers is not None:
-        yield from adapter_results(name, geometry, jobs, options, launches=tiers)
-        return
-    grouped = defaultdict(list)
-    for job in jobs:
-        count = (
-            options.launches if tiers is None else tiers.get(job.key, options.launches)
-        )
-        grouped[count].append(job)
-    for count, group in grouped.items():
-        yield from adapter_results(
-            name, geometry, group, replace(options, launches=count)
-        )
-
-
 def execute_group(
-    root, group, geometry, options, resume, *, snapshot=False, calibrate=False
+    root,
+    group,
+    geometry,
+    options,
+    resume,
+    *,
+    snapshot=False,
+    calibrate=False,
+    draws=None,
+    geo_hash=None,
+    prepared=None,
 ):
     def identify(arrays):
         return store_arrays(root, arrays) if snapshot else array_digest(arrays)
 
-    geo_hash = identify(geometry.arrays)
+    if geo_hash is None:
+        geo_hash = identify(geometry.arrays)
     batches = {
         job.key: (job, identify(job.inputs))
         for job in runner.make_jobs(
-            {item["case_id"]: case for item, case in group}, geometry
+            {item["case_id"]: case for item, case in group}, geometry, draws=draws
         )
     }
 
@@ -241,7 +235,9 @@ def execute_group(
             continue
         jobs = [batches[k][0] for k in pending]
         try:
-            stream = timed_batches(name, geometry, jobs, options, tiers)
+            stream = runner.timed_batches(
+                name, geometry, jobs, options, tiers, prepared=prepared
+            )
             for job, outputs, samples, metadata in stream:
                 item = pending[job.key]
                 if calibrate and name == "sengi":
@@ -275,7 +271,7 @@ def execute_group(
             print(f"{name}: {type(exc).__name__}: {exc}", flush=True)
 
 
-def run(args, jobs):
+def run(args, jobs, hardware):
     if selected_suite(args) == "correctness" and args.arithmetic != "fp32":
         raise ValueError("correctness snapshots require fp32")
     root = args.output.resolve()
@@ -283,7 +279,7 @@ def run(args, jobs):
     options = Timing(
         args.builder,
         args.leaf_size,
-        args.device,
+        Timing.device,
         args.launches,
         args.repeats,
         args.warmups,
@@ -291,7 +287,6 @@ def run(args, jobs):
         args.binaries.resolve(),
         args.reference_leaf_size,
         args.arithmetic,
-        graph_warmup_ms=0 if selected_suite(args) == "full" else Timing.graph_warmup_ms,
     )
     snapshot = selected_suite(args) == "correctness"
     limit = SNAPSHOT_LIMIT if snapshot else BASELINE_LIMIT
@@ -310,7 +305,7 @@ def run(args, jobs):
             for cid, row in jobs.items()
         ):
             raise ValueError("the selection is outside the canonical FP32 snapshot")
-    hw = runner.hardware(options.device)
+    hw = hardware | {"host": platform.node(), "protocol": discovery.protocol_identity()}
     preflight(
         root,
         (row[0] for row in jobs.values()),
@@ -319,7 +314,7 @@ def run(args, jobs):
     )
     settings = {**asdict(options), "binaries": str(options.binaries)}
     native_pairs = set()
-    groups = defaultdict(list)
+    groups = defaultdict(dict)
     rows = []
     for cid, (case, primitive, closed, adapters) in jobs.items():
         for name, reason in adapters.items():
@@ -343,7 +338,7 @@ def run(args, jobs):
                 planned_reason=reason or missing or "",
             )
             rows.append(item)
-            groups[execution_group(case)].append((item, case))
+            groups[fixture_key(case)].setdefault(cid, []).append(item)
     manifest = {
         "schema": RUN_SCHEMA,
         "suite": selected_suite(args),
@@ -365,20 +360,12 @@ def run(args, jobs):
     run_key = digest(manifest)
     for item in rows:
         item["id"] = digest([run_key, item["case_id"], item["adapter"]])
-    from benchmarks.gpu import gpu_environment, timing_queue
-
-    uuid = hw.get("uuid")
-    gpu0 = uuid and (
-        str(uuid).removeprefix("GPU-")
-        == gpu_environment(0)["uuid"].removeprefix("GPU-")
-    )
-    queue = timing_queue() if gpu0 else nullcontext()
     device = nullcontext()
-    if uuid:
+    if hw.get("uuid"):
         import warp as wp
 
         device = wp.ScopedDevice(options.device)
-    with queue, device, budget(root, limit), (root / ".lock").open("a+") as lock:
+    with device, budget(root, limit), (root / ".lock").open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         saved = root / "run.json"
         if saved.exists():
@@ -389,42 +376,65 @@ def run(args, jobs):
         else:
             save_record(saved, manifest)
         try:
-            previous_key = None
-            for (key, order, *_), group in groups.items():
-                active = []
-                for item, case in group:
-                    if item["planned_status"] == "ready":
-                        active.append((item, case))
-                    else:
-                        publish(
-                            root,
-                            item,
-                            status=item["planned_status"],
-                            reason=item["planned_reason"],
-                        )
+            if hw.get("uuid") and selected_suite(args) in (
+                "mesh",
+                "baseline",
+                "boundary",
+            ):
+                from benchmarks.controls import measure_controls
+
+                measure_controls(options)
+            for key, items in groups.items():
+                active = {}
+                for cid, entries in items.items():
+                    for item in entries:
+                        if item["planned_status"] == "ready":
+                            active.setdefault(cid, []).append(item)
+                        else:
+                            publish(
+                                root,
+                                item,
+                                status=item["planned_status"],
+                                reason=item["planned_reason"],
+                            )
                 if not active:
                     continue
-                name, size, *_ = key
-                print(f"{name}/{size} {order}: {len(active)} executions", flush=True)
-                try:
-                    if previous_key != key:
-                        geom = runner.load_fixture(
-                            key, root=args.assets, cache=args.cache
-                        )
-                        previous_key = key
-                except (OSError, RuntimeError, ValueError) as exc:
-                    for item, _ in active:
-                        publish(root, item, status="failed", reason=str(exc))
-                    continue
-                execute_group(
-                    root,
-                    active,
-                    geom,
-                    options,
-                    args.resume,
-                    snapshot=snapshot,
-                    calibrate=args.calibrate,
+                print(
+                    f"{key[0]}/{key[1]}: {sum(map(len, active.values()))} executions",
+                    flush=True,
                 )
+                try:
+                    geom = runner.load_fixture(key, root=args.assets, cache=args.cache)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    for entries in active.values():
+                        for item in entries:
+                            publish(root, item, status="failed", reason=str(exc))
+                    continue
+                geo_hash = (
+                    store_arrays(root, geom.arrays)
+                    if snapshot
+                    else array_digest(geom.arrays)
+                )
+                draws = workloads.mesh_batches(geom)
+                prepared = {}
+                for cases in execution_groups({cid: jobs[cid][0] for cid in active}):
+                    execute_group(
+                        root,
+                        [
+                            (item, case)
+                            for cid, case in cases.items()
+                            for item in active[cid]
+                        ],
+                        geom,
+                        options,
+                        args.resume,
+                        snapshot=snapshot,
+                        calibrate=args.calibrate,
+                        geo_hash=geo_hash,
+                        draws=draws,
+                        prepared=prepared,
+                    )
+                del geom, draws, prepared
         except (KeyboardInterrupt, SystemExit):
             write_report([root], root / "summary.csv")
             raise

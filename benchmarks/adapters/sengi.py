@@ -440,16 +440,21 @@ def prepared_digests(index, boundary, sampling, robins, cases):
     return result
 
 
-def resident_launches(geometry, jobs, options, *, cases=None):
+def resident_launches(geometry, jobs, options, *, cases=None, prepared=None):
     if not jobs:
         return
     device = wp.get_device(options.device)
     jax_device = wp.device_to_jax(device)
     with wp.ScopedDevice(device), jax.default_device(jax_device):
-        preparation = {}
-        index, source = prepare(
-            geometry, builder=options.builder, leaf_size=options.leaf_size, metadata=preparation
-        )
+        if prepared is not None and "sengi" in prepared:
+            index, source, preparation = prepared["sengi"]
+        else:
+            preparation = {}
+            index, source = prepare(
+                geometry, builder=options.builder, leaf_size=options.leaf_size, metadata=preparation
+            )
+            if prepared is not None:
+                prepared["sengi"] = index, source, preparation
         start = perf_counter()
         modes = cases.values() if cases is not None else [job.case for job in jobs]
         boundary, sampling, robins = boundary_data(index, source, modes)
@@ -495,8 +500,8 @@ def decode_outputs(case, arrays):
     return dict(zip(CATALOG[case.query].outputs, arrays, strict=True))
 
 
-def execute(geometry, jobs, options, *, launches=None, record_clocks=False, cases=None):
-    for job, launch, metadata in resident_launches(geometry, jobs, options, cases=cases):
+def execute(geometry, jobs, options, *, launches=None, record_clocks=False, cases=None, prepared=None):
+    for job, launch, metadata in resident_launches(geometry, jobs, options, cases=cases, prepared=prepared):
         case = job.case
         count = options.launches if launches is None else launches.get(job.key)
         arrays, samples, timing = measure(

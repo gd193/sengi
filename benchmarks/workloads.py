@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
 import trimesh
 
@@ -317,7 +319,22 @@ def _triangle_queries(n, seed, workload):
     return points, origins, directions
 
 
-def make_inputs(case, geometry):
+def mesh_batches(geometry):
+    """Keep only the current seeded mesh draw, scoped to this geometry."""
+
+    @lru_cache(maxsize=1)
+    def draw(n, seed, workload, radius):
+        if workload == "near_surface":
+            points = near_surface_points(
+                geometry.arrays["vertices"], geometry.arrays["faces"], n, radius, seed
+            )
+            return points, None, None
+        return _triangle_queries(n, seed, workload)
+
+    return draw
+
+
+def make_inputs(case, geometry, *, draws=None):
     """Materialize the named contiguous arrays consumed by a query."""
 
     if reason := geometry_support(case, geometry.primitive, geometry.closed):
@@ -326,7 +343,6 @@ def make_inputs(case, geometry):
     n, seed, workload, mode = case.batch_size, case.seed, case.workload, case.query
     params = case.parameters
     primitive = geometry.primitive
-    arrays = geometry.arrays
     dimension = 2 if primitive.endswith("2") else 3
     builtin = workload == "builtin" or primitive != "triangles"
     default_radius = 0.75 if builtin else 0.5
@@ -346,18 +362,15 @@ def make_inputs(case, geometry):
         directions /= np.linalg.norm(directions, axis=1, keepdims=True)
         origins = points
     else:
-        points, origins, directions = _triangle_queries(n, seed, workload)
-        if workload == "near_surface":
-            points = near_surface_points(
-                arrays["vertices"], arrays["faces"], n, radius, seed
-            )
+        # Ray origins and directions always use the Gaussian stream, even
+        # when a custom workload changes the (unused) point distribution.
+        distribution = "gaussian" if "origins" in CATALOG[mode].inputs else workload
+        draw = draws if draws is not None else mesh_batches(geometry)
+        points, origins, directions = draw(
+            n, seed, distribution, radius if distribution == "near_surface" else None
+        )
 
     crossing = mode in ("count_hits", "all_hits")
-    min_t = np.full(
-        n, -np.inf if crossing and params.get("line", False) else 0.0, dtype=np.float32
-    )
-    if crossing and params.get("mixed_line", workload == "builtin"):
-        min_t[::2] = -np.inf
     cap = radius
     if mode in ("closest_point", "nearest_selected"):
         cap = params.get("cap", radius if builtin else np.inf)
@@ -377,7 +390,13 @@ def make_inputs(case, geometry):
         elif name == "directions":
             array = directions
         elif name == "min_t":
-            array = min_t
+            array = np.full(
+                n,
+                -np.inf if crossing and params.get("line", False) else 0.0,
+                dtype=np.float32,
+            )
+            if crossing and params.get("mixed_line", workload == "builtin"):
+                array[::2] = -np.inf
         elif name == "max_t":
             limit = 10.0 if not crossing or workload == "builtin" else np.inf
             array = np.full(n, params.get("max_t", limit), dtype=np.float32)

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import subprocess
@@ -215,7 +214,7 @@ def _environment(record, device):
 def _write_fixture(directory, geometry, jobs, options, block):
     (directory / "out").mkdir()
     (directory / "arrays").mkdir()
-    seen = set()
+    seen = {}
     lines = [
         "\t".join(
             map(
@@ -241,13 +240,13 @@ def _write_fixture(directory, geometry, jobs, options, block):
 
     def array_row(record, key, array):
         value = np.ascontiguousarray(array, dtype=array.dtype.newbyteorder("<"))
-        fingerprint = hashlib.sha256(f"{value.dtype.str}:{value.shape}\n".encode())
-        fingerprint.update(memoryview(value).cast("B"))
-        identity = fingerprint.hexdigest()
-        relative = f"arrays/{identity}.bin"
+        # Geometry and job arrays stay live for the whole manifest. Reuse shared
+        # input buffers without hashing large temporary files on each adapter call.
+        identity = id(array)
         if identity not in seen:
-            value.tofile(directory / relative)
-            seen.add(identity)
+            seen[identity] = f"arrays/{len(seen)}.bin"
+            value.tofile(directory / seen[identity])
+        relative = seen[identity]
         shape = ",".join(map(str, value.shape))
         lines.append(f"{record}\t{key}\t{relative}\t{value.dtype.str}\t{shape}")
 
@@ -378,7 +377,7 @@ def execute(name, geometry, jobs, options):
         _verify_artifact(shader, ptx_record, owner)
     shader_hashes = record.get("auxiliary", {})
     for filename, expected in shader_hashes.items():
-        if file_hash(binary.with_name(filename)) != expected:
+        if _runtime_digest(binary.with_name(filename)) != expected:
             raise ValueError(f"native shader artifact changed since build: {filename}")
     runtime = record.get("runtime_sha256", {})
     for path, expected in runtime.items():
@@ -474,7 +473,7 @@ def execute(name, geometry, jobs, options):
 
 
 def _verify_artifact(file, record, owner):
-    if file_hash(file) != record["sha256"]:
+    if _runtime_digest(file) != record["sha256"]:
         raise ValueError(f"native artifact changed since build: {file}")
     root = Path(__file__).resolve().parents[1] / "references"
     sources = {p for p in (root / owner).rglob("*") if p.suffix in {".cu", ".cpp", ".h", ".slang"}}

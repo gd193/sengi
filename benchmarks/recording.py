@@ -12,10 +12,7 @@ from benchmarks.execution import (
     INVALID_OUTPUTS,
     control_drift,
 )
-from benchmarks.gpu import (
-    cache_root,
-    timing_queue,
-)
+from benchmarks.gpu import cache_root
 from benchmarks.ledger import ROOT, TOOL_ROOT, git, tree_hash
 from benchmarks.planner import fixture_key
 from benchmarks.regression import RUNS_REQUIRED
@@ -32,7 +29,7 @@ from benchmarks.storage import (
     save_record,
 )
 
-SCHEMA = 7
+SCHEMA = 8
 
 
 def _worktree(commit):
@@ -121,7 +118,9 @@ def verify_orders(plan, outputs, base=None):
             raise ValueError(f"Morton restoration differs from original for {cid}")
 
 
-def record(path, commit, env, binaries, staging, *, stored, arithmetic):
+def record(
+    path, commit, env, binaries, staging, *, stored, arithmetic, gpu, prepare_gpu
+):
     source = _worktree(commit)
     suite = TOOL_ROOT
     tool_tree = tree_hash(suite)
@@ -144,8 +143,8 @@ def record(path, commit, env, binaries, staging, *, stored, arithmetic):
         codegen = read_record(codegen_file)
         print(f"Reusing codegen for {len(codegen['kernels'])} kernels", flush=True)
     else:
-        codegen = processes.worker(
-            "codegen", config | {"preload_references": True}, source, staging, gpu=1
+        codegen = processes.codegen(
+            config | {"preload_references": True}, source, staging, gpu, prepare_gpu
         )
         save_record(codegen_file, codegen)
         print(
@@ -154,8 +153,8 @@ def record(path, commit, env, binaries, staging, *, stored, arithmetic):
         )
     if codegen.get("arithmetic") != arithmetic:
         raise ValueError(f"baseline codegen must declare {arithmetic} arithmetic")
-    if codegen["hardware"]["cuda_toolkit"] != env["cuda_toolkit"]:
-        raise ValueError("GPU 1 codegen used a different CUDA toolkit")
+    if codegen["hardware"]["cuda_toolkit"] != env["gpu"]["cuda_toolkit"]:
+        raise ValueError("codegen used a different CUDA toolkit")
     plan = codegen["plan"]
     preflight_storage(path, plan)
     identities = discovery.reference_identities(plan, binaries, suite)
@@ -180,143 +179,141 @@ def record(path, commit, env, binaries, staging, *, stored, arithmetic):
     )
     preflight, drift_attempts = [], []
     phases = {"codegen": codegen["wall_seconds"]}
-    with timing_queue() as lock_fd:
-        if previous:
-            check = processes.worker(
-                "controls",
-                config | {"runs": RUNS_REQUIRED},
-                source,
-                staging,
-                gpu=0,
-                lock_fd=lock_fd,
+    if previous:
+        check = processes.worker(
+            "controls",
+            config | {"runs": RUNS_REQUIRED},
+            source,
+            staging,
+            gpu=gpu,
+        )
+        preflight = check["runs"]
+        phases["control check"] = check["wall_seconds"]
+        issues = [
+            dict(issue, run=index)
+            for index, run in enumerate(preflight, 1)
+            for issue in control_drift(run["controls"], previous["controls"])
+        ]
+        if issues:
+            drift_attempts.append({"controls": preflight, "drift": issues})
+            previous = None
+            print(
+                f"Preflight control drift {issues}. Recording all Sengi and reference measurements.",
+                flush=True,
             )
-            preflight = check["runs"]
-            phases["control check"] = check["wall_seconds"]
-            issues = [
-                dict(issue, run=index)
-                for index, run in enumerate(preflight, 1)
-                for issue in control_drift(run["controls"], previous["controls"])
-            ]
-            if issues:
-                drift_attempts.append({"controls": preflight, "drift": issues})
-                previous = None
-                print(
-                    f"Preflight control drift {issues}. Recording all Sengi and reference measurements.",
-                    flush=True,
-                )
 
-        runs = []
-        if previous:
-            checked = processes.worker(
-                "fixtures", config | {"cases": plan}, source, staging, gpu=1
-            )
-            expected_inputs = checked["cases"]
-            phases["fixture identities"] = checked["wall_seconds"]
-            sengi_cases, same_inputs = discovery.case_scope(
-                previous, codegen, expected_inputs
-            )
-            refresh, inherited = discovery.reference_scope(
-                plan, previous, same_inputs, identities
-            )
-            # Each newly timed reference needs validation against every admitted Sengi
-            # digest. Re-time Sengi so every measured answer can be checked.
-            sengi_cases.update({cid: plan[cid] for cid in refresh})
-            if previous.get("validation_identity") != validation_key:
-                sengi_cases = plan
-            launches = {
-                cid: row["launches"]
-                for cid, row in previous["cases"].items()
-                if cid in same_inputs
-            }
-            for cid in same_inputs:
-                expected_inputs[cid]["input_sha256"] = previous["cases"][cid][
-                    "input_sha256"
-                ]
-            print(
-                f"Incremental scope {len(sengi_cases)} Sengi cases; "
-                f"{sum(map(len, refresh.values()))} reference measurements",
-                flush=True,
-            )
-            for attempt in range(2):
-                run_key = digest(
-                    [
-                        previous["commit"],
-                        previous["controls"],
-                        sorted(sengi_cases),
-                        refresh,
-                        sorted((list(pair), key) for pair, key in identities.items()),
-                        expected_inputs,
-                    ]
-                )
-                recording = checkpoints / f"incremental-{run_key}-{attempt}"
-                runs, issues = processes.timings(
-                    source,
-                    staging,
-                    sengi_cases,
-                    binaries,
-                    RUNS_REQUIRED,
-                    lock_fd=lock_fd,
-                    anchor=previous["controls"],
-                    checkpoints=recording,
-                    budget_root=path,
-                    recording=True,
-                    arithmetic=arithmetic,
-                    launches=launches,
-                    builds=builds,
-                    references=inherited,
-                    refresh=refresh,
-                    expected_inputs=expected_inputs,
-                    warm_retry=bool(attempt),
-                )
-                if not issues:
-                    break
-                drift_attempts.append(
-                    {"controls": [run["controls"] for run in runs], "drift": issues}
-                )
-                shutil.rmtree(recording, ignore_errors=True)
-                print(
-                    f"Timing worker control drift {issues}. "
-                    + (
-                        "Recording all Sengi and reference measurements."
-                        if attempt
-                        else "Retrying after GPU warm-up."
-                    ),
-                    flush=True,
-                )
-            if issues:
-                previous = None
-        if not previous:
+    runs = []
+    if previous:
+        checked = processes.worker(
+            "fixtures", config | {"cases": plan}, source, staging, gpu=gpu
+        )
+        expected_inputs = checked["cases"]
+        phases["fixture identities"] = checked["wall_seconds"]
+        sengi_cases, same_inputs = discovery.case_scope(
+            previous, codegen, expected_inputs
+        )
+        refresh, inherited = discovery.reference_scope(
+            plan, previous, same_inputs, identities
+        )
+        # Each newly timed reference needs validation against every admitted Sengi
+        # digest. Re-time Sengi so every measured answer can be checked.
+        sengi_cases.update({cid: plan[cid] for cid in refresh})
+        if previous.get("validation_identity") != validation_key:
             sengi_cases = plan
-            refresh = {
-                cid: entry["references"]
-                for cid, entry in plan.items()
-                if entry["references"]
-            }
-            inherited = {}
-            print(
-                f"Full scope {len(sengi_cases)} Sengi cases; "
-                f"{sum(map(len, refresh.values()))} reference measurements",
-                flush=True,
+        launches = {
+            cid: row["launches"]
+            for cid, row in previous["cases"].items()
+            if cid in same_inputs
+        }
+        for cid in same_inputs:
+            expected_inputs[cid]["input_sha256"] = previous["cases"][cid][
+                "input_sha256"
+            ]
+        print(
+            f"Incremental scope {len(sengi_cases)} Sengi cases; "
+            f"{sum(map(len, refresh.values()))} reference measurements",
+            flush=True,
+        )
+        for attempt in range(2):
+            run_key = digest(
+                [
+                    previous["commit"],
+                    previous["controls"],
+                    sorted(sengi_cases),
+                    refresh,
+                    sorted((list(pair), key) for pair, key in identities.items()),
+                    expected_inputs,
+                ]
             )
+            recording = checkpoints / f"incremental-{run_key}-{attempt}"
             runs, issues = processes.timings(
                 source,
                 staging,
                 sengi_cases,
                 binaries,
                 RUNS_REQUIRED,
-                lock_fd=lock_fd,
-                anchor=None,
-                checkpoints=full,
+                gpu=gpu,
+                anchor=previous["controls"],
+                checkpoints=recording,
                 budget_root=path,
                 recording=True,
                 arithmetic=arithmetic,
-                refresh=refresh,
+                launches=launches,
                 builds=builds,
+                references=inherited,
+                refresh=refresh,
+                expected_inputs=expected_inputs,
+                warm_retry=bool(attempt),
             )
-            if issues:
-                raise ValueError(
-                    f"resumed baseline controls drifted, retry when stable: {issues}"
-                )
+            if not issues:
+                break
+            drift_attempts.append(
+                {"controls": [run["controls"] for run in runs], "drift": issues}
+            )
+            shutil.rmtree(recording, ignore_errors=True)
+            print(
+                f"Timing worker control drift {issues}. "
+                + (
+                    "Recording all Sengi and reference measurements."
+                    if attempt
+                    else "Retrying after GPU warm-up."
+                ),
+                flush=True,
+            )
+        if issues:
+            previous = None
+    if not previous:
+        sengi_cases = plan
+        refresh = {
+            cid: entry["references"]
+            for cid, entry in plan.items()
+            if entry["references"]
+        }
+        inherited = {}
+        print(
+            f"Full scope {len(sengi_cases)} Sengi cases; "
+            f"{sum(map(len, refresh.values()))} reference measurements",
+            flush=True,
+        )
+        runs, issues = processes.timings(
+            source,
+            staging,
+            sengi_cases,
+            binaries,
+            RUNS_REQUIRED,
+            gpu=gpu,
+            anchor=None,
+            checkpoints=full,
+            budget_root=path,
+            recording=True,
+            arithmetic=arithmetic,
+            refresh=refresh,
+            builds=builds,
+        )
+        if issues:
+            raise ValueError(
+                f"resumed baseline controls drifted, retry when stable: {issues}"
+            )
 
     phases["timing"] = sum(run["wall_seconds"] for run in runs)
     table = {}

@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import tempfile
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -13,6 +14,7 @@ from benchmarks.gpu import work_root
 GIB = 1 << 30
 SNAPSHOT_LIMIT = 2 * GIB
 BASELINE_LIMIT = GIB
+GROUP_BYTES = 64 << 20
 _active = ContextVar("benchmark_budget", default=None)
 
 
@@ -45,16 +47,19 @@ def reserve(path, size):
         state[1] -= size - (path.stat().st_size if path.exists() else 0)
 
 
+def batch_bytes(case):
+    width = (
+        case.parameters.get("max_hits", 16)
+        if case.query == "all_hits"
+        else (case.parameters.get("k", 4) if case.query == "knn" else 1)
+    )
+    return case.batch_size * (64 + 8 * width)
+
+
 def preflight(root, cases, limit, *, device=None):
-    """Estimate peak space before locking the timing GPU. Never tile a batch."""
-    peak = 0
-    for case in cases:
-        width = (
-            case.parameters.get("max_hits", 16)
-            if case.query == "all_hits"
-            else (case.parameters.get("k", 4) if case.query == "knn" else 1)
-        )
-        peak = max(peak, case.batch_size * (64 + 8 * width))
+    """Estimate peak space before timing. Never tile a batch."""
+    peak = max((batch_bytes(case) for case in cases), default=0)
+    peak = max(peak, GROUP_BYTES)
     scratch = 2 * peak + (128 << 20)
     host = 8 * peak
     gpu = 3 * peak + GIB
@@ -62,7 +67,7 @@ def preflight(root, cases, limit, *, device=None):
         f"Estimated peak bytes: GPU {gpu:,}, host {host:,}, scratch {scratch:,}, evidence limit {limit:,}"
     )
     root.mkdir(exist_ok=True, parents=True)
-    tmp = Path(os.environ.get("TMPDIR", "/tmp"))
+    tmp = Path(tempfile.gettempdir())
     if shutil.disk_usage(root).free < limit or shutil.disk_usage(tmp).free < scratch + (
         limit if root.stat().st_dev == tmp.stat().st_dev else 0
     ):

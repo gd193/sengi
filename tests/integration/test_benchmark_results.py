@@ -1,6 +1,7 @@
 """Exercise resumable publication and the comparison gate through the benchmark CLI."""
 
 import json
+from contextlib import nullcontext
 
 import numpy as np
 import pytest
@@ -90,7 +91,7 @@ def test_suite_filters_apply_to_each_preset_block(capsys):
 def test_run_rejects_cpu_device(tmp_path):
     with pytest.raises(SystemExit) as rejected:
         main(
-            ["run", "--adapter", "sengi", "--device", "cpu", "--output", str(tmp_path)]
+            ["run", "--adapter", "sengi", "--gpu", "cpu", "--output", str(tmp_path)]
         )
     assert rejected.value.code == 2
     assert not (tmp_path / "run.json").exists()
@@ -124,7 +125,7 @@ def test_expected_mismatch_is_strict_through_run_and_resume(
     monkeypatch.setattr(
         runner, "EXPECTED_MISMATCHES", {(key, listed_adapter): expectation}
     )
-    monkeypatch.setattr(runner, "hardware", lambda device: {})
+    monkeypatch.setattr("benchmarks.gpu.selected_device", lambda selector: nullcontext({}))
     monkeypatch.setattr("benchmarks.performance.provenance", lambda *args: {})
 
     def execute(values, statuses):
@@ -191,9 +192,11 @@ def test_mesh_baseline_matches_the_saved_sweep():
     sizes = {10_000, 30_000, 100_000, 300_000, 1_000_000, 3_000_000, 10_000_000}
     assert len(sweep) == 4 * 6 * 19 * len(sizes)
     assert {case.batch_size for case, *_ in sweep.values()} == sizes
-    largest = [planner.execution_group(case) for case, *_ in sweep.values()
-               if case.batch_size == max(sizes)]
-    assert len(set(largest)) == len(largest) == 4 * 6 * 19
+    largest = {cid: case for cid, (case, *_) in sweep.items() if case.batch_size == max(sizes)}
+    groups = list(planner.execution_groups(largest))
+    assert len(groups) == len(largest) == 4 * 6 * 19
+    assert all(len(group) == 1 for group in groups)
+    assert {cid for group in groups for cid in group} == largest.keys()
     args.suite = "baseline"
     recorded = planner.plan(args)
     accepted = planner.acceptance_scope({cid: {"case": vars(entry[0])} for cid, entry in recorded.items()})
@@ -452,7 +455,7 @@ def test_check_reuses_gpu_snapshot_and_rejects_unexplained_changes(
     from benchmarks import correctness, runner
     from benchmarks.adapters import sengi, warp
 
-    monkeypatch.setattr(runner, "hardware", lambda device: {})
+    monkeypatch.setattr("benchmarks.gpu.selected_device", lambda selector: nullcontext({}))
     # Exercise all 24 fixture selections without materializing the large meshes.
     load = runner.load_fixture
     monkeypatch.setattr(
@@ -460,7 +463,7 @@ def test_check_reuses_gpu_snapshot_and_rejects_unexplained_changes(
         lambda key, **kwargs: load((key[0], "small", *key[2:]), **kwargs),
     )
 
-    def measurements(geometry, jobs, options):
+    def measurements(geometry, jobs, options, *, prepared):
         for job in jobs:
             outputs = {
                 "value": np.tile(np.array([1, 0], np.int32), 4096),
@@ -550,7 +553,7 @@ def test_check_reuses_gpu_snapshot_and_rejects_unexplained_changes(
         main([*replay, "--query", "knn"])
     save_record(path, record)
     with pytest.raises(SystemExit):
-        main([*check, "--device", "cpu"])
+        main([*check, "--gpu", "cpu"])
     manifest = tmp_path / "run.json"
     snapshot = json.loads(manifest.read_text())
     snapshot["provenance"]["sources"]["benchmarks/queries/validation.py"] = "stale"
@@ -659,7 +662,6 @@ def test_resume_recovers_sengi_anchor_before_reusing_references(tmp_path, monkey
                 "device": "cuda:0", "launches": launches,
             }
 
-    monkeypatch.setattr(performance, "adapter_results", measurements)
     monkeypatch.setattr(performance.runner, "adapter_results", measurements)
 
     def run_group():
@@ -684,3 +686,16 @@ def test_resume_recovers_sengi_anchor_before_reusing_references(tmp_path, monkey
     for name in ("cubql", "fcpw"):
         assert result(name)["compared_to"] == "sengi"
         assert result(name)["status"] == "mismatch"
+
+
+def test_cross_device_report_is_exploratory(tmp_path, monkeypatch):
+    from benchmarks import results
+
+    def rows(root, **kwargs):
+        yield {"case_id": "case", "adapter": "sengi", "hardware": {"uuid": root},
+               "median_ms": 1.0, "verified": True}
+
+    monkeypatch.setattr(results, "report_rows", rows)
+    (row,) = results.write_report(["GPU-A", "GPU-B"], tmp_path / "report.csv")
+    assert row["comparison"] == "exploratory: different GPU UUID"
+    assert "candidate_over_baseline" not in row

@@ -1,6 +1,7 @@
 """Canonical workload and adapter selection for every benchmark workflow."""
 
 import itertools
+from collections import defaultdict
 from dataclasses import asdict, replace
 from types import SimpleNamespace
 
@@ -177,11 +178,29 @@ def fixture_key(case):
     )
 
 
-def execution_group(case):
-    """Bound live inputs and reference answers without splitting a measured batch."""
-    batch = case.batch_size if case.batch_size >= 1_000_000 else None
-    query = workload_id(case) if batch is not None else None
-    return fixture_key(case), case.order, batch, query
+def execution_groups(cases):
+    """Stream one fixture in draw order, bounding live answers and native scratch."""
+    from benchmarks.storage import GROUP_BYTES, batch_bytes
+
+    draws = defaultdict(dict)
+    for cid, case in cases.items():
+        key = case.batch_size, case.seed, case.workload, case.parameters.get("radius")
+        draws[key][cid] = case
+    group = {}
+    used = 0
+    for draw in draws.values():
+        for cid, case in draw.items():
+            size = batch_bytes(case)
+            if group and (case.batch_size >= 1_000_000 or used + size > GROUP_BYTES):
+                yield group
+                group, used = {}, 0
+            if case.batch_size >= 1_000_000:
+                yield {cid: case}
+            else:
+                group[cid] = case
+                used += size
+    if group:
+        yield group
 
 
 def canonical_plan(suite, *, assets=None):

@@ -266,6 +266,8 @@ def write_report(roots, path, *, fp32_only=False):
                     if row["status"] == previous["status"]
                     else f"{previous['status']} to {row['status']}"
                 )
+            elif row["hardware"].get("uuid") != previous["hardware"].get("uuid"):
+                row["comparison"] = "exploratory: different GPU UUID"
             elif changed:
                 row["comparison"] = "changed " + ", ".join(changed)
             elif not (row.get("verified") and previous.get("verified")):

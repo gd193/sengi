@@ -299,3 +299,29 @@ def test_disagreement_signature_covers_rows_after_last_example():
     assert before["failed_rows"] == after["failed_rows"] == 20
     assert before["actual"] == after["actual"]
     assert before["dispute_sha256"] != after["dispute_sha256"]
+
+
+def test_mesh_draw_reuse_keeps_per_query_inputs_and_one_live_draw():
+    from dataclasses import replace
+
+    from benchmarks import planner, runner, workloads
+    from benchmarks.results import array_digest
+
+    mesh = triangle()
+    base = Case("radius_count", mesh.name, mesh.size, workload="near_surface", batch_size=37)
+    cases = {
+        "a": base,
+        "b": replace(base, seed=190),
+        "c": replace(base, query="sample_boundary", order="morton"),
+        "d": replace(base, parameters={"radius": 0.125}),
+        "e": replace(base, query="region_any"),
+        "f": replace(base, query="first_hit"),
+    }
+    draws = workloads.mesh_batches(mesh)
+    jobs = {job.key: job for group in planner.execution_groups(cases)
+            for job in runner.make_jobs(group, mesh, draws=draws)}
+    assert jobs["a"].inputs["points"] is jobs["c"].inputs["points"]
+    assert draws.cache_info().currsize == 1
+    assert draws.cache_info().hits == 2
+    for key, case in cases.items():
+        assert array_digest(jobs[key].inputs) == array_digest(workloads.make_inputs(case, mesh))

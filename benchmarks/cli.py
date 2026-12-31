@@ -18,6 +18,12 @@ def words(text):
     return [item for item in text.split(",") if item]
 
 
+def gpu_selector(text):
+    if text.isdecimal() or text.startswith("GPU-"):
+        return text
+    raise argparse.ArgumentTypeError("expected a physical GPU index or GPU UUID")
+
+
 def positive(text):
     n = int(text)
     if n < 1:
@@ -56,7 +62,6 @@ def main(argv=None, *, started=None):
     run.add_argument(
         "--reference-leaf-size", type=positive, default=4, help="cuBQL leaf size"
     )
-    run.add_argument("--device", default="cuda:0")
     run.add_argument("--block-dim", type=positive)
     run.add_argument("--launches", type=positive)
     run.add_argument(
@@ -86,7 +91,6 @@ def main(argv=None, *, started=None):
         "check", help="replay a saved FP32 correctness suite on CUDA"
     )
     check.add_argument("--snapshot", type=Path)
-    check.add_argument("--device", default="cuda:0")
     check.add_argument("--slow", action="store_true")
     check.add_argument("--query", type=words, help="comma-separated query names")
     report = commands.add_parser(
@@ -106,9 +110,15 @@ def main(argv=None, *, started=None):
     mode.add_argument("--record-baseline", action="store_true")
     mode.add_argument("--codegen-only", action="store_true")
     mode.add_argument(
-        "--inspect", metavar="CASE_ID", help="inspect one bound specialization on GPU 1"
+        "--inspect", metavar="CASE_ID", help="inspect one bound specialization"
     )
     changed.add_argument("--base")
+    changed.add_argument(
+        "--prepare-gpu",
+        metavar="INDEX_OR_UUID",
+        type=gpu_selector,
+        help="use a compatible visible GPU for code generation",
+    )
     mode.add_argument(
         "--experiment",
         metavar="CASE_ID",
@@ -143,6 +153,13 @@ def main(argv=None, *, started=None):
     sort.add_argument("--repeats", type=positive, default=9)
     sort.add_argument("--warmups", type=positive, default=Timing.warmups)
     commands.add_parser("ledger", help="look up work recorded for the current tree")
+    for cmd in (run, check, changed, ops, sort):
+        cmd.add_argument(
+            "--gpu",
+            metavar="INDEX_OR_UUID",
+            type=gpu_selector,
+            help="physical nvidia-smi index or UUID within CUDA visibility (default: automatic)",
+        )
     args = parser.parse_args(argv)
     if args.command == "run":
         mesh_timing = selected_suite(args) in ("mesh", "baseline", "boundary")
@@ -181,20 +198,6 @@ def main(argv=None, *, started=None):
             from benchmarks.ledger import lookup
 
             return lookup()
-        if args.command == "ops":
-            from benchmarks.gpu import cache_defaults
-
-            cache_defaults()
-            from benchmarks.ops import run as run_ops
-
-            return run_ops(args)
-        if args.command == "sort":
-            from benchmarks.gpu import cache_defaults
-
-            cache_defaults()
-            from benchmarks.sort import run as run_sort
-
-            return run_sort(args)
         if args.command == "report":
             if len(args.runs) > 2:
                 parser.error("report takes one or two run directories")
@@ -206,55 +209,75 @@ def main(argv=None, *, started=None):
             records = write_report(args.runs, path, fp32_only=args.fp32_only)
             print(f"{len(records)} executions: {path}")
             return 0
-        from benchmarks.gpu import cache_defaults
-
-        if args.command in ("run", "check"):
-            cache_defaults()
-        if args.command == "check":
-            from benchmarks.correctness import run as check_snapshot
-
-            return check_snapshot(args)
-        os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
-        from benchmarks import assets, cases, performance, planner, workloads
-
-        if args.suite and args.suite not in workloads.SUITES:
-            parser.error(
-                f"unknown suite {args.suite}; available: {', '.join(workloads.SUITES)}"
-            )
-        args.params = dict(args.param)
-        if args.command == "list" and not args.coverage:
-            for name, asset in assets.discover_assets(args.assets).items():
-                print(name, ", ".join(asset.variants))
-            print("Built-in geometry:", ", ".join(workloads.BUILTINS))
-            print("Queries:", ", ".join(cases.CATALOG))
-            print("Suites:", ", ".join(workloads.SUITES))
-            print("Adapters:", ", ".join(planner.ADAPTERS))
-            return 0
-        jobs = planner.plan(args)
         if args.command == "list":
-            for cid, (case, _, _, support) in jobs.items():
-                print(
-                    cid,
-                    case.geometry,
-                    case.size,
-                    case.query,
-                    case.metric,
-                    case.workload,
-                    case.batch_size,
-                    case.order,
-                    " | ".join(
-                        name + (f" (unsupported: {reason})" if reason else "")
-                        for name, reason in support.items()
-                    ),
-                )
-            return 0
-        if args.output is None:
+            return _queries(args, parser)
+        from benchmarks.gpu import cache_defaults, selected_device
+
+        cache_defaults()
+        if args.command == "run" and args.output is None:
             from benchmarks.storage import default_output
 
             args.output = default_output(selected_suite(args))
-        return performance.run(args, jobs)
+        if args.command == "run" and args.resume and args.gpu is None:
+            from benchmarks.storage import read_record
+
+            saved = args.output / "run.json"
+            if saved.is_file():
+                args.gpu = read_record(saved)["hardware"].get("uuid")
+        with selected_device(args.gpu) as hardware:
+            if args.command == "ops":
+                from benchmarks.ops import run as run_ops
+
+                return run_ops(args, hardware)
+            if args.command == "sort":
+                from benchmarks.sort import run as run_sort
+
+                return run_sort(args, hardware)
+            if args.command == "check":
+                from benchmarks.correctness import run as check_snapshot
+
+                return check_snapshot(args)
+            return _queries(args, parser, hardware)
     except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as exc:
         parser.exit(2, f"{parser.prog}: {exc}\n")
+
+
+def _queries(args, parser, hardware=None):
+    os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+    from benchmarks import assets, cases, performance, planner, workloads
+
+    if args.suite and args.suite not in workloads.SUITES:
+        parser.error(
+            f"unknown suite {args.suite}; available: {', '.join(workloads.SUITES)}"
+        )
+    args.params = dict(args.param)
+    if args.command == "list" and not args.coverage:
+        for name, asset in assets.discover_assets(args.assets).items():
+            print(name, ", ".join(asset.variants))
+        print("Built-in geometry:", ", ".join(workloads.BUILTINS))
+        print("Queries:", ", ".join(cases.CATALOG))
+        print("Suites:", ", ".join(workloads.SUITES))
+        print("Adapters:", ", ".join(planner.ADAPTERS))
+        return 0
+    jobs = planner.plan(args)
+    if args.command == "list":
+        for cid, (case, _, _, support) in jobs.items():
+            print(
+                cid,
+                case.geometry,
+                case.size,
+                case.query,
+                case.metric,
+                case.workload,
+                case.batch_size,
+                case.order,
+                " | ".join(
+                    name + (f" (unsupported: {reason})" if reason else "")
+                    for name, reason in support.items()
+                ),
+            )
+        return 0
+    return performance.run(args, jobs, hardware)
 
 
 if __name__ == "__main__":
