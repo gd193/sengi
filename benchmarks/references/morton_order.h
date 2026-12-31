@@ -4,6 +4,7 @@
 #include <vector>
 
 struct CUstream_st;
+struct Fixture;
 
 // Own the scratch for one resident batch. The query keeps its original buffer
 // bindings. Gathers fill its input buffers and scatters restore caller order.
@@ -22,7 +23,7 @@ class MortonBatch {
         if (pointer)
             addField(pointer, rowBytes, true);
     }
-    std::vector<double> measure(CUstream_st *stream, int warmups, int launches, int repeats,
+    std::vector<double> measure(CUstream_st *stream, const Fixture &fixture,
                                 const std::function<void()> &query);
 
   private:

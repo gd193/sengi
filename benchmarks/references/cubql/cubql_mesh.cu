@@ -164,8 +164,7 @@ void bench(const Fixture &fixture, const std::string &path, Inputs in, Outputs o
         }
         if constexpr (mode == closest_point)
             batch.output(out.points);
-        writeSamples(path, batch.measure(stream, fixture.warmups, fixture.launches, fixture.repeats,
-                                         launch));
+        writeSamples(path, batch.measure(stream, fixture, launch));
     } else {
         measure(launch, fixture, stream, path);
     }

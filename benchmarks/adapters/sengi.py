@@ -1,6 +1,5 @@
 """Sengi query bindings over indexes and Warp arrays resident on the target device."""
 
-from sengi.util.precision import Arithmetic, CFP32, FP32
 from dataclasses import dataclass, replace
 from time import perf_counter
 from typing import Any
@@ -10,25 +9,26 @@ import numpy as np
 import warp as wp
 
 from benchmarks.cases import CATALOG
+from benchmarks.timing import bind_kernel, dtypes, measure
 from sengi import bvh
-from sengi.queries.region import RegionDevicePrimitive
-from sengi.queries.domain import RayDevicePrimitive, RayIteratorDevicePrimitive
-from sengi.boundary.data import BoundaryPreparationPrimitive, SilhouetteFeatureDevicePrimitive
 from sengi.boundary.classification import ClassificationDevicePrimitive
-from sengi.boundary.sampling import SamplingDevicePrimitive
-from sengi.metrics.robin import RobinGeometryDevicePrimitive
+from sengi.boundary.data import (
+    BoundaryPreparationPrimitive,
+    SilhouetteFeatureDevicePrimitive,
+)
 from sengi.boundary.prepare import prepare_boundary as prepare_index_boundary
 from sengi.boundary.robin import prepare_robin
-from sengi.boundary.sampling import prepare_boundary_sample
-from sengi.primitives.silhouette_edges import SilhouetteEdges3
+from sengi.boundary.sampling import SamplingDevicePrimitive, prepare_boundary_sample
 from sengi.bvh import Config
 from sengi.bvh.traversal.abi import TRAVERSAL_ABI
 from sengi.bvh.traversal.policy import make_traversal_state
 from sengi.metrics.nearest import Angular, EndpointDevicePrimitive, Euclidean
-from sengi.primitives.triangles.types import TriangleItem3
+from sengi.metrics.robin import RobinGeometryDevicePrimitive
 from sengi.primitives.points import Points2, Points3
 from sengi.primitives.segments import Segments2, Segments3
+from sengi.primitives.silhouette_edges import SilhouetteEdges3
 from sengi.primitives.triangles import Triangles3
+from sengi.primitives.triangles.types import TriangleItem3
 from sengi.queries import (
     boundary_sample,
     classification,
@@ -43,11 +43,14 @@ from sengi.queries import (
     silhouette,
     star_radius,
 )
+from sengi.queries.domain import RayDevicePrimitive, RayIteratorDevicePrimitive
+from sengi.queries.region import RegionDevicePrimitive
 from sengi.queries.results import ResultPolicy
+from sengi.util.precision import CFP32, FP32, Arithmetic
 from sengi.warp.launch import ArrayQuery, bind_query, cache_query, struct_arrays
 
 from . import sah_cache
-from benchmarks.timing import bind_kernel, dtypes, measure
+
 
 @wp.func
 def _squared_units(value: float):
@@ -104,7 +107,7 @@ _BLOCK_DIMS = {
 }
 
 
-def prepare(geometry, *, builder="sah", leaf_size=4, metadata=None):
+def prepare(geometry, *, builder="sah", leaf_size=4, metadata=None, cached=True):
     start = perf_counter()
     primitive = PRIMITIVES[geometry.primitive]
     arrays = geometry.arrays
@@ -121,7 +124,7 @@ def prepare(geometry, *, builder="sah", leaf_size=4, metadata=None):
     else:
         source = primitive.data(arrays["starts"], arrays["ends"])
     config = Config(leaf_size_threshold=leaf_size)
-    if builder == "sah" and geometry.primitive in ("triangles", "points2", "points3"):
+    if cached and builder == "sah" and geometry.primitive in ("triangles", "points2", "points3"):
         index, cache_status = sah_cache.cached_index(primitive, source, config)
     else:
         index = bvh.build(primitive, source, config=config, builder=builder)
@@ -391,7 +394,53 @@ def kernel_inputs(case, index, inputs, *, block_dim=None, boundary=None, samplin
     return call, flat, shapes
 
 
-def execute(geometry, jobs, options, *, launches=None, record_clocks=False, record_index=False):
+def boundary_data(index, source, cases):
+    modes = {case.query for case in cases}
+    boundary = prepare_boundary(index, source, modes)
+    sampling = (
+        prepare_boundary_sample(index.spec, boundary) if "sample_boundary" in modes else None
+    )
+    robins = {
+        mu: prepare_robin(boundary, mu)
+        for mu in {
+            case.parameters.get("robin_coefficient", 1.0)
+            for case in cases
+            if case.query == "robin_radius"
+        }
+    }
+    jax.block_until_ready((boundary, sampling, robins))
+    return boundary, sampling, robins
+
+
+def prepared_digests(index, boundary, sampling, robins, cases):
+    """Fingerprint exactly the resident arrays used by each specialization once."""
+    from benchmarks.results import array_digest, digest
+
+    tree = index_digest(index)
+    cached = {}
+    result = {}
+    for cid, case in cases.items():
+        if case.query not in BOUNDARY_MODES:
+            result[cid] = tree
+            continue
+        if case.query == "robin_radius":
+            robin = robins[case.parameters.get("robin_coefficient", 1.0)]
+            arrays = robin.core, robin.silhouette, robin.coefficients
+        elif case.query == "sample_boundary":
+            arrays = sampling.primitive_weight, sampling.node_weight
+        elif case.query in FEATURE_MODES:
+            arrays = (boundary.silhouette,)
+        else:
+            arrays = (boundary.core,)
+        key = tuple(map(id, arrays))
+        if key not in cached:
+            data = {str(i): a for i, a in enumerate(jax.tree.leaves(arrays))}
+            cached[key] = digest([tree, array_digest(data)])
+        result[cid] = cached[key]
+    return result
+
+
+def resident_launches(geometry, jobs, options, *, cases=None):
     if not jobs:
         return
     device = wp.get_device(options.device)
@@ -401,24 +450,12 @@ def execute(geometry, jobs, options, *, launches=None, record_clocks=False, reco
         index, source = prepare(
             geometry, builder=options.builder, leaf_size=options.leaf_size, metadata=preparation
         )
-        if record_index:
-            preparation["index_sha256"] = index_digest(index)
-        modes = {job.case.query for job in jobs}
         start = perf_counter()
-        boundary = prepare_boundary(index, source, modes)
-        sampling = (
-            prepare_boundary_sample(index.spec, boundary) if "sample_boundary" in modes else None
-        )
-        robins = {
-            mu: prepare_robin(boundary, mu)
-            for mu in {
-                job.case.parameters.get("robin_coefficient", 1.0)
-                for job in jobs
-                if job.case.query == "robin_radius"
-            }
-        }
-        jax.block_until_ready((boundary, sampling, robins))
+        modes = cases.values() if cases is not None else [job.case for job in jobs]
+        boundary, sampling, robins = boundary_data(index, source, modes)
         boundary_ms = (perf_counter() - start) * 1000 if boundary is not None else None
+        if cases is not None:
+            fingerprints = prepared_digests(index, boundary, sampling, robins, cases)
         for job in jobs:
             case = job.case
             robin = robins.get(case.parameters.get("robin_coefficient", 1.0))
@@ -429,36 +466,49 @@ def execute(geometry, jobs, options, *, launches=None, record_clocks=False, reco
             launch = bind_kernel(
                 call.kernel, call.kernel_arguments, inputs, case.batch_size, device, call.block_dim, shapes
             )
-            count = options.launches if launches is None else launches.get(job.key)
-            arrays, samples, timing = measure(
-                launch, replace(options, launches=count or options.launches),
-                order=case.order, input_names=CATALOG[case.query].inputs,
-                estimate_launches=count is None, record_clocks=record_clocks,
-            )
-            if case.query == "nearest_selected":
-                selected, status = arrays
-                arrays = (
-                    selected["point"],
-                    np.where(status == 1, selected["distance"], np.inf),
-                    np.where(status == 1, selected["id"], -1),
-                    status,
-                )
-            outputs = dict(zip(CATALOG[case.query].outputs, arrays, strict=True))
             metadata = dict(
-                timing,
                 **preparation,
                 builder=options.builder,
                 jax_device_id=jax_device.id,
                 leaf_size=options.leaf_size,
                 arithmetic=options.arithmetic,
-                precision={
-                    "input": dtypes(job.inputs),
-                    "output": dtypes(outputs),
-                    "internal": options.arithmetic,
-                },
             )
+            if cases is not None:
+                metadata["index_sha256"] = fingerprints[job.key]
             if case.query in BOUNDARY_MODES and boundary_ms is not None:
                 metadata["boundary_ms"] = boundary_ms
             if case.query == "radius_accumulate":
                 metadata["composition"] = "radius accumulator summing face_id % 13 + 1"
-            yield job, outputs, samples, metadata
+            yield job, launch, metadata
+            del launch, inputs, job
+
+
+def decode_outputs(case, arrays):
+    if case.query == "nearest_selected":
+        selected, status = arrays
+        arrays = (
+            selected["point"],
+            np.where(status == 1, selected["distance"], np.inf),
+            np.where(status == 1, selected["id"], -1),
+            status,
+        )
+    return dict(zip(CATALOG[case.query].outputs, arrays, strict=True))
+
+
+def execute(geometry, jobs, options, *, launches=None, record_clocks=False, cases=None):
+    for job, launch, metadata in resident_launches(geometry, jobs, options, cases=cases):
+        case = job.case
+        count = options.launches if launches is None else launches.get(job.key)
+        arrays, samples, timing = measure(
+            launch, replace(options, launches=count or options.launches),
+            order=case.order, input_names=CATALOG[case.query].inputs,
+            estimate_launches=count is None, record_clocks=record_clocks,
+        )
+        outputs = decode_outputs(case, arrays)
+        metadata.update(timing, precision={
+            "input": dtypes(job.inputs),
+            "output": dtypes(outputs),
+            "internal": options.arithmetic,
+        })
+        yield job, outputs, samples, metadata
+        del job, launch, outputs, arrays

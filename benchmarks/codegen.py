@@ -4,8 +4,8 @@ import re
 import shutil
 import subprocess
 import sys
-from struct import Struct
 from pathlib import Path
+from struct import Struct
 
 from benchmarks.results import digest, file_hash, write_json
 
@@ -118,9 +118,8 @@ def inspect_cubin(path, *, include_operations=False):
         if match := _INSTRUCTION.match(line):
             instructions, encodings = code.setdefault(name, ([], []))
             instructions.append(match[1].split())
-        if match := _ENCODING.search(line):
-            if name in code:
-                code[name][1].append(match[1])
+        if (match := _ENCODING.search(line)) and name in code:
+            code[name][1].append(match[1])
     if not code or not resources:
         raise ValueError(f"could not read SASS and resource records from {path}")
     # Machine encodings retain scheduling bits and relative branches. Symbol
@@ -178,6 +177,7 @@ def kernel_cubin(kernel, device, block_dim):
 
 def fingerprints(jobs, options, *, report_cubin=False):
     import json
+
     import warp as wp
 
     from benchmarks.adapters import sengi
@@ -219,7 +219,7 @@ def fingerprints(jobs, options, *, report_cubin=False):
                 inspection = inspect_cubin(cubin)
                 write_json(cached, inspection)
             inspected[identifier] = inspection
-        kernels[label] = inspected[identifier]
+        kernels[label] = [dict(kernel, block_dim=call.block_dim) for kernel in inspected[identifier]]
     result = {"cases": mapping, "kernels": kernels}
     if report_cubin:
         call, = calls.values()

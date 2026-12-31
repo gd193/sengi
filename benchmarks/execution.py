@@ -28,9 +28,7 @@ TIMING_SCOPES = {
 
 
 def selected_suite(args):
-    return args.suite or (
-        "triangles" if args.mesh or args.query or args.size else "full"
-    )
+    return args.suite or "mesh"
 
 
 def require_cuda_device(device):
@@ -50,6 +48,7 @@ class Timing:
     binaries: Path = Path("output/benchmarks/bin")
     reference_leaf_size: int = 4
     arithmetic: str = "fp32"
+    graph_warmup_ms: int = 300
 
     def __post_init__(self):
         require_cuda_device(self.device)
@@ -79,6 +78,35 @@ def control_drift(controls, anchor):
     ]
 
 
-INVALID_OUTPUTS = {"mismatch", "failed", "xpass", "fixture changed", "unverified change"}
+INVALID_OUTPUTS = {
+    "mismatch",
+    "failed",
+    "xpass",
+    "fixture changed",
+    "unverified change",
+}
 FIXTURE_KEYS = ("geometry_sha256", "input_sha256")
 INDEX_KEYS = (*FIXTURE_KEYS, "index_sha256")
+
+
+def adapter_results(name, geometry, jobs, options, **kwargs):
+    from benchmarks.adapters import native, sengi, warp
+
+    if name == "sengi":
+        return sengi.execute(geometry, jobs, options, **kwargs)
+    if name == "warp":
+        return warp.execute(geometry, jobs, options)
+    return native.execute(name, geometry, jobs, options)
+
+
+def comparable(a, b):
+    fields = (
+        "device",
+        "timing_scope",
+        "instrumentation",
+        "launches",
+        "warmups",
+        "graph_warmup_ms",
+        "repeats",
+    )
+    return all(key in a and a[key] == b.get(key) for key in fields)

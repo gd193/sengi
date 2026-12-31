@@ -98,10 +98,9 @@ void execute(const Fixture &fixture, const std::string &source,
                                                 ? boundary : module, libs, entry);
                 std::vector<GPUInteraction> hits;
                 auto times = timeResidentQuery(
-                    fixture.mortonOrder, mode != "star_radius" && mode != "sample_boundary",
+                    fixture, mode != "star_radius" && mode != "sample_boundary",
                     context, shader, query, bind,
-                    countThreadGroups(item.count, fixture.block, false), fixture.launches,
-                    fixture.repeats, fixture.warmups, hits);
+                    countThreadGroups(item.count, fixture.block, false), hits);
                 writeSamples(item.prefix, times.samples_ms);
 
                 writeArray(item.prefix + ".bin", hits);

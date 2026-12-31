@@ -47,15 +47,15 @@ struct NativeCase {
 struct Fixture {
     std::unordered_map<std::string, NativeArray> geometry;
     std::vector<NativeCase> cases;
-    int block, warmups, launches, repeats, leaf;
+    int block, warmups, launches, repeats, leaf, graphWarmupMs;
     bool mortonOrder = false;
 
     explicit Fixture(const std::string &directory) {
         std::ifstream manifest(directory + "/manifest.tsv");
         std::string version;
-        if (!(manifest >> version >> block >> warmups >> launches >> repeats >> leaf) ||
-            version != "sengi-native-1" || block < 1 || block > 1024 || warmups < 0 ||
-            launches < 1 || repeats < 1 || leaf < 1)
+        if (!(manifest >> version >> block >> warmups >> launches >> repeats >> leaf >> graphWarmupMs) ||
+            version != "sengi-native-2" || block < 1 || block > 1024 || warmups < 0 ||
+            launches < 1 || repeats < 0 || leaf < 1 || graphWarmupMs < 0)
             throw std::runtime_error("invalid native fixture manifest");
         std::string line;
         std::getline(manifest, line);
@@ -133,4 +133,17 @@ inline void writeBuildTimes(const NativeCase &item, double build, double boundar
     if (boundary >= 0.)
         times << ",\"boundary_ms\":" << boundary;
     times << "}\n";
+}
+
+
+// Replay once without events for validation. Timed runs warm the captured
+// graph for the same interval as Warp, after the initial graph launch.
+template<class Replay>
+void warmGraph(const Fixture &fixture, Replay replay) {
+    replay();
+    if (fixture.repeats && fixture.graphWarmupMs) {
+        const auto start = NativeClock::now();
+        while (elapsedMs(start) < fixture.graphWarmupMs)
+            replay();
+    }
 }

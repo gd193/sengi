@@ -66,6 +66,11 @@ def measure(launch, options, *, order="original", input_names=(), estimate_launc
         if order != "original":
             from benchmarks.morton_order import ordered_launch
             launch = ordered_launch(launch, input_names, order)
+        if options.repeats == 0:
+            launch()
+            if order == "presorted":
+                launch.restore()
+            return tuple(array.numpy() for array in launch.outputs), [], {}
         start, stop = wp.Event(enable_timing=True), wp.Event(enable_timing=True)
         for _ in range(max(1, options.warmups)):
             launch()
@@ -80,24 +85,20 @@ def measure(launch, options, *, order="original", input_names=(), estimate_launc
                 launch()
         wp.capture_launch(capture.graph)
         wp.synchronize_device(device)
-        end_warmup = perf_counter() + 0.3
+        end_warmup = perf_counter() + options.graph_warmup_ms / 1000
         while perf_counter() < end_warmup:
             wp.capture_launch(capture.graph)
             wp.synchronize_device(device)
 
-        # Queue all the events together to avoid host gaps between samples.
         clock_before = sm_clock(device.uuid) if record_clocks else None
-        events = [
-            (wp.Event(enable_timing=True), wp.Event(enable_timing=True))
-            for _ in range(options.repeats)
-        ]
-        for start, stop in events:
+        samples = []
+        for _ in range(options.repeats):
             wp.record_event(start)
             wp.capture_launch(capture.graph)
             wp.record_event(stop)
-        wp.synchronize_event(events[-1][1])
+            wp.synchronize_event(stop)
+            samples.append(wp.get_event_elapsed_time(start, stop) / launches)
         clock_after = sm_clock(device.uuid) if record_clocks else None
-        samples = [wp.get_event_elapsed_time(a, b) / launches for a, b in events]
         if order == "presorted":
             launch.restore()
 
@@ -109,6 +110,7 @@ def measure(launch, options, *, order="original", input_names=(), estimate_launc
         "block_dim": launch.block_dim,
         "launches": launches,
         "repeats": options.repeats,
+        "graph_warmup_ms": options.graph_warmup_ms,
         "warmups": max(1, options.warmups),
     }
     if record_clocks:

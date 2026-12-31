@@ -6,18 +6,18 @@ from subprocess import run
 import pytest
 import warp as wp
 
-from benchmarks import changed, ledger
+from benchmarks import changed, discovery, ledger, processes, recording, regression
 
 
 def test_regression_requires_three_independent_medians():
     base = {"median_ms": 1.0, "mad_ms": 0.05}
-    assert changed._verdict(base, {"run_medians_ms": [1.01]}) == "inconclusive"
-    assert changed._verdict(base, {"run_medians_ms": [1.2]}) == "directionally slower"
-    assert changed._verdict(base, {"run_medians_ms": [0.8]}) == "directionally faster"
-    assert changed._verdict(base, {"run_medians_ms": [1.2, 1.2]}) == "same"
-    assert changed._verdict(base, {"run_medians_ms": [1.2, 1.2, 1.07]}) == "same"
-    assert changed._verdict(base, {"run_medians_ms": [1.2, 1.2, 1.2]}) == "regression"
-    assert changed._verdict(base, {"run_medians_ms": [0.8, 0.8, 0.8]}) == "faster"
+    assert regression.verdict(base, {"run_medians_ms": [1.01]}) == "inconclusive"
+    assert regression.verdict(base, {"run_medians_ms": [1.2]}) == "directionally slower"
+    assert regression.verdict(base, {"run_medians_ms": [0.8]}) == "directionally faster"
+    assert regression.verdict(base, {"run_medians_ms": [1.2, 1.2]}) == "same"
+    assert regression.verdict(base, {"run_medians_ms": [1.2, 1.2, 1.07]}) == "same"
+    assert regression.verdict(base, {"run_medians_ms": [1.2, 1.2, 1.2]}) == "regression"
+    assert regression.verdict(base, {"run_medians_ms": [0.8, 0.8, 0.8]}) == "faster"
 
 
 def _write(root, name, content=""):
@@ -29,7 +29,9 @@ def _write(root, name, content=""):
 def _git(root, *args):
     run(
         ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
-        cwd=root, check=True, capture_output=True,
+        cwd=root,
+        check=True,
+        capture_output=True,
     )
 
 
@@ -107,47 +109,99 @@ def test_cubin_fingerprint_includes_initialized_constant(tmp_path):
 
 def test_incremental_scope_uses_kernel_and_fixture_identity():
     previous = {
-        "cases": {cid: {"geometry_sha256": "same", "input_sha256": "same", "index_sha256": "same"} for cid in ("same", "inputs", "index", "kernel")},
+        "cases": {
+            cid: {
+                "geometry_sha256": "same",
+                "generator": "same",
+                "index_sha256": "same",
+            }
+            for cid in ("same", "inputs", "index", "kernel")
+        },
         "codegen": {
-            "cases": {"same": "original", "inputs": "original", "index": "original", "kernel": "original"},
+            "plan": {
+                key: {"ordering_sha256": None}
+                for key in ("same", "inputs", "index", "kernel")
+            },
+            "cases": {
+                "same": "original",
+                "inputs": "original",
+                "index": "original",
+                "kernel": "original",
+            },
             "kernels": {"original": ["original instructions"]},
         },
     }
     candidate = {
-        "cases": {"same": "renamed", "inputs": "renamed", "index": "renamed", "kernel": "changed", "new": "renamed"},
-        "kernels": {"renamed": ["original instructions"], "changed": ["new instructions"]},
-        "plan": dict.fromkeys(("same", "inputs", "index", "kernel", "new"), {}),
+        "cases": {
+            "same": "renamed",
+            "inputs": "renamed",
+            "index": "renamed",
+            "kernel": "changed",
+            "new": "renamed",
+        },
+        "kernels": {
+            "renamed": ["original instructions"],
+            "changed": ["new instructions"],
+        },
+        "plan": {
+            key: {"ordering_sha256": None}
+            for key in ("same", "inputs", "index", "kernel", "new")
+        },
     }
-    inputs = {cid: {"geometry_sha256": "same", "input_sha256": "same", "index_sha256": "same"} for cid in candidate["plan"]}
-    inputs["inputs"]["input_sha256"] = "changed"
+    inputs = {
+        cid: {"geometry_sha256": "same", "generator": "same", "index_sha256": "same"}
+        for cid in candidate["plan"]
+    }
+    inputs["inputs"]["generator"] = "changed"
     inputs["index"]["index_sha256"] = "changed"
-    retime, same_inputs = changed._case_scope(previous, candidate, inputs)
+    retime, same_inputs = discovery.case_scope(previous, candidate, inputs)
     assert retime.keys() == {"inputs", "index", "kernel", "new"}
     assert same_inputs == {"same", "index", "kernel"}
+    candidate["plan"]["same"] = {"ordering_sha256": "new-sort"}
+    retime, _ = discovery.case_scope(previous, candidate, inputs)
+    assert "same" in retime
 
 
 def test_incremental_requires_positive_reference_identity():
-    old = {"identity": "same", "median_ms": 1.0, "outputs": "hash"}
-    unattested = {"median_ms": 1.0, "outputs": "hash"}
-    previous = {"cases": {"case": {"references": {"cubql": old, "fcpw": old, "warp": unattested}}}}
-    plan = {"case": {"primitive": "triangles", "references": ["cubql", "fcpw", "warp"]}}
-    identities = {("cubql", "triangles"): "same", ("fcpw", "triangles"): "new", ("warp", "triangles"): "new"}
-    refresh, inherited = changed._reference_scope(plan, previous, {"case"}, identities)
+    old = {"identity": "same", "median_ms": 1.0, "output_sha256": "hash"}
+    unattested = {"median_ms": 1.0, "output_sha256": "hash"}
+    previous = {
+        "cases": {
+            "case": {"references": {"cubql": old, "fcpw": old, "warp": unattested}}
+        }
+    }
+    plan = {
+        "case": {
+            "primitive": "triangles",
+            "ordering_sha256": None,
+            "references": ["cubql", "fcpw", "warp"],
+        }
+    }
+    identities = {
+        ("cubql", "triangles"): "same",
+        ("fcpw", "triangles"): "new",
+        ("warp", "triangles"): "new",
+    }
+    refresh, inherited = discovery.reference_scope(plan, previous, {"case"}, identities)
     assert refresh == {"case": ["fcpw", "warp"]}
     assert inherited == {"case": {"cubql": old}}
-    refresh, inherited = changed._reference_scope(plan, previous, set(), identities)
+    refresh, inherited = discovery.reference_scope(plan, previous, set(), identities)
     assert refresh == {"case": ["cubql", "fcpw", "warp"]}
     assert inherited == {}
 
 
-def test_carried_output_survives_removal_of_the_source_baseline(tmp_path):
-    source, target = tmp_path / "source", tmp_path / "target"
-    original = source / "arrays" / "hash.npz"
-    _write(source, "arrays/hash.npz", "output")
-    row = changed._copy_measurement({"outputs": "hash", "source_baseline": "origin"}, source, target, True)
-    original.unlink()
-    assert row["source_baseline"] == "origin"
-    assert (target / "arrays" / "hash.npz").read_text() == "output"
+def test_checkpoints_are_bounded_and_integrity_checked(tmp_path):
+    from benchmarks.storage import budget, read_record, save_record
+
+    path = tmp_path / "result"
+    with budget(tmp_path, 200):
+        save_record(path, {"ms": 3})
+        with pytest.raises(ValueError, match="budget"):
+            save_record(path, {"more": "x" * 200})
+    assert read_record(path) == {"ms": 3}
+    path.write_text(path.read_text().replace('"ms":3', '"ms":4'))
+    with pytest.raises(ValueError, match="corrupt"):
+        read_record(path)
 
 
 def test_timing_workers_freeze_probe_tier_and_reject_drift(monkeypatch, tmp_path):
@@ -156,14 +210,23 @@ def test_timing_workers_freeze_probe_tier_and_reject_drift(monkeypatch, tmp_path
     def worker(mode, request, source, staging, gpu, *, lock_fd):
         requests.append(request["launches"].copy())
         if len(requests) == 1:
-            return {"cases": {"case": {"metadata": {"launches": 32}}},
-                    "drift": [], "reference_errors": {}}
+            return {
+                "cases": {"case": {"metadata": {"launches": 32}}},
+                "drift": [],
+            }
         return {"cases": {}, "drift": [{"control": "memory_copy", "change_pct": 5.0}]}
 
-    monkeypatch.setattr(changed, "_worker", worker)
-    results, issues = changed._timings(
-        tmp_path, tmp_path, {"case": {}}, tmp_path, 3,
-        lock_fd=None, anchor={"memory_copy": {"median_ms": 1.0}},
+    monkeypatch.setattr(processes, "worker", worker)
+    results, issues = processes.timings(
+        tmp_path,
+        tmp_path,
+        {"case": {}},
+        tmp_path,
+        3,
+        lock_fd=None,
+        checkpoints=tmp_path / "passes",
+        budget_root=tmp_path,
+        anchor={"memory_copy": {"median_ms": 1.0}},
     )
     assert requests == [{}, {"case": 32}]
     assert len(results) == 2
@@ -179,49 +242,66 @@ def test_control_samples_resolve_the_drift_threshold():
     assert control_record([0.011, 0.01], metadata)["launches"] == 100
 
 
-def test_changed_rejects_scope_from_other_arithmetic(tmp_path):
-    from types import SimpleNamespace
-    from benchmarks.results import file_hash, write_json
+def test_changed_rejects_external_scope():
+    from benchmarks import cli
 
-    state = tmp_path / "tree" / "env" / "changed" / "base" / "manifest"
-    state.mkdir(parents=True)
-    hardware = {"cuda_toolkit": [13, 4]}
-    candidate = {"hardware": hardware, "cases": {}, "kernels": {}, "plan": {}}
-    write_json(state / "codegen-cfp32.json", candidate | {"arithmetic": "cfp32"})
-    snapshot = tmp_path / "fp32-scope.json"
-    write_json(snapshot, candidate | {"arithmetic": "fp32"})
-    args = SimpleNamespace(arithmetic="cfp32", force_drift=False, scope_from=snapshot, codegen_only=False)
-    base = {"commit": "base", "codegen": candidate}
-    with pytest.raises(ValueError, match="scope snapshot.*arithmetic"):
-        changed._compare(args, base, tmp_path, {}, None, tmp_path, 0., state, "runs-3-cfp32", file_hash(snapshot))
+    for command in (["changed", "--acceptance"], ["check"]):
+        with pytest.raises(SystemExit):
+            cli.main([*command, "--scope-from", "untrusted.json"])
 
 
 @pytest.mark.parametrize("layout_change", [False, True])
-def test_focused_experiment_queues_despite_rough_estimate(tmp_path, monkeypatch, capsys, layout_change):
+def test_focused_experiment_queues_despite_rough_estimate(
+    tmp_path, monkeypatch, capsys, layout_change
+):
     from types import SimpleNamespace
+
     state = tmp_path / "tree" / "env" / "changed" / "base" / "manifest"
     hardware = {"cuda_toolkit": [13, 4]}
-    candidate = {"hardware": hardware, "cases": {"a": "k", "b": "k"},
-                 "kernels": {"k": []}, "plan": {"a": {"case": "first"}, "b": {"case": "second"}}}
+    candidate = {
+        "hardware": hardware,
+        "cases": {"a": "k", "b": "k"},
+        "kernels": {"k": []},
+        "plan": {"a": {"case": "first"}, "b": {"case": "second"}},
+    }
     baseline = candidate | {"cases": {}, "kernels": {}}
-    base = {"commit": "base", "codegen": baseline, "cases": {}, "wall_seconds": {},
-            "retimed_cases": 1, "timing_wall_seconds": 903}
+    base = {
+        "commit": "base",
+        "codegen": baseline,
+        "cases": {},
+        "wall_seconds": {},
+        "retimed_cases": 1,
+        "timing_wall_seconds": 903,
+    }
     args = SimpleNamespace(experiment="b", arithmetic="fp32", force_drift=False)
-    candidate.update(cases={"b": "k"}, plan={"b": candidate["plan"]["b"]}, inspection_seconds=1)
+    candidate.update(
+        cases={"b": "k"},
+        plan={"b": {"case": "second", "ordering_sha256": None}},
+        inspection_seconds=1,
+    )
     args.codegen_only = False
-    base.update(controls={}, array_directory="arrays")
+    base.update(controls={})
 
     if layout_change:
         base["codegen"] = candidate
-        fixture = {"geometry_sha256": "geometry", "input_sha256": "inputs", "index_sha256": "aligned"}
-        base["cases"]["b"] = fixture | {"index_sha256": "original", "median_ms": 1, "launches": 1,
-                                       "references": {}}
+    fixture = {
+        "geometry_sha256": "geometry",
+        "generator": "same",
+        "index_sha256": "aligned",
+    }
+    base["cases"]["b"] = fixture | {
+        "index_sha256": "original",
+        "median_ms": 1,
+        "launches": 1,
+        "references": {},
+        "checks_by_digest": {},
+    }
 
-        def fixtures(mode, config, *args, **kwargs):
-            assert mode == "fixtures" and set(config["cases"]) == {"b"}
-            return {"cases": {"b": fixture}}
+    def fixtures(mode, config, *args, **kwargs):
+        assert mode == "fixtures" and set(config["cases"]) == {"b"}
+        return {"cases": {"b": fixture}}
 
-        monkeypatch.setattr(changed, "_worker", fixtures)
+    monkeypatch.setattr(processes, "worker", fixtures)
 
     class Queued(Exception):
         pass
@@ -230,17 +310,24 @@ def test_focused_experiment_queues_despite_rough_estimate(tmp_path, monkeypatch,
         raise Queued
 
     monkeypatch.setattr(changed, "timing_queue", queue)
+    monkeypatch.setattr(recording, "preflight_storage", lambda *args: None)
     with pytest.raises(Queued):
-        changed._compare(args, base, tmp_path, {}, None, tmp_path, 0., state,
-                         "experiment", None, focused=candidate)
+        changed._compare(
+            args, base, {}, None, tmp_path, 0.0, state, "experiment", focused=candidate
+        )
     output = capsys.readouterr().out
-    assert "Experiment b second" in output and "301.0 s" in output and "first" not in output
+    assert (
+        "Experiment b second" in output
+        and "301.0 s" in output
+        and "first" not in output
+    )
 
 
 def test_experiment_cli_limits_the_process_group(monkeypatch):
     from benchmarks import cli
 
     monkeypatch.setattr(cli, "monotonic", lambda: 102.0)
+
     def check_wrapper(program, argv):
         assert program == "timeout"
         assert "--kill-after=10s" in argv and "288.000s" in argv
@@ -264,33 +351,55 @@ def test_main_baselines_are_recorded_and_selected_by_mode(tmp_path, monkeypatch)
     from benchmarks.results import write_json
 
     monkeypatch.setattr(changed, "work_root", lambda: tmp_path)
-    monkeypatch.setattr(changed, "_worktree", lambda commit: changed.ROOT)
-    monkeypatch.setattr(changed, "git", lambda *args: "" if args[0] == "rev-list" else "main-commit")
-    monkeypatch.setattr(changed, "environment", lambda: {gpu: {"compute_cap": 86} for gpu in ("gpu0", "gpu1")})
+    monkeypatch.setattr(recording, "_worktree", lambda commit: changed.ROOT)
+    monkeypatch.setattr(
+        changed, "git", lambda *args: "" if args[0] == "rev-list" else "main-commit"
+    )
+    monkeypatch.setattr(
+        changed,
+        "environment",
+        lambda: {gpu: {"compute_cap": 86} for gpu in ("gpu0", "gpu1")},
+    )
     monkeypatch.setattr(changed, "tree_hash", lambda *args: "tree")
+    monkeypatch.setattr(recording, "tree_hash", changed.tree_hash)
+    monkeypatch.setattr(recording, "git", changed.git)
+    monkeypatch.setattr(recording, "timing_queue", lambda: nullcontext(None))
     monkeypatch.setattr(changed, "timing_queue", lambda: nullcontext(None))
-    monkeypatch.setattr(changed, "record_path", lambda **kwargs: tmp_path / "tree" / "env")
+    monkeypatch.setattr(
+        changed, "record_path", lambda **kwargs: tmp_path / "tree" / "env"
+    )
     hardware = {"cuda_toolkit": list(wp.get_cuda_toolkit_version())}
     worker_modes = []
 
     def worker(mode, config, *args, **kwargs):
         worker_modes.append((mode, config["arithmetic"]))
         if mode == "codegen":
-            return {"arithmetic": config["arithmetic"], "hardware": hardware, "wall_seconds": 0,
-                    "plan": {}, "kernels": {}, "cases": {}}
+            return {
+                "arithmetic": config["arithmetic"],
+                "hardware": hardware,
+                "wall_seconds": 0,
+                "plan": {},
+                "kernels": {},
+                "cases": {},
+            }
+        if mode == "fixtures":
+            return {"cases": {}}
         pytest.fail(f"unexpected worker {mode}")
 
     def timings(*args, arithmetic, **kwargs):
         worker_modes.append(("timing", arithmetic))
         return [{"controls": {"control": {"samples_ms": [1]}}, "wall_seconds": 0}], []
 
-    monkeypatch.setattr(changed, "_worker", worker)
-    monkeypatch.setattr(changed, "_timings", timings)
+    monkeypatch.setattr(processes, "worker", worker)
+    monkeypatch.setattr(processes, "timings", timings)
     for mode in ("fp32", "cfp32"):
         assert cli.main(["changed", "--record-baseline", "--arithmetic", mode]) == 0
         assert cli.main(["changed", "--acceptance", "--arithmetic", mode]) == 0
-    assert worker_modes == [(phase, mode) for mode in ("fp32", "cfp32")
-                            for phase in ("codegen", "timing", "codegen")]
+    assert worker_modes == [
+        (phase, mode)
+        for mode in ("fp32", "cfp32")
+        for phase in ("codegen", "timing", "codegen", "fixtures")
+    ]
     root = tmp_path / "sengi-baselines"
     fp32 = json.loads((root / "main-commit" / "baseline.json").read_text())
     manifest = root / "cfp32" / "main-commit" / "baseline.json"
@@ -300,3 +409,403 @@ def test_main_baselines_are_recorded_and_selected_by_mode(tmp_path, monkeypatch)
     with pytest.raises(SystemExit) as result:
         cli.main(["changed", "--acceptance", "--arithmetic", "cfp32"])
     assert result.value.code == 2
+
+
+def test_changed_requires_matched_query_timing_scopes():
+    from dataclasses import asdict
+
+    from benchmarks.cases import Case
+    from benchmarks.changed_worker import sample_record
+    from benchmarks.execution import TIMING_SCOPES
+
+    case = asdict(Case("closest_point", "bunny", "small", order="morton"))
+    metadata = {
+        "device": "cuda:0",
+        "timing_scope": TIMING_SCOPES["morton"],
+        "instrumentation": "CUDA graph events",
+        "launches": 1,
+        "warmups": 3,
+        "graph_warmup_ms": 300,
+        "repeats": 5,
+    }
+    with pytest.raises(ValueError, match="timing scope"):
+        sample_record([1.0], metadata, "original", 1)
+    valid = sample_record([1.0], metadata, "morton", 1)
+    run = dict(valid, checks={"warp": {"status": "pass"}}, validation="identical")
+    base = dict(
+        valid,
+        mad_ms=0.0,
+        launches=1,
+        run_medians_ms=[1.0] * 3,
+        order="morton",
+        references={"warp": valid},
+        disputed_references=[],
+    )
+    row = regression.row(case, [run], base)
+    assert (
+        row["order"] == "morton"
+        and row["references"]["warp"]["sengi_over_reference"] == 1
+    )
+    with pytest.raises(ValueError, match="query orders differ"):
+        regression.row(case, [run], base | {"order": "original"})
+    run["metadata"] = dict(metadata, instrumentation="CUDA stream events")
+    assert (
+        "sengi_over_reference"
+        not in regression.row(case, [run], base)["references"]["warp"]
+    )
+
+
+def test_changed_answer_replays_only_when_needed(monkeypatch):
+    from types import SimpleNamespace
+
+    from benchmarks import changed_worker as worker
+
+    row = {"geometry_sha256": "mesh", "input_sha256": "inputs", "output_sha256": "same"}
+    checks = {"warp": {"status": "pass"}}
+    base = dict(row, checks_by_digest={"same": checks})
+    refs = {"warp": {"output_sha256": "reference"}}
+    config = {"baseline_cases": {"case": base}, "recording": False}
+    job = SimpleNamespace(key="case")
+    reads = []
+    monkeypatch.setattr(worker.runner, "reproduce", lambda *args: reads.append(args[0]))
+    monkeypatch.setattr(
+        worker.runner,
+        "check_answers",
+        lambda *args: ("pass" if args[-1] == "sengi" else "unchecked", {}, ""),
+    )
+
+    def validate(**changes):
+        return worker.validate_outputs(
+            config, None, job, {}, row | changes, refs, None
+        )["validation"]
+
+    assert validate() == "identical"
+    assert validate(input_sha256="different") == "fixture changed"
+    checks["warp"]["status"] = "mismatch"
+    assert validate() == "carried dispute"
+    checks["warp"]["detail"] = {"dispute_sha256": "same dispute"}
+
+    def replay(signature):
+        patch.setattr(
+            worker,
+            "compare",
+            lambda *args: {
+                "status": "mismatch",
+                "detail": {"dispute_sha256": signature},
+            },
+        )
+        return validate(output_sha256="changed")
+
+    with monkeypatch.context() as patch:
+        assert replay("same dispute") == "carried dispute"
+        assert replay("other dispute") == "mismatch"
+        assert replay(None) == "mismatch"
+    reads.clear()
+    checks.clear()
+    assert validate() == "unchecked"
+    assert not reads
+    assert validate(output_sha256="changed") == "reference validated"
+    assert reads == ["warp"]
+    refs.clear()
+    assert validate(output_sha256="changed") == "unverified change"
+
+
+def test_recording_streams_references_once_and_resumes_each_case(tmp_path, monkeypatch):
+    from dataclasses import asdict
+
+    import numpy as np
+
+    from benchmarks import changed_worker as worker
+    from benchmarks.cases import Case
+    from benchmarks.execution import TIMING_SCOPES, Timing
+
+    case = Case("aabb_overlap", "points3", "2", batch_size=2)
+    cases = {"one": {"case": asdict(case), "generator": "version"}}
+    timing = {
+        "device": "cuda:0",
+        "timing_scope": TIMING_SCOPES["original"],
+        "launches": 32,
+        "warmups": 3,
+        "graph_warmup_ms": 300,
+        "repeats": 5,
+        "index_sha256": "packed",
+        "instrumentation": "CUDA graph events",
+    }
+    outputs = {"value": np.array([0, 1]), "status": np.array([0, 1])}
+    calls = []
+
+    def fixture_adapter(name, geometry, jobs, options, **kwargs):
+        calls.append((name, options.launches, options.repeats))
+        for job in jobs:
+            yield job, outputs, [1.0] * options.repeats, timing
+
+    def execute(mode, config, *args, **kwargs):
+        assert mode == "timing"
+        return worker.execute(config, Timing(repeats=5, warmups=3))
+
+    monkeypatch.setattr(processes, "worker", execute)
+    monkeypatch.setattr(worker, "adapter_results", fixture_adapter)
+    monkeypatch.setattr(worker, "preflight", lambda *args, **kwargs: None)
+    monkeypatch.setattr(worker, "controls_run", lambda options: {"controls": {}})
+
+    def record():
+        return processes.timings(
+            tmp_path,
+            tmp_path,
+            cases,
+            tmp_path,
+            3,
+            lock_fd=None,
+            anchor=None,
+            recording=True,
+            budget_root=tmp_path,
+            checkpoints=tmp_path / "recording" / "tree" / "full",
+            refresh={"one": ["warp"]},
+        )
+
+    runs, issues = record()
+    assert not issues
+    assert calls == [("sengi", 1, 5), ("warp", 32, 5), ("sengi", 1, 5), ("sengi", 1, 5)]
+    assert [r["cases"]["one"]["validation"] for r in runs] == [
+        "reference validated",
+        "identical",
+        "identical",
+    ]
+    assert not list(tmp_path.rglob("*.npz"))
+    calls.clear()
+    record()
+    assert not calls
+
+
+def test_reproduction_is_untimed_and_rejects_digest_drift(monkeypatch):
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from benchmarks import runner
+    from benchmarks.execution import Timing
+    from benchmarks.results import array_digest
+
+    answers = {"value": np.array([1])}
+    record = {"output_sha256": array_digest(answers)}
+
+    def replay(name, geometry, jobs, options):
+        assert options.repeats == 0
+        yield jobs[0], answers, [], {}
+
+    monkeypatch.setattr(runner, "adapter_results", replay)
+    job = SimpleNamespace(key="test")
+    assert runner.reproduce("warp", None, job, Timing(), record) is answers
+    answers["value"][0] = 0
+    with pytest.raises(ValueError, match="did not reproduce"):
+        runner.reproduce("warp", None, job, Timing(), record)
+
+
+def test_large_batch_restoration_uses_paired_or_unchanged_original():
+    plan = {"primary": {"case": {"order": "morton"}}}
+    baseline = {"cases": {"primary-original": {"checks_by_digest": {"previous": {}}}}}
+    recording.verify_orders(plan, {"primary": "previous"}, baseline)
+    recording.verify_orders(
+        plan, {"primary": "new", "primary-original": "new"}, baseline
+    )
+    with pytest.raises(ValueError, match="restoration"):
+        recording.verify_orders(plan, {"primary": "new"}, baseline)
+
+
+@pytest.mark.parametrize("recording_pass", [False, True])
+def test_partial_pass_binds_controls_and_case_identity(
+    tmp_path, monkeypatch, recording_pass
+):
+    from dataclasses import asdict
+
+    from benchmarks import changed_worker as worker
+    from benchmarks.cases import Case
+    from benchmarks.execution import Timing
+
+    case = Case("aabb_overlap", "points3", "2", batch_size=2)
+    entries = {cid: {"case": asdict(case)} for cid in ("one", "two")}
+    controls = {"copy": {"samples_ms": [1.0]}}
+    calls = []
+
+    def measure(config, geometry, geometry_sha, job, *args):
+        calls.append(job.key)
+        if calls == ["one", "two"]:
+            raise KeyboardInterrupt
+        return {
+            "metadata": {"launches": 1},
+            "geometry_sha256": "g",
+            "input_sha256": "i",
+            "output_sha256": job.key,
+            "checks": {},
+        }
+
+    monkeypatch.setattr(worker, "preflight", lambda *args, **kwargs: None)
+    monkeypatch.setattr(worker, "measure_case", measure)
+    monkeypatch.setattr(worker, "controls_run", lambda options: {"controls": controls})
+    monkeypatch.setattr(
+        worker,
+        "adapter_results",
+        lambda name, geom, jobs, *args, **kwargs: (
+            (job, None, None, None) for job in jobs
+        ),
+    )
+    monkeypatch.setattr(
+        processes,
+        "worker",
+        lambda mode, config, *args, **kwargs: worker.execute(config, Timing()),
+    )
+
+    def run_pass(binaries=tmp_path):
+        return processes.timings(
+            tmp_path,
+            tmp_path,
+            entries,
+            binaries,
+            1,
+            lock_fd=None,
+            anchor=None if recording_pass else {"copy": {"median_ms": 1.0}},
+            checkpoints=tmp_path / "passes",
+            budget_root=tmp_path,
+            recording=recording_pass,
+        )
+
+    with pytest.raises(KeyboardInterrupt):
+        run_pass()
+    controls["copy"]["samples_ms"] = [1.03]
+    assert run_pass()[1]
+    assert calls == ["one", "two"]
+    controls["copy"]["samples_ms"] = [1.005]
+    runs, issues = run_pass()
+    assert not issues and runs[0]["controls"]["copy"]["samples_ms"] == [1.0]
+    assert calls == ["one", "two", "two"]
+    controls["copy"]["samples_ms"] = [1.1]
+    assert run_pass(tmp_path / "same-binaries") == (runs, [])
+    folder = tmp_path / "passes" / "0"
+    (folder / "two").write_bytes((folder / "one").read_bytes())
+    with pytest.raises(ValueError, match="corrupt"):
+        run_pass()
+
+
+def test_new_morton_experiment_checks_current_original(monkeypatch):
+    from dataclasses import asdict
+
+    import numpy as np
+
+    from benchmarks import changed_worker as worker
+    from benchmarks.cases import Case
+    from benchmarks.execution import TIMING_SCOPES, Job, Timing
+
+    case = Case("closest_point", "bunny", "small", order="morton")
+    config = {
+        "cases": {"new": {"case": asdict(case), "generator": "v"}},
+        "recording": False,
+        "expected_inputs": {},
+        "references": {},
+        "refresh_references": {},
+        "baseline_cases": {},
+    }
+    checked = []
+    monkeypatch.setattr(
+        worker.runner,
+        "reproduce",
+        lambda name, geom, job, *args: checked.append(job.case.order),
+    )
+    monkeypatch.setattr(
+        worker.runner, "check_answers", lambda *args: ("unchecked", {}, "")
+    )
+    row = worker.measure_case(
+        config,
+        None,
+        "mesh",
+        Job(case, {}, "new"),
+        Timing(repeats=1),
+        {"status": np.array([1])},
+        [1.0],
+        {
+            "device": "cuda:0",
+            "launches": 1,
+            "index_sha256": "packed",
+            "timing_scope": TIMING_SCOPES["morton"],
+        },
+    )
+    assert checked == ["original"]
+    assert row["validation"] == "unverified change"
+    recording.verify_orders(
+        config["cases"],
+        {"new": row["output_sha256"], "new-original": row["original_sha256"]},
+    )
+
+
+@pytest.mark.parametrize("preflight_drift", [False, True])
+def test_full_resume_is_independent_of_drift_route(
+    tmp_path, monkeypatch, preflight_drift
+):
+    from contextlib import nullcontext
+    from dataclasses import asdict
+
+    from benchmarks.cases import Case
+
+    plan = {
+        "one": {
+            "case": asdict(Case("aabb_overlap", "points3", "2")),
+            "primitive": "points3",
+            "references": [],
+        }
+    }
+    env = {"cuda_toolkit": [13, 4]}
+    previous = {"commit": "old", "controls": {"copy": {"median_ms": 1.0}}, "cases": {}}
+    calls = []
+
+    def worker(mode, *args, **kwargs):
+        calls.append(mode)
+        if mode == "codegen":
+            return {
+                "plan": plan,
+                "kernels": {},
+                "hardware": env,
+                "arithmetic": "fp32",
+                "wall_seconds": 0,
+            }
+        if mode == "fixtures":
+            return {
+                "cases": {"one": {"geometry_sha256": "geometry"}},
+                "wall_seconds": 0,
+            }
+        assert mode == "controls"
+        return {
+            "runs": [
+                {"controls": {"copy": {"samples_ms": [2 if preflight_drift else 1]}}}
+            ],
+            "wall_seconds": 0,
+        }
+
+    def timings(*args, checkpoints, anchor, expected_inputs=None, **kwargs):
+        if anchor:
+            assert expected_inputs
+            return [], [{"control": "copy"}]
+        assert not expected_inputs
+        checkpoints.mkdir(parents=True, exist_ok=True)
+        calls.append(checkpoints)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(recording, "_worktree", lambda commit: tmp_path)
+    monkeypatch.setattr(recording, "tree_hash", lambda *args: "tree")
+    monkeypatch.setattr(recording, "_previous_baseline", lambda *args: previous)
+    monkeypatch.setattr(recording, "timing_queue", lambda: nullcontext(None))
+    monkeypatch.setattr(discovery, "case_scope", lambda *args: (plan.copy(), set()))
+    monkeypatch.setattr(processes, "worker", worker)
+    monkeypatch.setattr(processes, "timings", timings)
+    for _ in range(2):
+        with pytest.raises(KeyboardInterrupt):
+            recording.record(
+                tmp_path,
+                "main",
+                env,
+                tmp_path,
+                tmp_path,
+                stored=False,
+                arithmetic="fp32",
+            )
+        preflight_drift = not preflight_drift
+    assert calls.count("controls") == 1
+    assert calls[-1] == calls[-2] and calls[-1].name.startswith("full-")

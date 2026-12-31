@@ -206,8 +206,10 @@ int main(int argc, char **argv) try {
                 order.output(batch.face, 4 * batch.max_hits);
                 order.output(batch.dist, 4 * batch.max_hits);
             }
-            writeSamples(path, order.measure(stream, fixture.warmups, fixture.launches,
-                                             fixture.repeats, launch));
+            writeSamples(path, order.measure(stream, fixture, launch));
+        } else if (!fixture.repeats) {
+            launch();
+            check(cudaStreamSynchronize(stream));
         } else {
             if (std::getenv("OPTIX_BENCH_DEBUG"))
                 std::cerr << mode << " warmup\n";

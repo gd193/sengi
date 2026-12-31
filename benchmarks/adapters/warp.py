@@ -362,6 +362,12 @@ def preload(device):
         wp.load_module(_native_closest_point[0].module, device=device, block_dim=block_dim)
 
 
+def internal_precision(case):
+    if case.query in {"first_hit", "any_hit", "count_hits", "classify_point"}:
+        return "float32 with float64 predicates"
+    return "fp32"
+
+
 def support(case, primitive, closed):
     if primitive != "triangles" or case.query not in _BINDINGS:
         return "Warp Mesh has no equivalent binding for this query and primitive"
@@ -424,12 +430,6 @@ def execute(geometry, jobs, options):
             selected, status = arrays
             arrays = selected["point"], selected["distance"], selected["id"], status
         outputs = dict(zip(output_names, arrays, strict=True))
-        precision = (
-            "float32 with float64 predicates"
-            if job.case.query
-            in {"first_hit", "any_hit", "count_hits", "classify_point"}
-            else "fp32"
-        )
         metadata = dict(
             timing,
             build_ms=build_ms,
@@ -442,7 +442,7 @@ def execute(geometry, jobs, options):
             precision={
                 "input": dtypes(job.inputs),
                 "output": dtypes(outputs),
-                "internal": precision,
+                "internal": internal_precision(job.case),
             },
         )
         if job.case.query == "radius_accumulate":

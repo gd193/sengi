@@ -13,8 +13,9 @@ from tempfile import NamedTemporaryFile
 
 import numpy as np
 
-from benchmarks.execution import require_cuda_device
+from benchmarks.execution import comparable, require_cuda_device
 from benchmarks.queries.validation import sample_area_is_resolved
+from benchmarks.storage import read_record, reserve
 
 
 def file_hash(path):
@@ -44,6 +45,7 @@ def atomic_file(path, write):
     with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         try:
             write(stream)
+            reserve(path, stream.tell())
             stream.close()
             os.replace(stream.name, path)
         finally:
@@ -54,7 +56,9 @@ def write_json(path, value):
     atomic_file(
         path,
         lambda f: f.write(
-            json.dumps(value, sort_keys=True, allow_nan=False, indent=2).encode()
+            json.dumps(
+                value, sort_keys=True, allow_nan=False, separators=(",", ":")
+            ).encode()
         ),
     )
 
@@ -75,18 +79,35 @@ def load_arrays(root, key):
     return result
 
 
-RUN_SCHEMA = 3
+RUN_SCHEMA = 5
+VALIDATION_SOURCES = (
+    "cases.py",
+    "queries/validation.py",
+    "queries/witness.py",
+    "expected_mismatches.py",
+    "runner.py",
+    "workloads.py",
+    "assets.py",
+    "planner.py",
+)
 
 
-def load_rows(root):
-    manifest = json.loads((root / "run.json").read_text())
+def load_manifest(root):
+    manifest = read_record(root / "run.json")
     if manifest.get("schema") != RUN_SCHEMA:
         raise ValueError("unsupported benchmark record schema; rerun the benchmark")
+    return manifest
+
+
+def load_rows(root, *, manifest=None, case_ids=None):
+    """Read only the requested case records, including pending executions."""
+    if manifest is None:
+        manifest = load_manifest(root)
     for job in manifest["plan"]:
+        if case_ids is not None and job["case_id"] not in case_ids:
+            continue
         path = root / "results" / (job["id"] + ".json")
-        record = (
-            json.loads(path.read_text()) if path.exists() else {"status": "pending"}
-        )
+        record = read_record(path) if path.exists() else {"status": "pending"}
         if "samples_ms" in record:
             require_cuda_device(record["metadata"].get("device"))
         yield {**job, **record, "hardware": manifest["hardware"]}
@@ -108,9 +129,15 @@ def report_rows(root, *, fp32_only=False):
         key = (r["case_id"], r["adapter"])
         peer = (r["case_id"], r.get("compared_to"))
         if r.get("compared_to") and peer not in pairs:
-            r = pairs[key] = dict(r, status="unchecked", compared_to=None, validation={})
-        elif r["status"] == "sample support" and not sample_area_is_resolved(r["validation"]):
-            r = pairs[key] = dict(r, status="unchecked", reason="sample area uncertainty exceeds 10%")
+            r = pairs[key] = dict(
+                r, status="unchecked", compared_to=None, validation={}
+            )
+        elif r["status"] == "sample support" and not sample_area_is_resolved(
+            r["validation"]
+        ):
+            r = pairs[key] = dict(
+                r, status="unchecked", reason="sample area uncertainty exceeds 10%"
+            )
         if r["status"] in DISAGREEMENTS:
             disputed.add(r["case_id"])
         if peer in pairs and r["status"] in GOOD | DISAGREEMENTS:
@@ -142,6 +169,7 @@ def report_rows(root, *, fp32_only=False):
                 "geometry_transfer_ms",
                 "launches",
                 "warmups",
+                "graph_warmup_ms",
                 "repeats",
                 "boundary_ms",
                 "block_dim",
@@ -174,10 +202,7 @@ def report_rows(root, *, fp32_only=False):
                 and row["status"] in GOOD
                 and anchor.get("status") in GOOD | {"unchecked"}
             ):
-                methods_match = all(
-                    metadata.get(k) == anchor["metadata"].get(k)
-                    for k in ("device", "timing_scope", "instrumentation")
-                )
+                methods_match = comparable(metadata, anchor["metadata"])
                 if not methods_match:
                     yield_row["ratio_note"] = "timing methods or devices differ"
                 else:
@@ -222,6 +247,7 @@ def write_report(roots, path, *, fp32_only=False):
                 "order",
                 "launches",
                 "warmups",
+                "graph_warmup_ms",
                 "repeats",
                 "timing_scope",
                 "precision",
@@ -255,9 +281,15 @@ def write_report(roots, path, *, fp32_only=False):
             if isinstance(v, (dict, list)):
                 row[k] = json.dumps(v, sort_keys=True)
     fields = list(dict.fromkeys(k for row in rows for k in row))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", newline="") as stream:
+
+    def render(output):
+        from io import TextIOWrapper
+
+        stream = TextIOWrapper(output, encoding="utf-8", newline="")
         writer = csv.DictWriter(stream, fields)
         writer.writeheader()
         writer.writerows(rows)
+        stream.detach()
+
+    atomic_file(path, render)
     return rows

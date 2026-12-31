@@ -2,51 +2,90 @@
 
 import json
 import sys
-from pathlib import Path
 from collections import defaultdict
+from dataclasses import replace
+from pathlib import Path
 from statistics import median
 
-import numpy as np
-
-from benchmarks import runner
+from benchmarks import planner, runner
 from benchmarks.adapters import native, sengi, warp
+from benchmarks.cases import Case
 from benchmarks.controls import measure_controls, preload
-from benchmarks.execution import FIXTURE_KEYS, INDEX_KEYS, INVALID_OUTPUTS, Timing, control_drift
-from benchmarks.results import array_digest, load_arrays, store_arrays, write_json
+from benchmarks.execution import (
+    FIXTURE_KEYS,
+    INVALID_OUTPUTS,
+    TIMING_SCOPES,
+    Timing,
+    adapter_results,
+    control_drift,
+)
+from benchmarks.queries.validation import carried_dispute
+from benchmarks.results import array_digest, digest, file_hash, write_json
+from benchmarks.storage import (
+    BASELINE_LIMIT,
+    budget,
+    preflight,
+    read_record,
+    save_record,
+)
 
 
-def sample_record(samples, metadata):
-    if not np.all(np.isfinite(samples) & (np.asarray(samples) > 0)):
-        raise ValueError(f"invalid timing samples {samples}")
+def ordering_identity():
+    """Track ordering code that the query cubin fingerprint cannot see."""
+    from sengi.warp import sort
+
+    package = Path(sort.__file__).resolve().parents[1]
+    suite = Path(__file__).resolve().parent
+    return digest(
+        [
+            file_hash(path)
+            for path in (
+                suite / "morton_order.py",
+                suite / "timing.py",
+                package / "warp/sort.py",
+                package / "geometry/space.py",
+                package / "util/native/morton.h",
+            )
+        ]
+    )
+
+
+def sample_record(samples, metadata, order, repeats):
+    if metadata["timing_scope"] != TIMING_SCOPES[order]:
+        raise ValueError(f"unexpected timing scope for {order} queries")
+    runner.validate_samples(samples, metadata, repeats)
     return {"median_ms": median(samples), "samples_ms": samples, "metadata": metadata}
 
 
 def grouped_fixtures(plan):
     groups = defaultdict(dict)
     for cid, entry in plan.items():
-        case = runner.cases.Case(**entry["case"])
-        groups[runner.fixture_key(case)][cid] = case
+        case = Case(**entry["case"])
+        groups[planner.fixture_key(case)][cid] = case
     for fixture, cases in groups.items():
         geometry = runner.load_fixture(fixture, root=Path.cwd() / "asset")
-        geometry_sha = array_digest(geometry.arrays)
-        jobs = list(runner.make_jobs(cases, geometry))
-        yield fixture, geometry, geometry_sha, jobs
+        yield fixture, geometry, array_digest(geometry.arrays), cases
 
 
 def fixture_digests(plan, options):
+    """Fingerprint prepared structures once per geometry, without generating large inputs."""
     import jax
     import warp as wp
 
     result = {}
     device = wp.get_device(options.device)
     with wp.ScopedDevice(device), jax.default_device(wp.device_to_jax(device)):
-        for _, geometry, geometry_sha, jobs in grouped_fixtures(plan):
-            index, _ = sengi.prepare(geometry, builder=options.builder, leaf_size=options.leaf_size)
-            index_sha = sengi.index_digest(index)
-            for job in jobs:
-                result[job.key] = {
+        for _, geometry, geometry_sha, cases in grouped_fixtures(plan):
+            index, source = sengi.prepare(
+                geometry, builder=options.builder, leaf_size=options.leaf_size
+            )
+            metadata = sengi.boundary_data(index, source, cases.values())
+            for cid, index_sha in sengi.prepared_digests(
+                index, *metadata, cases
+            ).items():
+                result[cid] = {
                     "geometry_sha256": geometry_sha,
-                    "input_sha256": array_digest(job.inputs),
+                    "generator": plan[cid]["generator"],
                     "index_sha256": index_sha,
                 }
     return result
@@ -55,135 +94,256 @@ def fixture_digests(plan, options):
 def controls_run(options):
     controls = measure_controls(options)
     print(
-        "Controls " + ", ".join(
+        "Controls "
+        + ", ".join(
             f"{name} {median(row['samples_ms']):.6f} ms, SM {row['sm_clock_mhz']} MHz"
             for name, row in controls.items()
-        ), flush=True,
+        ),
+        flush=True,
     )
     return {"controls": controls}
 
 
 def execute(config, options):
+    checkpoint = Path(config["checkpoint"])
+    # The parent verifies reference identities before starting a timing pass.
+    # An identical binary directory can be mounted at a different path.
+    identity = digest(
+        {key: value for key, value in config.items() if key != "binaries"}
+    )
+    control_file = checkpoint / "controls.json"
+    saved = (
+        read_record(control_file, context=identity) if control_file.exists() else None
+    )
+    result = {"cases": {}, "drift": [], "builds": {}}
+    if saved is not None:
+        result["controls"] = saved
+        context = digest([identity, saved])
+        for kind, prefix in (("cases", ""), ("builds", "build-")):
+            for key in config[kind]:
+                path = checkpoint / (prefix + key)
+                if path.exists():
+                    result[kind][key] = read_record(path, context=context)
+        if all(result[k].keys() == config[k].keys() for k in ("cases", "builds")):
+            return result
+    pending = {
+        cid: entry
+        for cid, entry in config["cases"].items()
+        if cid not in result["cases"]
+    }
+    preflight(
+        Path(config["budget_root"]),
+        (Case(**entry["case"]) for entry in pending.values()),
+        BASELINE_LIMIT,
+        device=options.device,
+    )
     if config["warm_retry"]:
         for _ in range(4):
             measure_controls(options)
     controls = controls_run(options)["controls"]
-    issues = control_drift(controls, config["control_anchor"]) if config["control_anchor"] else []
-    result = {"cases": {}, "controls": controls, "drift": issues, "reference_errors": {}}
+    issues = (
+        control_drift(controls, config["control_anchor"])
+        if config["control_anchor"]
+        else []
+    )
+    if saved is not None:
+        if controls.keys() != saved.keys():
+            raise ValueError("the checkpoint control set changed")
+        anchor = {
+            name: {"median_ms": median(row["samples_ms"])}
+            for name, row in saved.items()
+        }
+        issues.extend(control_drift(controls, anchor))
     if issues:
-        return result
+        return {"cases": {}, "controls": controls, "drift": issues, "builds": {}}
+    if saved is None:
+        save_record(control_file, controls, context=identity)
+        result["controls"] = controls
+        context = digest([identity, controls])
 
-    recording = config["recording"]
-    reference_root = Path(config["reference_root"]) if recording else None
-    references = config["references"]
-    for fixture, geometry, geometry_sha, jobs in grouped_fixtures(config["cases"]):
-        refresh = defaultdict(list)
-        fixtures = {}
-        for job in jobs:
-            cid = job.key
-            fixtures[cid] = {"geometry_sha256": geometry_sha, "input_sha256": array_digest(job.inputs)}
-            for name in config["refresh_references"].get(cid, ()):
-                refresh[name].append(job)
-        print(f"{fixture[0]}/{fixture[1]}: {len(jobs)} Sengi cases, "
-              f"{sum(map(len, refresh.values()))} reference cases", flush=True)
-        measured = {}
-        for name, pending in refresh.items():
-            ready = []
-            for job in pending:
-                missing = native.available(name, job.case, geometry.primitive, options) if name != "warp" else None
-                if missing:
-                    measured.setdefault(job.key, {})[name] = {"status": "missing", "reason": missing}
-                else:
-                    ready.append(job)
-            if not ready:
-                continue
-            try:
-                stream = (warp.execute(geometry, ready, options) if name == "warp"
-                          else native.execute(name, geometry, ready, options))
-                for job, outputs, samples, metadata in stream:
-                    status, detail, _ = runner.check_answers(job, geometry, outputs, None, name, None)
-                    if status in INVALID_OUTPUTS:
-                        raise ValueError(f"{name} contract fails for {job.key}: {detail}")
-                    row = sample_record(samples, metadata)
-                    row["outputs"] = store_arrays(reference_root, outputs)
-                    row["output_sha256"] = row["outputs"]
-                    row["array_root"] = str(reference_root)
-                    measured.setdefault(job.key, {})[name] = row
-            except (OSError, RuntimeError, ValueError, KeyError) as exc:
-                print(f"{fixture[:2]} {name}: {exc}", flush=True)
-                result["reference_errors"][name] = str(exc)
-        if result["reference_errors"]:
-            return result
-
-        for job, outputs, samples, metadata in sengi.execute(
-            geometry, jobs, options, launches=config["launches"], record_clocks=True,
-            record_index=recording,
-        ):
-            cid = job.key
-            row = sample_record(samples, metadata)
-            row.update(fixtures[cid], output_sha256=array_digest(outputs))
-            refs = references.get(cid, {}) | measured.get(cid, {})
-            if recording:
-                row["index_sha256"] = metadata["index_sha256"]
-                expected = config["expected_inputs"].get(cid)
-                if expected and any(row[key] != expected[key] for key in INDEX_KEYS):
-                    raise ValueError(f"baseline prepared fixture changed while recording case {cid}")
-                row.update(validate_outputs(config, geometry, job, outputs, row, refs))
-                if row["validation"] in INVALID_OUTPUTS:
-                    raise ValueError(f"baseline answer fails validation for case {cid}: {row}")
-                if config["save_outputs"]:
-                    row["outputs"] = store_arrays(reference_root, outputs)
-                    row["references"] = measured.get(cid, {})
-            else:
-                row.update(validate_outputs(config, geometry, job, outputs, row, refs))
-            result["cases"][cid] = row
+    for fixture, geometry, geometry_sha, cases in grouped_fixtures(pending):
+        print(f"{fixture[:2]}: {len(cases)} cases", flush=True)
+        jobs = runner.make_jobs(cases, geometry)
+        stream = adapter_results(
+            "sengi",
+            geometry,
+            jobs,
+            options,
+            launches=config["launches"],
+            record_clocks=True,
+            cases=cases,
+        )
+        for job, outputs, samples, metadata in stream:
+            row = measure_case(
+                config, geometry, geometry_sha, job, options, outputs, samples, metadata
+            )
+            save_record(checkpoint / job.key, row, context=context)
+            result["cases"][job.key] = row
+            del job, outputs
+    for key, entry in config["builds"].items():
+        if key in result["builds"]:
+            continue
+        fixture = planner.fixture_key(Case(**entry["case"]))
+        geometry = runner.load_fixture(fixture, root=Path.cwd() / "asset")
+        settings = {
+            "builder": options.builder,
+            "leaf_size": options.leaf_size,
+            "cached": False,
+        }
+        # Exclude first-use compilation, then build directly without the SAH cache.
+        sengi.prepare(geometry, metadata={}, **settings)
+        metadata = {}
+        sengi.prepare(geometry, metadata=metadata, **settings)
+        measurement = {
+            "median_ms": metadata["build_ms"],
+            "fixture": fixture,
+            "geometry_sha256": array_digest(geometry.arrays),
+        }
+        save_record(checkpoint / ("build-" + key), measurement, context=context)
+        result["builds"][key] = measurement
     return result
 
 
-def validate_outputs(config, geometry, job, outputs, row, references):
+def measure_case(
+    config, geometry, geometry_sha, job, options, outputs, samples, metadata
+):
+    cid, case = job.key, job.case
+    entry = config["cases"][cid]
+    row = sample_record(samples, metadata, case.order, options.repeats)
+    row.update(
+        geometry_sha256=geometry_sha,
+        input_sha256=array_digest(job.inputs),
+        generator=entry["generator"],
+        index_sha256=metadata["index_sha256"],
+        output_sha256=array_digest(outputs),
+    )
+    expected = config["expected_inputs"].get(cid)
+    if expected and any(row[key] != value for key, value in expected.items()):
+        raise ValueError(f"prepared fixture changed while recording {cid}")
+
+    refs = config["references"].get(cid, {}).copy()
+    fresh = {}
+    checks = {}
+    matched = replace(options, launches=metadata["launches"])
+    for name in config["refresh_references"].get(cid, ()):
+        missing = (
+            native.available(name, case, geometry.primitive, matched)
+            if name != "warp"
+            else None
+        )
+        if missing:
+            fresh[name] = {"status": "missing", "reason": missing}
+            continue
+        ((_, answers, times, timing),) = adapter_results(name, geometry, [job], matched)
+        if timing["launches"] != matched.launches:
+            raise ValueError(f"reference launch tier changed for {cid}")
+        fresh[name] = dict(
+            sample_record(times, timing, case.order, options.repeats),
+            output_sha256=array_digest(answers),
+        )
+        checks[name] = compare(job, geometry, name, answers, outputs)
+        del answers
+    row.update(
+        validate_outputs(config, geometry, job, outputs, row, refs, matched, checks)
+    )
+    if config["recording"] and row["validation"] in INVALID_OUTPUTS:
+        raise ValueError(f"baseline answer fails validation for {cid}: {row}")
+    if (
+        not config["recording"]
+        and case.order == "morton"
+        and cid + "-original" not in config["cases"]
+    ):
+        # An experiment can change both orderings. Compare to the current
+        # kernel in input order when its output differs from main.
+        base = config["baseline_cases"].get(cid)
+        if not base or row["output_sha256"] not in base["checks_by_digest"]:
+            original = replace(job, case=replace(case, order="original"))
+            runner.reproduce("sengi", geometry, original, options, row)
+            row["original_sha256"] = row["output_sha256"]
+    row["references"] = fresh
+    return row
+
+
+def compare(job, geometry, name, answers, outputs):
+    status, detail, reason = runner.check_answers(
+        job, geometry, answers, outputs, name, "sengi"
+    )
+    if (
+        detail.get("contract_failed_rows")
+        or detail.get("missing_fields")
+        or detail.get("wrong_batch_fields")
+    ):
+        status = "failed"
+    return {"status": status, "detail": detail, "reason": reason}
+
+
+def validate_outputs(
+    config, geometry, job, outputs, row, references, options, checks=None
+):
     base = config["baseline_cases"].get(job.key)
     if base and any(row[key] != base[key] for key in FIXTURE_KEYS):
-        return {"validation": "fixture changed"}
-    checks = {}
+        return {"validation": "fixture changed", "checks": {}}
+    cached = base and base["checks_by_digest"].get(row["output_sha256"])
+    if cached is not None and base:
+        statuses = {check["status"] for check in cached.values()}
+        if statuses & {"mismatch", "xfail"}:
+            status = "carried dispute"
+        elif statuses & {"pass", "sample support"}:
+            status = "identical"
+        else:
+            status = "unchecked"
+        return {"validation": status, "checks": cached}
+    checks = dict(checks or {})
     for name, ref in references.items():
-        if "outputs" not in ref:
+        if "output_sha256" not in ref:
             continue
-        expected = load_arrays(Path(ref["array_root"]), ref["outputs"])
-        status, detail, reason = runner.check_answers(job, geometry, expected, outputs, name, "sengi")
-        if status == "xpass":
-            reason = f"Remove expected-mismatch entry ({job.key}, {name}): {reason}"
-        checks[name] = {"status": status, "detail": detail, "reason": reason}
-    status, detail, _ = runner.check_answers(job, geometry, outputs, None, "sengi", None)
+        answers = runner.reproduce(name, geometry, job, options, ref)
+        checks[name] = compare(job, geometry, name, answers, outputs)
+        del answers
+    status, detail, _ = runner.check_answers(
+        job, geometry, outputs, None, "sengi", None
+    )
     statuses = {check["status"] for check in checks.values()}
-    if not statuses.isdisjoint({"mismatch", "failed"}) or status in INVALID_OUTPUTS:
-        status = "mismatch"
+    if status in INVALID_OUTPUTS or "failed" in statuses:
+        status = "failed"
     elif "xpass" in statuses:
         status = "xpass"
-    elif base and row["output_sha256"] in base["output_sha256"]:
-        status = "identical"
-    elif statuses & {"pass", "xfail", "sample support"}:
+    elif statuses & {"mismatch", "xfail"}:
+        status = "disputed" if config["recording"] else "mismatch"
+        if base and not config["recording"]:
+            previous = next(iter(base["checks_by_digest"].values()))
+            if all(
+                name in previous
+                and carried_dispute(
+                    check["status"],
+                    check["detail"],
+                    previous[name]["status"],
+                    previous[name]["detail"],
+                )
+                for name, check in checks.items()
+                if check["status"] in {"mismatch", "xfail"}
+            ):
+                status = "carried dispute"
+    elif statuses & {"pass", "sample support"}:
         status = "reference validated"
-    elif base:
+    elif not config["recording"]:
         status = "unverified change"
-    elif not config["recording"] and status == "unchecked":
-        status = "new case"
     return {"validation": status, "detail": detail, "checks": checks}
 
 
 def main():
     mode, raw_config, raw_output = sys.argv[1:]
     config = json.loads(Path(raw_config).read_text())
-    options = Timing(repeats=5, warmups=3, binaries=Path(config["binaries"]),
-                     arithmetic=config.get("arithmetic", "fp32"))
+    options = Timing(
+        repeats=5,
+        warmups=3,
+        binaries=Path(config["binaries"]),
+        arithmetic=config.get("arithmetic", "fp32"),
+    )
     if mode == "codegen":
-        from types import SimpleNamespace
         from benchmarks.codegen import fingerprints
 
-        args = SimpleNamespace(
-            suite="full", order=None, adapter=runner.ADAPTERS, assets=Path.cwd() / "asset", params={},
-            **dict.fromkeys(("mesh", "size", "query", "workload", "count", "seed", "metric")),
-        )
-        jobs = runner.plan(args)
+        jobs = planner.canonical_plan("baseline", assets=Path.cwd() / "asset")
         case_id = config.get("case_id")
         if case_id is not None:
             if case_id not in jobs or jobs[case_id][3]["sengi"]:
@@ -194,11 +354,27 @@ def main():
             preload(options.device)
         if config.get("preload_references"):
             warp.preload(options.device)
+        ordering = ordering_identity()
+        generator = digest(
+            [
+                file_hash(Path(__file__).parent / name)
+                for name in ("workloads.py", "cases.py", "assets.py")
+            ]
+        )
         result["plan"] = {
-            cid: {"case": vars(case), "primitive": primitive,
-                  "references": [name for name, reason in adapters.items()
-                                 if name != "sengi" and not reason]}
-            for cid, (case, primitive, _, adapters) in jobs.items() if not adapters["sengi"]
+            cid: {
+                "case": vars(case),
+                "primitive": primitive,
+                "generator": generator,
+                "ordering_sha256": ordering if case.order == "morton" else None,
+                "references": [
+                    name
+                    for name, reason in adapters.items()
+                    if name != "sengi" and not reason
+                ],
+            }
+            for cid, (case, primitive, _, adapters) in jobs.items()
+            if not adapters["sengi"]
         }
         result["hardware"] = runner.hardware(options.device)
         result["arithmetic"] = options.arithmetic
@@ -207,7 +383,8 @@ def main():
     elif mode == "controls":
         result = {"runs": [controls_run(options) for _ in range(config["runs"])]}
     else:
-        result = execute(config, options)
+        with budget(Path(config["budget_root"]), BASELINE_LIMIT):
+            result = execute(config, options)
     write_json(Path(raw_output), result)
 
 

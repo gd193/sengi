@@ -1,4 +1,5 @@
 #pragma once
+#include "fixture.h"
 #include "morton_order.h"
 #include <cuda.h>
 #include <dlfcn.h>
@@ -84,11 +85,11 @@ struct NativeGraphResources {
 
 template <class Query>
 KernelTiming timeResidentQuery(
-    bool mortonOrder, bool sparseWrites, fcpw::GPUContext &context,
+    const Fixture &fixture, bool sparseWrites, fcpw::GPUContext &context,
     const fcpw::ComputeShader &shader, const Query &query,
     const std::function<void(const fcpw::ComputeShader &, const fcpw::ShaderCursor &)> &bindBvh,
-    uint32_t groups, uint32_t launches, uint32_t repeats, int warmups,
-    std::vector<fcpw::GPUInteraction> &result) {
+    uint32_t groups, std::vector<fcpw::GPUInteraction> &result) {
+    const uint32_t launches = fixture.launches, repeats = fixture.repeats;
     using namespace fcpw;
     NativeHandle native;
     if (context.queue->getNativeHandle(&native) != SLANG_OK || native.type != NativeHandleType::CUstream)
@@ -121,7 +122,7 @@ KernelTiming timeResidentQuery(
         pass->end();
         return encoder->finish();
     };
-    for (int i = 0; i < std::max(1, warmups); ++i) {
+    for (int i = 0; i < std::max(1, fixture.warmups); ++i) {
         auto command = makeCommand();
         if (context.queue->submit(command) != SLANG_OK) throw std::runtime_error("warmup submit failed");
         if (context.queue->waitOnHost() != SLANG_OK) throw std::runtime_error("RHI warmup synchronization failed");
@@ -157,7 +158,7 @@ KernelTiming timeResidentQuery(
         if (timing.captured_kernels != 1) throw std::runtime_error("expected exactly one FCPW kernel");
         cudaCheck(driver().cuFuncGetAttribute_fn(&timing.regs, CU_FUNC_ATTRIBUTE_NUM_REGS, params.func), "get register count");
         cudaCheck(driver().cuFuncGetAttribute_fn(&timing.local_bytes, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, params.func), "get local memory");
-        if (mortonOrder) {
+        if (fixture.mortonOrder) {
             static_assert(sizeof(GPUInteraction) == 10 * sizeof(unsigned));
             MortonBatch order(query.nQueries);
             auto ptr = [](const auto &buf) { return (unsigned *)buf.buffer->getDeviceAddress(); };
@@ -170,7 +171,7 @@ KernelTiming timeResidentQuery(
             if constexpr (requires { query.flipNormalOrientation; })
                 order.input(ptr(query.flipNormalOrientation), 4);
             order.output(ptr(query.interactions), sizeof(GPUInteraction));
-            timing.samples_ms = order.measure(stream, warmups, launches, repeats, [&] {
+            timing.samples_ms = order.measure(stream, fixture, [&] {
                 if (sparseWrites)
                     initializeInteractions(ptr(query.interactions), query.nQueries, stream);
                 // Record the actual shader as a node in the outer Morton graph.
@@ -190,8 +191,10 @@ KernelTiming timeResidentQuery(
                 previous = current;
             }
             cudaCheck(driver().cuGraphInstantiateWithFlags_fn(&native_graph.kernel_exec, native_graph.kernels, 0), "instantiate kernel-only graph");
-            cudaCheck(driver().cuGraphLaunch_fn(native_graph.kernel_exec, stream), "warm kernel-only graph");
-            cudaCheck(driver().cuStreamSynchronize_fn(stream), "warm graph sync");
+            warmGraph(fixture, [&] {
+                cudaCheck(driver().cuGraphLaunch_fn(native_graph.kernel_exec, stream), "warm kernel-only graph");
+                cudaCheck(driver().cuStreamSynchronize_fn(stream), "warm graph sync");
+            });
             cudaCheck(driver().cuEventCreate_fn(&native_graph.start, 0), "create start event");
             cudaCheck(driver().cuEventCreate_fn(&native_graph.stop, 0), "create stop event");
             for (uint32_t repeat = 0; repeat < repeats; ++repeat) {

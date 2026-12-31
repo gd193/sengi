@@ -47,7 +47,7 @@ def main(argv=None, *, started=None):
     )
     query.add_argument("--coverage", action="store_true")
     run = commands.add_parser("run", help="validate and time the selected cases")
-    run.add_argument("--output", type=Path, required=True)
+    run.add_argument("--output", type=Path)
     run.add_argument("--resume", action="store_true")
     run.add_argument("--cache", type=Path)
     run.add_argument("--binaries", type=Path, default=Path("output/benchmarks/bin"))
@@ -58,14 +58,22 @@ def main(argv=None, *, started=None):
     )
     run.add_argument("--device", default="cuda:0")
     run.add_argument("--block-dim", type=positive)
-    run.add_argument("--launches", type=positive, default=Timing.launches)
-    run.add_argument("--repeats", type=positive, default=Timing.repeats)
-    run.add_argument("--warmups", type=positive, default=Timing.warmups)
+    run.add_argument("--launches", type=positive)
+    run.add_argument(
+        "--repeats",
+        type=positive,
+        default=None,
+        help="timed samples (5 for mesh sweeps, 3 for other suites)",
+    )
+    run.add_argument("--warmups", type=positive)
     for cmd in (query, run):
         cmd.add_argument("--suite")
-        cmd.add_argument("--order", choices=("morton", "original", "presorted"),
-                         help="mesh order: Morton end-to-end (default for mesh sweeps), "
-                              "original, or presorted kernel diagnostic (Sengi and Warp)")
+        cmd.add_argument(
+            "--order",
+            choices=("morton", "original", "presorted"),
+            help="mesh order: Morton end-to-end (default for mesh sweeps), "
+            "original, or presorted kernel diagnostic (Sengi and Warp)",
+        )
         cmd.add_argument("--assets", type=Path)
         for flag in ("mesh", "size", "query", "adapter", "workload", "metric"):
             cmd.add_argument("--" + flag, type=words, help="comma-separated selections")
@@ -74,6 +82,13 @@ def main(argv=None, *, started=None):
         cmd.add_argument(
             "--param", type=parameter, action="append", default=[], metavar="NAME=VALUE"
         )
+    check = commands.add_parser(
+        "check", help="replay a saved FP32 correctness suite on CUDA"
+    )
+    check.add_argument("--snapshot", type=Path)
+    check.add_argument("--device", default="cuda:0")
+    check.add_argument("--slow", action="store_true")
+    check.add_argument("--query", type=words, help="comma-separated query names")
     report = commands.add_parser(
         "report", help="write one run summary or compare a baseline and candidate"
     )
@@ -84,37 +99,57 @@ def main(argv=None, *, started=None):
     )
     report.add_argument("runs", nargs="+", type=Path)
     report.add_argument("--output", type=Path)
-    changed = commands.add_parser("changed", help="time cases with changed kernels, inputs or packed indexes")
+    changed = commands.add_parser(
+        "changed", help="time cases with changed kernels, inputs or packed indexes"
+    )
     mode = changed.add_mutually_exclusive_group(required=True)
     mode.add_argument("--record-baseline", action="store_true")
     mode.add_argument("--codegen-only", action="store_true")
-    mode.add_argument("--inspect", metavar="CASE_ID", help="inspect one bound specialization on GPU 1")
+    mode.add_argument(
+        "--inspect", metavar="CASE_ID", help="inspect one bound specialization on GPU 1"
+    )
     changed.add_argument("--base")
-    mode.add_argument("--experiment", metavar="CASE_ID",
-                      help="time one changed case once, within five minutes")
-    mode.add_argument("--acceptance", action="store_true",
-                      help="check the changed cases in three independent timing runs")
-    changed.add_argument("--binaries", type=Path, default=Path("output/benchmarks/bin"))
+    mode.add_argument(
+        "--experiment",
+        metavar="CASE_ID",
+        help="time one changed case once, within five minutes",
+    )
+    mode.add_argument(
+        "--acceptance",
+        action="store_true",
+        help="check the changed cases in three independent timing runs",
+    )
+    changed.add_argument("--binaries", type=Path)
     changed.add_argument("--output", type=Path)
-    changed.add_argument("--scope-from", type=Path, metavar="CODEGEN_JSON",
-                         help="select cases with codegen changes since a previous candidate ledger snapshot")
     changed.add_argument("--force-drift", action="store_true", help=argparse.SUPPRESS)
     for cmd in (run, changed):
-        cmd.add_argument("--arithmetic", choices=("fp32", "cfp32"), default=Timing.arithmetic)
-    ops = commands.add_parser("ops", help="measure native FP32 and compensated FP32 operations")
+        cmd.add_argument(
+            "--arithmetic", choices=("fp32", "cfp32"), default=Timing.arithmetic
+        )
+    ops = commands.add_parser(
+        "ops", help="measure native FP32 and compensated FP32 operations"
+    )
     ops.add_argument("--output", type=Path, required=True)
     ops.add_argument("--select", type=words, help="comma-separated operation names")
     ops.add_argument("--codegen-only", action="store_true")
     ops.add_argument("--launches", type=positive, default=3)
     ops.add_argument("--repeats", type=positive, default=9)
     ops.add_argument("--warmups", type=positive, default=2)
-    sort = commands.add_parser("sort", help="measure stable GPU sort-to-permutation throughput")
+    sort = commands.add_parser(
+        "sort", help="measure stable GPU sort-to-permutation throughput"
+    )
     sort.add_argument("--output", type=Path, required=True)
     sort.add_argument("--launches", type=positive, default=Timing.launches)
     sort.add_argument("--repeats", type=positive, default=9)
     sort.add_argument("--warmups", type=positive, default=Timing.warmups)
     commands.add_parser("ledger", help="look up work recorded for the current tree")
     args = parser.parse_args(argv)
+    if args.command == "run":
+        mesh_timing = selected_suite(args) in ("mesh", "baseline", "boundary")
+        args.repeats = args.repeats or (5 if mesh_timing else Timing.repeats)
+        args.warmups = args.warmups or (3 if mesh_timing else Timing.warmups)
+        args.calibrate = mesh_timing and args.launches is None
+        args.launches = args.launches or Timing.launches
     full_suite = args.command == "run" and selected_suite(args) == "full"
     experiment = args.command == "changed" and args.experiment is not None
     if started is not None and (full_suite or experiment):
@@ -173,10 +208,14 @@ def main(argv=None, *, started=None):
             return 0
         from benchmarks.gpu import cache_defaults
 
-        if args.command == "run":
+        if args.command in ("run", "check"):
             cache_defaults()
+        if args.command == "check":
+            from benchmarks.correctness import run as check_snapshot
+
+            return check_snapshot(args)
         os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
-        from benchmarks import assets, cases, runner, workloads
+        from benchmarks import assets, cases, performance, planner, workloads
 
         if args.suite and args.suite not in workloads.SUITES:
             parser.error(
@@ -189,13 +228,14 @@ def main(argv=None, *, started=None):
             print("Built-in geometry:", ", ".join(workloads.BUILTINS))
             print("Queries:", ", ".join(cases.CATALOG))
             print("Suites:", ", ".join(workloads.SUITES))
-            print("Adapters:", ", ".join(runner.ADAPTERS))
+            print("Adapters:", ", ".join(planner.ADAPTERS))
             return 0
-        jobs = runner.plan(args)
+        jobs = planner.plan(args)
         if args.command == "list":
             for cid, (case, _, _, support) in jobs.items():
                 print(
-                    cid, case.geometry,
+                    cid,
+                    case.geometry,
                     case.size,
                     case.query,
                     case.metric,
@@ -208,7 +248,11 @@ def main(argv=None, *, started=None):
                     ),
                 )
             return 0
-        return runner.run(args, jobs)
+        if args.output is None:
+            from benchmarks.storage import default_output
+
+            args.output = default_output(selected_suite(args))
+        return performance.run(args, jobs)
     except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as exc:
         parser.exit(2, f"{parser.prog}: {exc}\n")
 

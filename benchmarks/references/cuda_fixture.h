@@ -56,10 +56,10 @@ template<int K> __device__ void sort_entries(uint64_t (&entry)[K]) {
 }
 
 template<class Launch>
-std::vector<double> graphSamples(Launch launch, cudaStream_t stream, int warmups,
-                                 int launches, int repeats) {
+std::vector<double> graphSamples(Launch launch, cudaStream_t stream, const Fixture &fixture) {
+    const int launches = fixture.launches, repeats = fixture.repeats;
     // Warm ordinary launches before capturing the resident query workload.
-    for (int i = 0; i < warmups; ++i)
+    for (int i = 0; i < fixture.warmups; ++i)
         launch();
     check(cudaGetLastError());
     check(cudaStreamSynchronize(stream));
@@ -71,8 +71,10 @@ std::vector<double> graphSamples(Launch launch, cudaStream_t stream, int warmups
         launch();
     check(cudaStreamEndCapture(stream, &g));
     check(cudaGraphInstantiate(&x, g, nullptr, nullptr, 0));
-    check(cudaGraphLaunch(x, stream));
-    check(cudaStreamSynchronize(stream));
+    warmGraph(fixture, [&] {
+        check(cudaGraphLaunch(x, stream));
+        check(cudaStreamSynchronize(stream));
+    });
 
     // Only graph execution lies between the timing events.
     cudaEvent_t a, b;
@@ -98,7 +100,7 @@ std::vector<double> graphSamples(Launch launch, cudaStream_t stream, int warmups
 template<class Launch>
 void measure(Launch launch, const Fixture &fixture, cudaStream_t stream,
              const std::string& prefix) {
-    writeSamples(prefix, graphSamples(launch, stream, fixture.warmups, fixture.launches, fixture.repeats));
+    writeSamples(prefix, graphSamples(launch, stream, fixture));
 }
 
 template<class Run>

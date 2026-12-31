@@ -2,6 +2,7 @@ import json
 
 import numpy as np
 import pytest
+import warp as wp
 
 from benchmarks.assets import Geometry
 from benchmarks.cases import Case
@@ -73,6 +74,7 @@ def test_sample_support_compares_integral_and_checks_radius():
     assert validate(case, triangle(), inputs, actual, expected)[0] == "mismatch"
 
 
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="independent CUDA ID checks")
 def test_nearest_compares_distance_and_allows_tied_winners():
     geometry = Geometry(
         "fixture",
@@ -90,6 +92,8 @@ def test_nearest_compares_distance_and_allows_tied_winners():
     }
     expected = dict(actual, point=np.array([[-1.0, 0.0]]), id=np.array([0]))
     assert validate(case, geometry, inputs, actual, expected)[0] == "pass"
+    wrong_id = dict(actual, id=np.array([2]))
+    assert validate(case, geometry, inputs, wrong_id, expected)[0] == "mismatch"
     wrong = dict(
         actual, point=np.array([[2.0, 0.0]]), distance=np.array([2.0]), id=np.array([2])
     )
@@ -148,6 +152,7 @@ def test_workload_types_are_checked_before_generation():
         make_inputs(case, geometry)
 
 
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="independent CUDA ID checks")
 def test_all_hits_overflow_preserves_total_and_allows_different_stored_hits():
     vertices = triangle().arrays["vertices"]
     mesh = Geometry(
@@ -176,12 +181,22 @@ def test_all_hits_overflow_preserves_total_and_allows_different_stored_hits():
     }
     last = {**first, "id": np.array([[1]]), "distance": np.array([[2.0]])}
     assert validate(case, mesh, inputs, last, first)[0] == "pass"
+    from dataclasses import replace
+    for total, status in ((2, 1), (3, -2)):
+        pair = {"count": np.array([total]), "status": np.array([status]),
+                    "id": np.array([[0, 1]]), "distance": np.array([[1., 2.]])}
+        two = replace(case, parameters={"max_hits": 2})
+        swapped = dict(pair, distance=np.array([[2., 1.]]))
+        verdict, detail = validate(two, mesh, inputs, swapped, pair)
+        assert verdict == "mismatch" and detail["mismatched_fields"]["id"] == [0]
+        assert validate(two, mesh, inputs, dict(swapped, id=np.array([[1, 0]])), pair)[0] == "pass"
     assert (
         validate(case, mesh, inputs, {**last, "count": np.array([1])}, first)[0]
         == "mismatch"
     )
 
 
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="independent CUDA ID checks")
 def test_complete_all_hits_compares_crossing_distances_and_multiplicity():
     mesh = Geometry(
         "shared-edge",
@@ -192,7 +207,8 @@ def test_complete_all_hits_compares_crossing_distances_and_multiplicity():
     case = Case(
         "all_hits", mesh.name, mesh.size, batch_size=1, parameters={"max_hits": 2}
     )
-    inputs = {"min_t": np.array([0.0]), "max_t": np.array([5.0])}
+    inputs = {"min_t": np.array([0.0]), "max_t": np.array([5.0]),
+              "origins": np.array([[0.5, 0.5, -2.0]]), "directions": np.array([[0., 0., 1.]])}
     hit = {
         "count": np.array([1]),
         "status": np.array([1]),
@@ -271,3 +287,15 @@ def test_triangle_benchmark_binds_requested_arithmetic():
         case = Case(query, "sphere", "large")
         assert launch_query(case, spec).describe()["components"]["arithmetic"] == "fp32"
         assert launch_query(case, spec, arithmetic="cfp32").describe()["components"]["arithmetic"] == "cfp32"
+
+
+def test_disagreement_signature_covers_rows_after_last_example():
+    case = Case("count_hits", "fixture", "tiny", batch_size=20)
+    first = {"value": np.ones(20, np.int32), "status": np.ones(20, np.int32)}
+    second = dict(first, value=np.full(20, 2, np.int32))
+    _, before = validate(case, triangle(), {}, second, first)
+    second["value"][-1] = 3
+    _, after = validate(case, triangle(), {}, second, first)
+    assert before["failed_rows"] == after["failed_rows"] == 20
+    assert before["actual"] == after["actual"]
+    assert before["dispute_sha256"] != after["dispute_sha256"]

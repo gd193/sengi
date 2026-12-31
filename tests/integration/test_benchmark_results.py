@@ -43,7 +43,7 @@ def test_resume_replaces_missing_record_and_preserves_completed_timing(tmp_path)
     assert main([*args, "--resume"]) == 0
     restored = list(load_rows(run))
     assert restored[0] == first
-    assert restored[1]["outputs"] == second["outputs"]
+    assert restored[1]["output_sha256"] == second["output_sha256"]
 
     rows = write_report([run, run], tmp_path / "comparison.csv")
     assert [row["candidate_over_baseline"] for row in rows] == [1] * 4
@@ -52,15 +52,17 @@ def test_resume_replaces_missing_record_and_preserves_completed_timing(tmp_path)
     rows = write_report([run, candidate], tmp_path / "comparison.csv")
     assert [row["comparison"] for row in rows] == ["matched"] * 4
     record = json.loads(path.read_text())
+    from benchmarks.storage import save_record
+    record.pop("record_sha256")
     record["status"] = "mismatch"
-    path.write_text(json.dumps(record))
+    save_record(path, record)
     rows = write_report([run, run], tmp_path / "comparison.csv")
     assert "candidate_over_baseline" not in rows[1]
     with pytest.raises(SystemExit) as rejected:
         main([*args, "--resume", "--leaf-size", "8"])
     assert rejected.value.code == 2
     record["metadata"]["device"] = "cpu"
-    path.write_text(json.dumps(record))
+    save_record(path, record)
     with pytest.raises(ValueError, match="CUDA GPU"):
         write_report([run], tmp_path / "invalid.csv")
 
@@ -109,39 +111,37 @@ def test_run_rejects_cpu_device(tmp_path):
 def test_expected_mismatch_is_strict_through_run_and_resume(
     tmp_path, monkeypatch, capsys, reference, statuses, listed_adapter, status, code
 ):
-    from benchmarks import runner
+    from benchmarks import planner, runner
+    from benchmarks.adapters import sengi, warp
     from benchmarks.cases import Case
     from benchmarks.expected_mismatches import ExpectedMismatch, FieldMismatch
     from benchmarks.results import report_rows
 
     case = Case("count_hits", "sphere", "small", batch_size=2)
-    key = runner.workload_id(case)
+    key = planner.workload_id(case)
     reason = "The reference misses a crossing in the first ray."
     expectation = ExpectedMismatch(reason, (0,), (FieldMismatch("value", (1,), (2,)),))
     monkeypatch.setattr(
         runner, "EXPECTED_MISMATCHES", {(key, listed_adapter): expectation}
     )
     monkeypatch.setattr(runner, "hardware", lambda device: {})
-    monkeypatch.setattr(runner, "provenance", lambda *args: {})
+    monkeypatch.setattr("benchmarks.performance.provenance", lambda *args: {})
 
     def execute(values, statuses):
-        def measurements(geometry, jobs, options):
+        def measurements(geometry, jobs, options, **kwargs):
             for job in jobs:
                 yield (
                     job,
                     {"value": np.array(values), "status": np.array(statuses)},
                     [1.0],
-                    {"device": "cuda:0", "precision": {"internal": "fp32"}},
+                    {"device": "cuda:0", "precision": {"internal": "fp32"}, "launches": 1},
                 )
 
         return measurements
 
-    monkeypatch.setattr(runner.sengi, "execute", execute([2, 2], [1, 1]))
-    monkeypatch.setattr(runner.warp, "execute", execute(reference, statuses))
-    args = (
-        "run --suite triangles --mesh sphere --size small --query count_hits "
-        "--count 2 --adapter sengi,warp --repeats 1"
-    ).split() + ["--output", str(tmp_path)]
+    monkeypatch.setattr(sengi, "execute", execute([2, 2], [1, 1]))
+    monkeypatch.setattr(warp, "execute", execute(reference, statuses))
+    args = ["run", "--suite", "mesh", "--mesh", "sphere", "--size", "small", "--query", "count_hits", "--count", "2", "--adapter", "sengi,warp", "--repeats", "1"] + ["--output", str(tmp_path)]
     assert main(args) == code
     assert f"'{status}': 1" in capsys.readouterr().out
     anchor, result = report_rows(tmp_path)
@@ -151,8 +151,8 @@ def test_expected_mismatch_is_strict_through_run_and_resume(
     if status == "xfail":
         assert anchor["disputed"] and result["disputed"]
         assert anchor["disagreeing_adapters"] == ["warp"]
-    monkeypatch.setattr(runner.sengi, "execute", lambda *args: pytest.fail("rerun"))
-    monkeypatch.setattr(runner.warp, "execute", lambda *args: pytest.fail("rerun"))
+    monkeypatch.setattr(sengi, "execute", lambda *args: pytest.fail("rerun"))
+    monkeypatch.setattr(warp, "execute", lambda *args: pytest.fail("rerun"))
     assert main([*args, "--resume"]) == code
     output = capsys.readouterr().out
     if status == "xpass":
@@ -164,14 +164,14 @@ def test_mesh_baseline_matches_the_saved_sweep():
     from argparse import Namespace
     from pathlib import Path
 
-    from benchmarks import runner
+    from benchmarks import planner
 
     args = Namespace(
-        suite="triangles", order=None, assets=None, adapter=None, params={},
+        suite=None, order=None, assets=None, adapter=None, params={},
         **dict.fromkeys(("mesh", "size", "query", "workload", "count", "seed", "metric")),
     )
     args.count = [131072, 1048576]
-    mesh = runner.plan(args)
+    mesh = planner.plan(args)
     baseline = Path(__file__).resolve().parents[2] / "benchmarks/baselines/mesh-fp32.csv"
     with baseline.open() as stream:
         saved_rows = {(row["case_id"], row["adapter"]): row for row in csv.DictReader(stream)}
@@ -183,44 +183,38 @@ def test_mesh_baseline_matches_the_saved_sweep():
     assert mesh.keys() == saved
     assert {case.order for case, *_ in mesh.values()} == {"morton"}
     args.order = "original"
-    guards = runner.plan(args)
+    guards = planner.plan(args)
     assert guards.keys() == {cid + "-original" for cid in saved}
-
-
-def test_full_suite_contains_the_distinct_cases_from_every_preset():
-    from argparse import Namespace
-
-    from benchmarks import runner, workloads
-
-    args = Namespace(
-        suite="full",
-        order=None,
-        assets=None,
-        adapter=["sengi"],
-        mesh=None,
-        size=None,
-        query=None,
-        workload=None,
-        count=None,
-        seed=None,
-        metric=None,
-        params={},
-    )
-    full = runner.plan(args)
-    expected = set()
-    for name in workloads.SUITES.keys() - {"full", *workloads.OPT_IN_SUITES}:
-        args.suite = name
-        expected.update(runner.plan(args))
-    assert full.keys() == expected
-    args.suite = None
-    assert runner.plan(args).keys() == expected
-    for mesh in workloads.TRIANGLE_BASELINE:
-        queries = {
-            case.query
-            for case, *_ in full.values()
-            if case.geometry == mesh and case.size == "1.3m" and case.batch_size == 8192
-        }
-        assert queries == set(workloads.TRIANGLE_MODES)
+    args.order = None
+    args.count = None
+    sweep = planner.plan(args)
+    sizes = {10_000, 30_000, 100_000, 300_000, 1_000_000, 3_000_000, 10_000_000}
+    assert len(sweep) == 4 * 6 * 19 * len(sizes)
+    assert {case.batch_size for case, *_ in sweep.values()} == sizes
+    largest = [planner.execution_group(case) for case, *_ in sweep.values()
+               if case.batch_size == max(sizes)]
+    assert len(set(largest)) == len(largest) == 4 * 6 * 19
+    args.suite = "baseline"
+    recorded = planner.plan(args)
+    accepted = planner.acceptance_scope({cid: {"case": vars(entry[0])} for cid, entry in recorded.items()})
+    assert {row["case"]["batch_size"] for row in accepted.values()
+            if row["case"]["geometry"] == "bunny"} == {10_000, 300_000, 10_000_000}
+    assert sum(cid in accepted for cid in sweep) == 4 * 6 * 19 * 3
+    assert sweep.keys() <= recorded.keys()
+    for cid in sweep:
+        ordered = recorded[cid][0]
+        original = recorded[cid + "-original"][0]
+        assert original.order == "original" and ordered.order == "morton"
+        assert planner.workload_id(ordered) == planner.workload_id(original) == cid
+    assert all(case.order == "original" for case, primitive, *_ in recorded.values()
+               if primitive != "triangles")
+    assert {case.batch_size for case, *_ in recorded.values() if case.geometry in
+            {"bunny", "armadillo", "sphere", "torus"}} == sizes
+    assert any(case.geometry == "segments2" for case, *_ in recorded.values())
+    args.suite = "full"
+    full = planner.plan(args)
+    assert any(case.batch_size == 8192 for case, *_ in full.values())
+    assert {case.order for case, *_ in full.values()} == {"original"}
 
 
 def test_targeted_queries_use_the_same_workloads_as_the_triangle_suite(capsys):
@@ -238,11 +232,11 @@ def test_targeted_queries_use_the_same_workloads_as_the_triangle_suite(capsys):
     ]
     assert main(args) == 0
     targeted = capsys.readouterr().out
-    assert main([*args, "--suite", "triangles"]) == 0
+    assert main([*args, "--suite", "mesh"]) == 0
     assert capsys.readouterr().out == targeted
     assert "first_hit euclidean gaussian" in targeted
     assert "region_count euclidean near_surface" in targeted
-    assert len(targeted.splitlines()) == 2
+    assert len(targeted.splitlines()) == 14
 
 
 @pytest.mark.parametrize("status", ["mismatch", "xfail"])
@@ -263,7 +257,9 @@ def test_disagreement_preserves_passing_pairs_and_fp32_filter_requires_visible_p
             "samples_ms": [2],
             "input_sha256": "i",
             "geometry_sha256": "g",
-            "metadata": {"device": "cuda:0", "precision": {"internal": precision}},
+            "metadata": {"device": "cuda:0", "precision": {"internal": precision},
+                         "timing_scope": "resident kernel", "instrumentation": "CUDA graph events",
+                         "launches": 1, "warmups": 3, "graph_warmup_ms": 300, "repeats": 5},
         }
 
     records = [
@@ -284,7 +280,7 @@ def test_disagreement_preserves_passing_pairs_and_fp32_filter_requires_visible_p
 
 
 def test_reference_only_anchor_and_resume_observations(tmp_path, monkeypatch):
-    from benchmarks import runner
+    from benchmarks.adapters import warp
     from benchmarks.assets import Geometry
     from benchmarks.cases import Case
     from benchmarks.execution import Timing
@@ -309,19 +305,26 @@ def test_reference_only_anchor_and_resume_observations(tmp_path, monkeypatch):
                 {"device": "cuda:0"},
             )
 
-    monkeypatch.setattr(runner.warp, "execute", original)
-    monkeypatch.setattr(runner.native, "execute", lambda name, *args: original(*args))
+    monkeypatch.setattr(warp, "execute", original)
+    from benchmarks import performance
+    monkeypatch.setattr(performance.native, "execute", lambda name, *args: original(*args))
     options = Timing(repeats=1)
-    runner.execute_group(tmp_path, group, geom, options, False)
+    performance.execute_group(tmp_path, group, geom, options, False)
     path = tmp_path / "results" / "warp.json"
     saved = json.loads(path.read_text())
     assert saved["compared_to"] == "cubql" and saved["status"] == "pass"
+    path.write_bytes((path.parent / "cubql.json").read_bytes())
+    with pytest.raises(ValueError, match="corrupt"):
+        performance.execute_group(tmp_path, group, geom, options, True)
     saved["observation"]["hit_rate"] = 1.0
     path.write_text(json.dumps(saved))
-    runner.execute_group(tmp_path, group, geom, options, True)
-    assert json.loads(path.read_text())["observation"]["hit_rate"] == 0
+    with pytest.raises(ValueError, match="corrupt"):
+        performance.execute_group(tmp_path, group, geom, options, True)
+    saved["observation"]["hit_rate"] = 0.0
+    path.write_text(json.dumps(saved))
+    assert not (tmp_path / "arrays").exists()
     mtime = path.stat().st_mtime_ns
-    runner.execute_group(tmp_path, group, geom, options, True)
+    performance.execute_group(tmp_path, group, geom, options, True)
     assert path.stat().st_mtime_ns == mtime
 
 
@@ -345,10 +348,7 @@ def test_two_run_report_preserves_unmeasured_status(tmp_path, monkeypatch):
 def test_fp32_reference_precision_matches_sengi(tmp_path):
     from benchmarks.results import report_rows
 
-    args = (
-        "run --suite triangles --mesh sphere --size small --query closest_point "
-        "--count 8 --adapter sengi,warp --repeats 1"
-    ).split() + ["--output", str(tmp_path)]
+    args = ["run", "--suite", "mesh", "--mesh", "sphere", "--size", "small", "--query", "closest_point", "--count", "8", "--adapter", "sengi,warp", "--repeats", "1"] + ["--output", str(tmp_path)]
     assert main(args) == 0
     candidate, reference = report_rows(tmp_path, fp32_only=True)
     assert candidate["verified"] and reference["verified"]
@@ -368,6 +368,9 @@ def test_order_selection_and_diagnostic_coverage(capsys):
     row = capsys.readouterr().out
     assert row.startswith(primary + "-presorted ")
     assert "presorted sengi | warp" in row and "cubql" not in row
+    assert main([*selection, "--suite", "baseline"]) == 0
+    both = capsys.readouterr().out.splitlines()
+    assert [row.split()[0] for row in both] == [primary, primary + "-original"]
     for args in (["--mesh", "points3", "--size", "1024", "--order", "morton"],
                  ["--adapter", "cubql", "--order", "presorted"]):
         with pytest.raises(SystemExit) as exc:
@@ -390,8 +393,12 @@ def test_native_fixture_uses_one_order_per_group(tmp_path):
     for item in (job, guard):
         root = tmp_path / item.key
         root.mkdir()
-        _write_fixture(root, geometry, [item], Timing(), 128)
+        duration = 300 if item is job else 0
+        _write_fixture(root, geometry, [item], Timing(graph_warmup_ms=duration), 128)
         manifest = (root / "manifest.tsv").read_text()
+        assert manifest.splitlines()[0].split() == [
+            "sengi-native-2", "128", "1", "1", "3", "4", str(duration)
+        ]
         assert ("query_order\tmorton" in manifest) == (item is job)
     with pytest.raises(ValueError, match="one order"):
         _write_fixture(tmp_path, geometry, [job, guard], Timing(), 128)
@@ -414,6 +421,266 @@ def test_morton_modes_restore_gpu_results(tmp_path):
             assert row["metadata"]["timing_scope"] == TIMING_SCOPES[mode]
             key = row["case"]["query"]
             if mode == "original":
-                original[key] = row["outputs"]
+                original[key] = row["output_sha256"]
             else:
-                assert row["outputs"] == original[key]
+                assert row["output_sha256"] == original[key]
+
+
+def test_correctness_plan_limits_precision_and_size(capsys):
+    selection = ["list", "--coverage", "--suite", "correctness"]
+    assert main(selection) == 0
+    rows = capsys.readouterr().out.splitlines()
+    assert len(rows) == 4 * 6 * 19
+    assert all(" 8192 original " in row and "optix" not in row for row in rows)
+    assert {row.split()[1] for row in rows} == {"bunny", "armadillo", "sphere", "torus"}
+    assert len({tuple(row.split()[1:4]) for row in rows}) == len(rows)
+    assert main([*selection, "--mesh", "bunny,armadillo", "--size", "medium"]) == 0
+    fast = capsys.readouterr().out.splitlines()
+    assert len(fast) == 2 * 19 and set(fast) <= set(rows)
+    assert all(
+        "warp (unsupported: correctness" in row for row in rows if " first_hit " in row
+    )
+    with pytest.raises(SystemExit):
+        main([*selection, "--order", "morton"])
+
+
+def test_check_reuses_gpu_snapshot_and_rejects_unexplained_changes(
+    tmp_path, monkeypatch, capsys
+):
+    from types import SimpleNamespace
+
+    from benchmarks import correctness, runner
+    from benchmarks.adapters import sengi, warp
+
+    monkeypatch.setattr(runner, "hardware", lambda device: {})
+    # Exercise all 24 fixture selections without materializing the large meshes.
+    load = runner.load_fixture
+    monkeypatch.setattr(
+        runner, "load_fixture",
+        lambda key, **kwargs: load((key[0], "small", *key[2:]), **kwargs),
+    )
+
+    def measurements(geometry, jobs, options):
+        for job in jobs:
+            outputs = {
+                "value": np.tile(np.array([1, 0], np.int32), 4096),
+                "status": np.tile(np.array([1, 0], np.int32), 4096),
+            }
+            yield (
+                job,
+                outputs,
+                [1.0],
+                {"device": "cuda:0", "precision": {"internal": "fp32"}, "launches": 1},
+            )
+
+    monkeypatch.setattr(sengi, "execute", measurements)
+    monkeypatch.setattr(warp, "execute", measurements)
+    args = [
+        "run",
+        "--suite",
+        "correctness",
+        "--query",
+        "aabb_overlap",
+        "--adapter",
+        "sengi,warp",
+        "--repeats",
+        "1",
+    ]
+    with pytest.raises(SystemExit):
+        main([*args, "--count", "2", "--output", str(tmp_path)])
+    assert main([*args, "--output", str(tmp_path)]) == 0
+    rows = list(load_rows(tmp_path))
+    _, ref = [
+        row for row in rows
+        if row["case"]["geometry"] == "bunny" and row["case"]["size"] == "medium"
+    ]
+    assert ref["status"] == "pass"
+    capsys.readouterr()
+    monkeypatch.setattr(
+        warp, "execute", lambda *args: pytest.fail("reference rerun")
+    )
+    monkeypatch.setattr(
+        runner, "load_fixture", lambda *args, **kwargs: pytest.fail("regenerated mesh")
+    )
+    monkeypatch.setattr(
+        runner.workloads, "make_inputs", lambda *args: pytest.fail("regenerated inputs")
+    )
+    launch = SimpleNamespace(outputs=[])
+    monkeypatch.setattr(
+        sengi,
+        "resident_launches",
+        lambda geom, jobs, opts: [(job, launch, {}) for job in jobs],
+    )
+    result = [0, 0, 0, 0]
+    monkeypatch.setattr(correctness, "compare_launch", lambda *args: result)
+    replay = ["check", "--snapshot", str(tmp_path)]
+    check = [*replay, "--query", "aabb_overlap"]
+    assert main([*check, "--slow"]) == 0
+    assert "'identical': 24" in capsys.readouterr().out
+    slow_only = tmp_path / "results" / (rows[0]["id"] + ".json")
+    slow_only.write_text("invalid JSON")
+    assert main(check) == 0
+    assert "'identical': 2" in capsys.readouterr().out
+    slow_only.unlink()
+    with pytest.raises(SystemExit):
+        main([*check, "--slow"])
+    assert "needs a completed Sengi snapshot" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        main(replay)
+    assert "incomplete fast snapshot" in capsys.readouterr().err
+    result[:] = [1, 0, 1, 0]
+    assert main(check) == 1
+    assert "Morton restoration" in capsys.readouterr().out
+    result[:] = [0, 1, 0, 1]
+    launch.outputs = [SimpleNamespace(numpy=lambda: np.ones(8192, np.int32))] * 2
+    assert main(check) == 1
+    assert "warp mismatch" in capsys.readouterr().out
+    path = tmp_path / "results" / (ref["id"] + ".json")
+    record = json.loads(path.read_text())
+    from benchmarks.storage import save_record
+    record.pop("record_sha256")
+    save_record(path, record | {"status": "unchecked", "compared_to": "sengi"})
+    result[:] = [0, 0, 0, 0]
+    assert main(check) == 0
+    assert "'unchecked': 1" in capsys.readouterr().out
+    path.write_text(json.dumps(record | {"input_sha256": "wrong"}))
+    with pytest.raises(SystemExit):
+        main(check)
+    with pytest.raises(SystemExit):
+        main([*replay, "--query", "knn"])
+    save_record(path, record)
+    with pytest.raises(SystemExit):
+        main([*check, "--device", "cpu"])
+    manifest = tmp_path / "run.json"
+    snapshot = json.loads(manifest.read_text())
+    snapshot["provenance"]["sources"]["benchmarks/queries/validation.py"] = "stale"
+    snapshot.pop("record_sha256")
+    save_record(manifest, snapshot)
+    with pytest.raises(SystemExit):
+        main(check)
+    assert "snapshot validation changed" in capsys.readouterr().err
+
+
+def test_check_fp32_noise_and_contract_failure(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from benchmarks import correctness
+    from benchmarks.assets import Geometry
+    from benchmarks.cases import Case
+    from benchmarks.execution import Job
+    from benchmarks.results import store_arrays
+
+    case = Case("star_radius", "bunny", "medium", batch_size=1)
+    job = Job(case, {"radii": np.ones(1, np.float32)}, "case")
+    geometry = Geometry("bunny", "medium", "triangles", {})
+    saved = {"distance": np.array([0.5], np.float32), "status": np.ones(1, np.int32)}
+    anchor = {"output_sha256": store_arrays(tmp_path, saved)}
+    ref = dict(anchor, status="pass", validation={})
+    actual = np.array([0.50000006], np.float32)
+    launch = SimpleNamespace(
+        outputs=[
+            SimpleNamespace(numpy=lambda: actual),
+            SimpleNamespace(numpy=lambda: saved["status"]),
+        ]
+    )
+    monkeypatch.setattr(correctness, "compare_launch", lambda *args: [0, 1, 0, 0])
+
+    def check():
+        return correctness.check_case(
+            tmp_path, geometry, job, launch, anchor, {"fcpw": ref}
+        )[0]
+
+    assert check() == "reference validated"
+    actual[0] = 0.6
+    assert check() == "failed"
+    from benchmarks.runner import check_answers
+
+    status, detail, _ = check_answers(
+        job, geometry, saved, dict(saved, distance=actual), "fcpw", "sengi"
+    )
+    ref.update(status=status, validation=detail)
+    assert check() == "carried dispute"
+    actual[0] = 0.7
+    assert check() == "failed"
+    actual[0] = -1
+    assert check() == "failed"
+
+
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="requires a CUDA GPU")
+def test_check_replays_original_and_morton_on_gpu(tmp_path, capsys):
+    queries = "closest_point,nearest_selected,all_hits"
+    args = [
+        "run",
+        "--suite",
+        "correctness",
+        "--mesh",
+        "bunny,armadillo",
+        "--size",
+        "medium",
+        "--query",
+        queries,
+        "--adapter",
+        "sengi",
+        "--repeats",
+        "1",
+    ]
+    assert main([*args, "--output", str(tmp_path)]) == 0
+    capsys.readouterr()
+    assert main(["check", "--snapshot", str(tmp_path), "--query", queries]) == 0
+    assert "'unchecked': 6" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("snapshot", [False, True])
+def test_resume_recovers_sengi_anchor_before_reusing_references(tmp_path, monkeypatch, snapshot):
+    from benchmarks import performance
+    from benchmarks.assets import Geometry
+    from benchmarks.cases import Case
+    from benchmarks.execution import Timing
+    from benchmarks.storage import read_record
+
+    case = Case("aabb_overlap", "points3", "2", batch_size=2)
+    geometry = Geometry("points3", "2", "points3", {"points": np.zeros((2, 3), np.float32)})
+    group = [({"case_id": "case", "adapter": name, "id": name}, case)
+             for name in ("sengi", "cubql", "fcpw")]
+    phase = 0
+    calls = []
+
+    def measurements(name, geometry, jobs, options, **kwargs):
+        if name == "sengi" and phase == 0:
+            raise RuntimeError("interrupted Sengi adapter")
+        if name == "cubql" and phase == 1:
+            raise KeyboardInterrupt
+        for job in jobs:
+            values = np.array([1, int(name == "sengi")], np.int32)
+            launches = 32 if name == "sengi" and not snapshot else options.launches
+            if options.repeats:
+                calls.append((name, launches))
+            yield job, {"value": values, "status": values}, [1.0], {
+                "device": "cuda:0", "launches": launches,
+            }
+
+    monkeypatch.setattr(performance, "adapter_results", measurements)
+    monkeypatch.setattr(performance.runner, "adapter_results", measurements)
+
+    def run_group():
+        performance.execute_group(tmp_path, group, geometry, Timing(repeats=1),
+                                  phase > 0, snapshot=snapshot, calibrate=not snapshot)
+
+    def result(name):
+        return read_record(tmp_path / "results" / (name + ".json"))
+
+    run_group()
+    assert result("sengi")["status"] == "failed"
+    assert result("fcpw")["compared_to"] == "cubql"
+    calls.clear()
+    phase = 1
+    with pytest.raises(KeyboardInterrupt):
+        run_group()
+    assert result("sengi")["status"] == "unchecked"
+    assert result("fcpw")["status"] == "pending"
+    phase = 2
+    run_group()
+    assert calls == [(name, 1 if snapshot else 32) for name in ("sengi", "cubql", "fcpw")]
+    for name in ("cubql", "fcpw"):
+        assert result(name)["compared_to"] == "sengi"
+        assert result(name)["status"] == "mismatch"

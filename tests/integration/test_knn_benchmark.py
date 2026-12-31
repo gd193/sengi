@@ -40,7 +40,7 @@ def test_point_knn_run_persists_failures(tmp_path, monkeypatch, failure_stage):
     monkeypatch.setattr("benchmarks.runner.hardware", lambda device: {"gpu": "fixture"})
     output = tmp_path / "run"
 
-    def execute(geometry, jobs, options):
+    def execute(geometry, jobs, options, **kwargs):
         if failure_stage == "prepare":
             raise RuntimeError("deliberate prepare failure")
         for job in jobs:
@@ -52,7 +52,7 @@ def test_point_knn_run_persists_failures(tmp_path, monkeypatch, failure_stage):
                 "count": np.ones(1, np.int32),
                 "status": np.ones(1, np.int32),
             }
-            yield job, result, [0.1], {"device": options.device}
+            yield job, result, [0.1], {"device": options.device, "launches": 1}
 
     monkeypatch.setattr(sengi, "execute", execute)
 

@@ -165,6 +165,8 @@ def execution_identity(name, primitive, binaries):
     """Fingerprint the resident binary and the dependencies it loads."""
     try:
         binary, record = _artifact(name, primitive, binaries)
+        owner = "cudakdtree" if name in KD_VARIANTS else name
+        _verify_artifact(binary, record, owner)
         shaders = dict.fromkeys(record.get("auxiliary", {}))
         if name == "optix":
             shaders["optix_programs.ptx"] = None
@@ -219,12 +221,13 @@ def _write_fixture(directory, geometry, jobs, options, block):
             map(
                 str,
                 (
-                    "sengi-native-1",
+                    "sengi-native-2",
                     block,
                     options.warmups,
                     options.launches,
                     options.repeats,
                     options.reference_leaf_size,
+                    options.graph_warmup_ms,
                 ),
             )
         )
@@ -399,6 +402,7 @@ def execute(name, geometry, jobs, options):
         "compilers": record.get("compilers", {}),
         "block_dim": None if name == "optix" else block,
         "launches": options.launches,
+        "graph_warmup_ms": 0 if name == "optix" and jobs[0].case.order == "original" else options.graph_warmup_ms,
         "warmups": max(1, options.warmups) if name == "fcpw" else options.warmups,
         "repeats": options.repeats,
         "timing_scope": TIMING_SCOPES[jobs[0].case.order],
@@ -449,7 +453,7 @@ def execute(name, geometry, jobs, options):
             )
         for i, job in enumerate(jobs):
             prefix = directory / "out" / str(i)
-            samples = np.loadtxt(prefix.with_suffix(".ms"), ndmin=1)
+            samples = np.loadtxt(prefix.with_suffix(".ms"), ndmin=1) if options.repeats else np.empty(0)
             if samples.shape != (options.repeats,) or not np.all(
                 np.isfinite(samples) & (samples > 0)
             ):

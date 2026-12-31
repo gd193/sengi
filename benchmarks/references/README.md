@@ -13,9 +13,10 @@ checkouts and selected with `python -m benchmarks run --adapter ...`.
 
 The default mesh sweep captures the full Morton pipeline in a CUDA graph
 and times replays with CUDA events. Original-order OptiX uses CUPTI activity
-timing. Rebuild all mesh adapters after changing the shared timing code.
-Construction,
-transfers, shader compilation and result decoding are outside the timing
+timing. Rebuild every native adapter for this timing protocol. CUDA graphs warm for
+300 ms before sampling except in the full merge suite, which warms each graph once. The harness uses zero repeats internally to regenerate
+a reference answer without measuring it.
+Construction, transfers, shader compilation and result decoding are outside the timing
 interval. Point KNN reports squared distances. Heap candidates are sorted and
 remapped to original primitive IDs inside the measured cudaKDTree kernel.
 The FCPW sampler rejects proposals outside the ball inside the measured shader.
@@ -45,7 +46,7 @@ python -m benchmarks build --adapter cubql,fcpw,optix,cudakdtree \
     --cuda "$CUDA_ROOT" --cuda-host "$CUDA_HOST_CXX" --cubql "$CUBQL" \
     --cudakdtree "$CUDA_KD_TREE" --fcpw "$FCPW" --fcpw-build "$ART/fcpw-build" \
     --optix "$OPTIX" --output "$ART/bin"
-python -m benchmarks run --suite triangles --binaries "$ART/bin" \
+python -m benchmarks run --suite mesh --binaries "$ART/bin" \
     --output "$ART/triangles"
 python -m benchmarks run --suite point_knn --binaries "$ART/bin" \
     --mesh points2,points3 --size 1024 --count 1024 --output "$ART/knn"
@@ -62,8 +63,8 @@ state. Recheck Slang-RHI compatibility if the revision changes. On the CUDA
 ## Native fixture exchange
 
 The runner writes a temporary directory with `manifest.tsv`, `arrays/`, and
-`out/`. The manifest starts with `sengi-native-1`, followed by the block
-size, warmups, launches per repeat, repeats and leaf threshold. Subsequent
+`out/`. The manifest starts with `sengi-native-2`, followed by the block
+size, warmups, launches per repeat, repeats, leaf threshold and additional graph warm-up in milliseconds. Subsequent
 tab-separated records have these fields.
 
 - `query_order morton` enables end-to-end ordering for the whole fixture. Omit it for original order.

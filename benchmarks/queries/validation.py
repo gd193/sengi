@@ -1,5 +1,7 @@
 """Check output contracts and compare results from GPU query implementations."""
 
+import hashlib
+
 import numpy as np
 
 from benchmarks.cases import CATALOG
@@ -51,7 +53,10 @@ def _sample_support(out, geometry, inputs, details, prefix):
 
 def sample_area_is_resolved(details):
     tolerance = FLOAT_TOL + 6 * details["area_difference_se"]
-    smaller_area = min(details[key]["pdf_weighted_integral"] for key in ("sampling", "reference_sampling"))
+    smaller_area = min(
+        details[key]["pdf_weighted_integral"]
+        for key in ("sampling", "reference_sampling")
+    )
     return tolerance <= 0.1 * smaller_area
 
 
@@ -69,13 +74,16 @@ def _check_winners(case, geometry, inputs, out, ok):
         ok[~found] &= np.isposinf(misses)
     distance = out["distance"][found]
     if case.query == "first_hit":
-        ok[found] &= (distance >= inputs["min_t"][found] - FLOAT_TOL) & (
-            distance <= inputs["max_t"][found] + FLOAT_TOL
+        ok[found] &= (distance >= inputs["min_t"][found]) & (
+            distance <= inputs["max_t"][found]
         )
-        ok &= out["hit"].astype(bool) == found
+        ok &= out["hit"] == found
+        ok[found] &= np.isfinite(distance)
     else:
-        ok[found] &= np.isfinite(distance) & (
-            distance <= inputs["radii"][found] + FLOAT_TOL
+        ok[found] &= (
+            np.isfinite(distance)
+            & (distance >= 0)
+            & (distance <= inputs["radii"][found] + FLOAT_TOL)
         )
         if case.metric != "angular":
             reported = np.linalg.norm(
@@ -88,14 +96,18 @@ def _check_lists(case, geometry, inputs, out, ok):
     ids, distance, count = (out[key] for key in ("id", "distance", "count"))
     slots = np.arange(ids.shape[1])[None, :] < count[:, None]
     valid = (ids >= 0) & (ids < _primitive_count(geometry)) & np.isfinite(distance)
-    ok &= np.where(slots, valid, ids == -1).all(axis=1) & (count >= 0)
+    ok &= np.where(slots, valid, (ids == -1) & np.isposinf(distance)).all(axis=1) & (
+        count >= 0
+    )
     overflow = count > ids.shape[1]
     sorted_ids = np.sort(ids, axis=1)
     ok &= ((sorted_ids[:, 1:] < 0) | (np.diff(sorted_ids, axis=1) != 0)).all(axis=1)
     if case.query == "all_hits":
         ok &= out["status"] == np.where(overflow, -2, count > 0)
-        in_range = (distance >= inputs["min_t"][:, None] - FLOAT_TOL) & (
-            distance <= inputs["max_t"][:, None] + FLOAT_TOL
+        if "excluded" in inputs:
+            ok &= (~slots | (ids != inputs["excluded"][:, None])).all(axis=1)
+        in_range = (distance >= inputs["min_t"][:, None]) & (
+            distance <= inputs["max_t"][:, None]
         )
     else:
         ok &= ~overflow & ((out["status"] == 1) == (count > 0))
@@ -159,6 +171,17 @@ def _example_values(arrays, indices):
             values = safe
         result[key] = values.tolist()
     return result
+
+
+def carried_dispute(status, detail, previous_status, previous_detail):
+    """Only the same disagreement with the same reference may carry forward."""
+    return (
+        status in {"xfail", "mismatch"}
+        and status == previous_status
+        and not detail.get("contract_failed_rows")
+        and bool(detail.get("dispute_sha256"))
+        and detail["dispute_sha256"] == previous_detail.get("dispute_sha256")
+    )
 
 
 def matches_expected_mismatch(case, details, expectation):
@@ -247,8 +270,15 @@ def validate(case, geometry, inputs, actual, expected=None):
             if max(counts) >= 16 and abs(mean) > tolerance:
                 status = "mismatch"
                 details["area_check"] = "mismatch"
+                from benchmarks.results import array_digest, digest
+
+                details["dispute_sha256"] = digest(
+                    [array_digest(actual), array_digest(expected)]
+                )
             elif min(counts) >= 16 and not sample_area_is_resolved(details):
-                details["area_check"] = "uncertainty exceeds 10% of the smaller area estimate"
+                details["area_check"] = (
+                    "uncertainty exceeds 10% of the smaller area estimate"
+                )
             elif min(counts) >= 16:
                 status = "sample support"
                 details["area_check"] = "consistent"
@@ -262,19 +292,45 @@ def validate(case, geometry, inputs, actual, expected=None):
         details["hit_rate"] = float((actual["count"] > 0).mean())
     elif mode in {"star_radius", "robin_radius"}:
         distance = actual["distance"]
-        ok &= (
+        ok &= (actual["status"] == 1) & (
             np.isfinite(distance)
             & (distance >= 0)
             & (distance <= inputs["radii"] + FLOAT_TOL)
         )
         details["cap_frequency"] = float(_close(distance, inputs["radii"]).mean())
-    elif "value" in actual and mode not in {"classify_point", "classify_box"}:
-        details["hit_rate"] = float((actual["value"] > 0).mean())
+    elif mode in {"classify_point", "classify_box"}:
+        ok &= (actual["status"] == 1) & np.isin(actual["value"], [-1, 0, 1])
+    elif "value" in actual:
+        value = actual["value"]
+        ok &= np.isfinite(value) & (value >= 0) & (value == np.floor(value))
+        if mode in {"aabb_overlap", "radius_any", "region_any", "any_hit"}:
+            ok &= value <= 1
+        if mode in {"region_any", "region_count"}:
+            ok &= actual["status"] == 1
+        else:
+            ok &= actual["status"] == (value > 0)
+        details["hit_rate"] = float((value > 0).mean())
 
     if not ok.all():
         details["contract_failed_rows"] = int(np.count_nonzero(~ok))
+    failures = {}
     if expected is not None and mode != "sample_boundary":
         failures = _compare(case, actual, expected)
+        if (
+            mode
+            in {"first_hit", "closest_point", "nearest_selected", "knn", "all_hits"}
+            and ok.all()
+        ):
+            from benchmarks.queries.witness import invalid_rows
+
+            if np.any(expected["id"] >= _primitive_count(geometry)):
+                return "mismatch", dict(details, invalid_peer_ids=True)
+            bad_ids = np.union1d(
+                invalid_rows(case, geometry, inputs, actual, expected, FLOAT_TOL),
+                invalid_rows(case, geometry, inputs, expected, actual, FLOAT_TOL),
+            )
+            if len(bad_ids):
+                failures["id"] = bad_ids
         if failures:
             details["mismatched_fields"] = {
                 field: indices[:16].tolist() for field, indices in failures.items()
@@ -284,6 +340,18 @@ def validate(case, geometry, inputs, actual, expected=None):
         status = "pass"
     if not ok.all():
         bad = np.flatnonzero(~ok)
+        # Hash all disputed rows and values. Only examples are expanded into JSON.
+        signature = hashlib.sha256()
+        for field, indices in sorted(failures.items()):
+            signature.update(field.encode())
+            signature.update(indices.tobytes())
+        signature.update(bad.tobytes())
+        for arrays in (actual, expected or {}):
+            for name, array in sorted(arrays.items()):
+                signature.update(name.encode())
+                for start in range(0, len(bad), 65536):
+                    signature.update(array[bad[start : start + 65536]].tobytes())
+        details["dispute_sha256"] = signature.hexdigest()
         examples = bad[:16]
         details.update(
             failed_rows=len(bad),

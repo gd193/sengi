@@ -601,7 +601,15 @@ The implementer chooses the cheapest check that answers the current question.
    the final tree. Run the full speed suite at merge.
 
 Never re-time main or the reference libraries during the loop. Their numbers
-come from the stored baseline. A baseline is recorded once per main commit,
+come from the stored baseline. Use the four meshes, six resolutions, all 19
+triangle queries and batches of 10k, 30k, 100k, 300k, 1M, 3M and 10M for saved mesh numbers.
+For acceptance, discover the complete affected scope and gate mesh queries at
+10k, 300k and 10M. Retain the non-mesh and uncached build gates.
+Compare original-order timings with original-order timings and Morton
+end-to-end timings with Morton end-to-end timings. The historical two-size FP32 sweep is
+in `benchmarks/baselines/mesh-fp32.csv`. The smaller `full` merge check and
+targeted experiments do not establish baseline numbers.
+A regression baseline is recorded once per main commit,
 per arithmetic mode, incrementally. Profile (ncu, SASS ablations) only to explain a specific
 result, not as a routine step.
 

@@ -26,6 +26,8 @@ WORKLOADS = (
     *POINT_WORKLOADS,
 )
 TRIANGLE_BASELINE = ("sphere", "torus", "bunny", "armadillo")
+ACCEPTANCE_BATCH_SIZES = (10_000, 300_000, 10_000_000)
+MESH_BATCH_SIZES = (10_000, 30_000, 100_000, 300_000, 1_000_000, 3_000_000, 10_000_000)
 RAY_MODES = ("first_hit", "any_hit", "count_hits", "all_hits")
 TRIANGLE_MODES = tuple(
     name for name, query in CATALOG.items() if "triangles" in query.primitives
@@ -74,19 +76,19 @@ SUITES = {
             "batch_size": (512,),
         },
     ),
-    "triangles": (
+    "mesh": (
         {
             "geometry": TRIANGLE_BASELINE,
             "size": ("*",),
             "query": tuple(q for q in TRIANGLE_MODES if q not in LOCAL_QUERIES),
-            "batch_size": (8192,),
+            "batch_size": MESH_BATCH_SIZES,
         },
         {
             "geometry": TRIANGLE_BASELINE,
             "size": ("*",),
             "query": LOCAL_QUERIES,
             "workload": ("near_surface",),
-            "batch_size": (8192,),
+            "batch_size": MESH_BATCH_SIZES,
         },
     ),
     "boundary": (
@@ -94,7 +96,7 @@ SUITES = {
             "geometry": TRIANGLE_BASELINE,
             "size": ("*",),
             "workload": ("near_surface",),
-            "batch_size": (8192,),
+            "batch_size": MESH_BATCH_SIZES,
             "query": (
                 "closest_silhouette",
                 "star_radius",
@@ -157,29 +159,31 @@ SUITES = {
             "batch_size": (512, 8192, 32768, 131072),
         },
     ),
-    "throughput": (
-        {
-            "geometry": ("bunny", "armadillo"),
-            "size": ("1.3m",),
-            "query": (*RAY_MODES, "closest_point", "nearest_selected", "knn"),
-            "batch_size": (131072, 1048576),
-        },
-        {
-            "geometry": ("bunny", "armadillo"),
-            "size": ("1.3m",),
-            "query": tuple(q for q in LOCAL_QUERIES if q != "sample_boundary"),
-            "workload": ("near_surface",),
-            "batch_size": (131072, 1048576),
-        },
-    ),
 }
-# Opt-in presets stay outside the 20-minute full suite.
-OPT_IN_SUITES = ("throughput",)
+
+# The merge check exercises every mesh specialization within its wall-time budget.
 SUITES["full"] = tuple(
-    block
+    dict(block, batch_size=(8192,)) if name in ("mesh", "boundary") else block
     for name, preset in SUITES.items()
-    if name not in OPT_IN_SUITES
     for block in preset
+)
+SUITES["baseline"] = tuple(
+    block
+    for name in ("mesh", "boundary", "builtins", "reference_queries", "point_knn")
+    for block in SUITES[name]
+)
+
+CORRECTNESS_SWEEPS = {
+    "fast": {"geometry": ("bunny", "armadillo"), "size": ("medium",)},
+    "slow": {
+        "geometry": TRIANGLE_BASELINE,
+        "size": ("small", "medium", "large", "82k", "328k", "1.3m"),
+    },
+}
+# The fast replay is a subset of the same original-order GPU recording.
+SUITES["correctness"] = tuple(
+    dict(block, **CORRECTNESS_SWEEPS["slow"], batch_size=(8192,))
+    for block in SUITES["mesh"]
 )
 
 
