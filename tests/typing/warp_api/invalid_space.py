@@ -8,7 +8,7 @@ from sengi.bvh.device_tree import DeviceTree
 from sengi.geometry.space import Space2, Space3
 from sengi.primitives.points import Points2
 from sengi.primitives.points.types import PointsData2
-from sengi.warp.contracts import SpaceSpec
+from sengi.warp.contracts import SahMeasure, SpaceSpec
 from sengi.queries import nearest
 from tests.typing.warp_api.real_extension import (
     ExternalArrays, ExternalData, ExternalItem, ExternalPoints, external_bounds, external_load,
@@ -21,6 +21,7 @@ def wrong_geometry(tree: DeviceTree, geometry: PointsData2, point: wp.vec3) -> N
 
 
 external = ExternalPoints()
+bad_measure: SahMeasure = "volume"  # expect: reportAssignmentType
 wrong_space: SpaceSpec[wp.vec2] = Space3()  # expect: reportAssignmentType
 
 

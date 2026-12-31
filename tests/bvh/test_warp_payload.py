@@ -1,10 +1,10 @@
 """Reject unsafe tree payloads before GPU execution."""
 from __future__ import annotations
-from sengi.bvh.index import IndexSpec
 
 import numpy as np
 import pytest
 
+from sengi.bvh.index import IndexSpec
 from sengi.bvh.tree import BVHPayload, validate_tree
 
 
@@ -49,6 +49,24 @@ def test_packing_rejects_invalid_binary_layout(field, position, value, error):
         pack_built_tree(IndexSpec(primitive), data, tree, lo, hi)
 
 
+@pytest.mark.parametrize("dtype,x,error", [
+    (np.float64, 0.0, "float32"),
+    (np.float32, np.nan, "finite and ordered"),
+    (np.float32, 0.5, "finite and ordered"),
+])
+def test_packing_requires_validated_primitive_bounds(dtype, x, error):
+    pytest.importorskip("warp")
+    from sengi.bvh.device_tree import pack_built_tree
+    from sengi.primitives.points import Points2
+
+    primitive = Points2()
+    data = primitive.data([[0., 0.], [2., 0.]])
+    lo = np.array([[x, 0, 0], [2, 0, 0]], dtype)
+    hi = np.array([[0, 0, 0], [2, 0, 0]], np.float32)
+    with pytest.raises(ValueError, match=error):
+        pack_built_tree(IndexSpec(primitive), data, _tree(), lo, hi)
+
+
 @pytest.mark.parametrize("builder", ["sah", "lbvh"])
 def test_built_tree_packs_siblings_and_preserves_leaf_bounds(builder):
     from sengi import bvh
@@ -69,3 +87,24 @@ def test_built_tree_packs_siblings_and_preserves_leaf_bounds(builder):
         xyz = primitive.space.embed_points_np(points)[ids]
         np.testing.assert_array_equal(np.asarray(tree.node_lower)[leaves], xyz)
         np.testing.assert_array_equal(np.asarray(tree.node_upper)[leaves], xyz)
+
+
+@pytest.mark.parametrize("field,position,value,error", [
+    ("node_leaf_count", 1, -1, "counts must be nonnegative"),
+    ("node_leaf_offset", 2, np.iinfo(np.int32).max, "outside packed"),
+    ("node_right", 0, 3, "outside node arrays"),
+    ("node_left", 0, 2, "distinct"),
+    ("node_right", 2, 1, "cannot have child"),
+])
+def test_validate_tree_rejects_bad_ranges_before_traversal(field, position, value, error):
+    tree = _tree()
+    getattr(tree, field)[position] = value
+    with pytest.raises(ValueError, match=error):
+        validate_tree(tree, 2)
+
+
+def test_validate_tree_preserves_left_first_postorder_with_strided_input():
+    tree = _tree()._replace(node_left=np.array([2, 99, -1, 99, -1], np.int32)[::2],
+                            node_right=np.array([1, -1, -1], np.int32))
+    _, postorder = validate_tree(tree, 2)
+    assert postorder == [2, 1, 0]

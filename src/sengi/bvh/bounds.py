@@ -2,6 +2,14 @@
 import numpy as np
 
 
+def _embedded_bounds(space, lo, hi):
+    """Validate the space's output before either builder consumes it as FP32."""
+    lower, upper = _validated_bounds(space.embed_points_np(lo), space.embed_points_np(hi))
+    if len(lower) != len(lo):
+        raise ValueError("embedded bounds must preserve the primitive count")
+    return lower, upper
+
+
 def _round_outward(values, *, upper, dtype=np.float32):
     if values.dtype == dtype:
         return values

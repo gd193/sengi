@@ -15,25 +15,35 @@ def test_host_embedding_and_sah_measure(space):
     np.testing.assert_array_equal(packed[:, point.shape[1]:], 0)
     assert space.embed_points_np(point[:0]).shape == (0, 3)
 
-    lower = np.zeros(3, dtype=np.float32)
-    upper = space.embed_points_np(np.array([[2, 3, 4]], np.float32)[:, :point.shape[1]])[0]
-    parent, child = space.sah_measure_for(lower, upper)
-    assert parent == (10 if point.shape[1] == 2 else 52)
-    assert child(lower, upper/2) == (5 if point.shape[1] == 2 else 13)
-    assert space.sah_measure_for(lower, lower)[0] == 0
+    assert space.sah_measure == ("perimeter" if point.shape[1] == 2 else "surface_area")
+
+
+def test_sah_measures_choose_different_splits_for_the_same_embedding():
+    from sengi import bvh
+    from sengi.primitives import Points2, Points3
+
+    xy = np.array([[6, 2], [0, 2], [3, 6], [3, 0], [2, 4], [6, 5]], np.float32)
+    # Minimum perimeter cost isolates the two rightmost points. Minimum
+    # area cost separates the bottom three from the top three.
+    for primitive, points, expected in (
+        (Points2(), xy, [1, 2, 3, 4, 0, 5]),
+        (Points3(), np.pad(xy, ((0, 0), (0, 1))), [0, 1, 3, 2, 4, 5]),
+    ):
+        tree = bvh.build(primitive, primitive.data(points),
+                         config=bvh.Config(leaf_size_threshold=5)).data.tree
+        np.testing.assert_array_equal(tree.prim_ids, expected)
 
 
 @pytest.mark.parametrize("axis", range(3))
 def test_degenerate_spatial_sah_parent_uses_length_for_its_children(axis):
-    lower = np.zeros(3, dtype=np.float32)
-    upper = np.zeros_like(lower)
-    upper[axis] = 4
-    parent, child = Space3().sah_measure_for(lower, upper)
-    assert parent == 8
-    assert child(lower, upper/4) == 2
-    tiny = np.full(3, 1.e-30, dtype=np.float32)
-    parent, child = Space3().sah_measure_for(lower, tiny)
-    assert parent == child(lower, tiny) == float(2*tiny.sum())
+    from sengi import bvh
+
+    for direction in (np.eye(3, dtype=np.float32)[axis], np.full(3, 1.e-30, np.float32)):
+        # In both cases area is zero in FP32. Length favors the wide gap.
+        points = np.array([4, 0, 3, 1], np.float32)[:, None] * direction
+        tree = bvh.build_sah(points, points, bvh.Config(leaf_size_threshold=2))
+        np.testing.assert_array_equal(tree.prim_ids, [1, 3, 0, 2])
+        np.testing.assert_array_equal(tree.node_leaf_count, [0, 2, 2])
 
 
 @pytest.mark.parametrize("space", [Space2(), Space3()])

@@ -123,6 +123,32 @@ key and tree results are unspecified. For normal arithmetic, float32
 rounding can move a coordinate by at most four grid cells per axis in 2D
 and one per axis in 3D compared with exact quantization.
 
+## Host construction
+
+The C++23 SAH builder bins box midpoints into eight buckets per axis.
+It checks axes and bucket boundaries in ascending order, keeps the first
+minimum and accepts a split at equal leaf cost. Partitions are stable.
+Sibling pairs get their numbers before descending left, regardless of task
+completion order. Large subtrees share a worker budget based on available
+CPUs (the calling thread's affinity on Linux). Small trees run serially.
+
+Custom spaces must declare a read-only `sah_measure` from
+`sengi.warp.contracts.SahMeasure`. Replace the Python box callback with
+`sah_measure: Literal["perimeter"] = "perimeter"` for padded planar boxes
+or `sah_measure: Literal["surface_area"] = "surface_area"` for spatial
+boxes. Raw `bvh.build_sah` uses surface area. A spatial parent with zero
+FP32 area uses twice the sum of its extents for both parent and child
+costs. A zero measure or no profitable split leaves the node intact.
+Bounds, centroid sums, extents and box measures must fit FP32.
+The cost comparison combines those measures in the original host
+double precision. These choices do not change query arithmetic.
+
+For both SAH and LBVH, `embed_points_np` must preserve the primitive
+count and order and return finite, ordered bounds of shape `(N, 3)`.
+The builder rounds the embedded endpoints outward to FP32 before
+construction. Direct callers of `pack_built_tree` must supply these
+validated FP32 bounds.
+
 ## Host binding interfaces
 
 - `sengi.jax.ffi.flatten_vector_queries` converts `(..., D)` inputs to

@@ -5,13 +5,14 @@ from typing import Literal
 import numpy as np
 import warp as wp
 
-from sengi.warp.contracts import BoxMeasure, DirectRayBox, PointPair, PreparedRayBox, Ray, WarpFunction, WarpType
+from sengi.warp.contracts import DirectRayBox, PointPair, PreparedRayBox, Ray, WarpFunction, WarpType
 from sengi.util.headers import NativeHeaders
 
 
 @dataclass(frozen=True, init=False)
 class Space2:
     dimension: Literal[2]
+    sah_measure: Literal["perimeter"]
     point_type: WarpType[wp.vec2]
     point_shape: tuple[Literal[2]]
     point_pair_shape: tuple[Literal[2], Literal[2]]
@@ -32,12 +33,12 @@ class Space2:
 
     def embed_points_np(self, points: np.ndarray) -> np.ndarray: ...
     def project_points_np(self, points: np.ndarray) -> np.ndarray: ...
-    def sah_measure_for(self, lower: np.ndarray, upper: np.ndarray) -> tuple[float, BoxMeasure]: ...
 
 
 @dataclass(frozen=True, init=False)
 class Space3:
     dimension: Literal[3]
+    sah_measure: Literal["surface_area"]
     point_type: WarpType[wp.vec3]
     point_shape: tuple[Literal[3]]
     point_pair_shape: tuple[Literal[2], Literal[3]]
@@ -58,4 +59,3 @@ class Space3:
 
     def embed_points_np(self, points: np.ndarray) -> np.ndarray: ...
     def project_points_np(self, points: np.ndarray) -> np.ndarray: ...
-    def sah_measure_for(self, lower: np.ndarray, upper: np.ndarray) -> tuple[float, BoxMeasure]: ...

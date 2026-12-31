@@ -56,9 +56,10 @@ def test_sah_cache_key_ignores_code_outside_the_builder(monkeypatch):
     monkeypatch.setattr(sah_cache, "file_hash", record)
     sah_cache._builder_version.cache_clear()
     try:
-        versions = {sah_cache._builder_version(type(primitive.space))
+        versions = {sah_cache._builder_version(primitive.space)
                     for primitive in (Points2(), Points3())}
     finally:
         sah_cache._builder_version.cache_clear()
     assert len(versions) == 2
-    assert {"sah.py", "surface.py", "bounds.py", "tree.py"} == set(hashed)
+    assert {"sah.py", "bounds.py", "tree.py", "_native.py",
+            "sah.h", "sah_measure.h", "validate.h"} == set(hashed)

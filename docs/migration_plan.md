@@ -267,7 +267,7 @@ Proposal approved by the owner on 2026-11-29
   stage, and migrate it:
   - embedding bounds in node boxes (`bvh/device_tree.py`)
   - the SAH surface measure, including the collinear 3D fallback to the
-    perimeter (`geometry/surface.py`, shared by the Warp-free host builder)
+    perimeter (`geometry/native/sah_measure.h`, shared by the Warp-free host builder)
   - ray preparation and embedding of origin and direction
     (`geometry/space.py`, with `Ray` in `warp/contracts.py`)
   - native `ray_box<D>`, `divide_ray_box<D>`, and `ray_interval` (`geometry/native/rays.h`)
@@ -284,7 +284,7 @@ Proposal approved by the owner on 2026-11-29
   - the 2D path, `robin_bounds`, and `len(Vec())` in `boundary/indexed.py`
 - Reading `space.dimension` for host array-shape validation is allowed.
 - Include the space's point embedding and SAH measure, and
-  `geometry/surface.py`, in the SAH cache's builder version.
+  `geometry/native/sah_measure.h`, in the SAH cache's builder version.
 Verification against phase 4:
 
 - The full suite passed 760 tests on CUDA GPU 0. The architecture checker

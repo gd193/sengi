@@ -7,10 +7,10 @@ from sengi import bvh
 
 wp = pytest.importorskip("warp")
 
-from sengi.geometry.space import Space2  # noqa: E402
-from sengi.primitives.points import Points2, Points3  # noqa: E402
-from sengi.bvh import Config  # noqa: E402
-from sengi.warp import sort  # noqa: E402
+from sengi.bvh import Config
+from sengi.geometry.space import Space2
+from sengi.primitives.points import Points2, Points3
+from sengi.warp import sort
 
 
 @pytest.mark.parametrize("device_name,gpu_count", [("cpu", 0), ("cuda:0", 1), ("cuda:1", 2)])
@@ -67,7 +67,7 @@ def test_empty_and_singleton(builder):
 def test_unknown_builder():
     primitive = Points2()
     with pytest.raises(ValueError, match="builder"):
-        bvh.build(primitive, primitive.data([[0., 0.]]), builder="unknown").data
+        bvh.build(primitive, primitive.data([[0., 0.]]), builder="unknown")
 
 
 @pytest.mark.parametrize("builder", ["lbvh", "sah"])
@@ -87,3 +87,39 @@ def test_packed_node_records(builder):
     stop = start + np.asarray(tree.node_leaf_count)[leaves].astype(np.uint32)
     np.testing.assert_array_equal(words[leaves, 0], start | np.uint32(0x80000000))
     np.testing.assert_array_equal(words[leaves, 1], stop | np.uint32(0x80000000))
+
+
+def test_sah_rejects_an_undeclared_measure():
+    class InvalidSpace(Space2):
+        sah_measure = "volume"
+
+    class InvalidPoints(Points2):
+        space = InvalidSpace()
+
+    primitive = InvalidPoints()
+    with pytest.raises(TypeError, match="sah_measure"):
+        bvh.build(primitive, primitive.data([[0., 0.]]))
+
+
+@pytest.mark.parametrize("builder", ["sah", "lbvh", "raw_lbvh"])
+def test_custom_embedding_preserves_enclosure_and_rejects_nan(builder):
+    class LiftedSpace(Space2):
+        def embed_points_np(self, points):
+            xyz = super().embed_points_np(points).astype(np.float64)
+            xyz[:, 2] = np.where(points[:, 0] < 0, np.nan, 0.1)
+            return xyz
+
+    class LiftedPoints(Points2):
+        space = LiftedSpace()
+
+    primitive = LiftedPoints()
+
+    def build(points):
+        if builder == "raw_lbvh":
+            return bvh.build_lbvh(points, points, space=primitive.space)
+        return bvh.build(primitive, primitive.data(points), builder=builder).data.tree
+
+    tree = build([[0., 0.]])
+    assert float(tree.node_lower[0, 2]) < 0.1 < float(tree.node_upper[0, 2])
+    with pytest.raises(ValueError, match="finite and ordered"):
+        build([[-1., 0.], [1., 0.]])

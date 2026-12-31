@@ -10,14 +10,20 @@ import jax.numpy as jnp
 import numpy as np
 import warp as wp
 
+from sengi.bvh import lbvh, sah
+from sengi.bvh._native import library
+from sengi.bvh.bounds import _embedded_bounds, _validated_bounds
 from sengi.bvh.config import Config
 from sengi.bvh.index import IndexSpec
-from sengi.bvh import lbvh, sah
-from sengi.bvh.tree import BVHPayload, MAX_TREE_DEPTH, _int32_array, _pack_nodes, validate_tree
-from sengi.bvh.bounds import _validated_bounds
+from sengi.bvh.tree import (
+    MAX_TREE_DEPTH,
+    BVHPayload,
+    _int32_array,
+    _pack_nodes,
+    _validated_topology,
+)
 from sengi.warp.arrays import validate_device_payload
 from sengi.warp.contracts import struct_fields, warp_struct
-
 
 STACK_CAPACITY = MAX_TREE_DEPTH
 _PAYLOAD_BUILDERS = {"sah": sah.payload_builder, "lbvh": lbvh.payload_builder}
@@ -121,38 +127,34 @@ def build_device_tree(spec, data, config=None, *, builder="sah"):
         return tree, geometry
     if len(lo) >= 2**31:
         raise ValueError("primitive IDs must fit int32")
-    lo, hi = space.embed_points_np(lo), space.embed_points_np(hi)
+    lo, hi = _embedded_bounds(space, lo, hi)
     built = build(lo, hi, min(config.leaf_size_threshold, len(lo)))
     return pack_built_tree(spec, data, built, lo, hi)
 
 
 def pack_built_tree(spec, data, built: BVHPayload, lo: np.ndarray, hi: np.ndarray):
     """Validate and pack a builder payload using the source's validated (N, 3) bounds."""
-    arrays, _ = validate_tree(built, len(lo))
+    arrays, _ = _validated_topology(built, len(lo))
 
     ids = _int32_array("prim_ids", built.prim_ids)
-    if (ids.shape != (len(lo),) or np.any(ids < 0) or np.any(ids >= len(lo))
-            or np.unique(ids).size != len(lo)):
+    if ids.shape != (len(lo),):
         raise ValueError("tree primitive IDs must be a permutation of the input IDs")
-    node_lo, node_hi = np.asarray(built.node_lower), np.asarray(built.node_upper)
+    node_lo, node_hi = (np.require(a, requirements=["C", "A"])
+                        for a in (built.node_lower, built.node_upper))
     count = arrays["node_leaf_count"]
     offset = arrays["node_leaf_offset"]
     left, right = arrays["node_left"], arrays["node_right"]
     if (node_lo.shape != (len(count), 3) or node_hi.shape != node_lo.shape
-            or node_lo.dtype != np.float32 or node_hi.dtype != np.float32
-            or not np.isfinite(node_lo).all() or not np.isfinite(node_hi).all()
-            or np.any(node_lo > node_hi)):
+            or node_lo.dtype != np.float32 or node_hi.dtype != np.float32):
         raise ValueError("tree bounds must be finite, ordered float32 arrays of shape (nodes, 3)")
-
-    leaves = np.flatnonzero(count)
-    leaf_order = leaves[np.argsort(offset[leaves])]
-    slot_leaves = np.repeat(leaf_order, count[leaf_order])
-    if np.any(node_lo[slot_leaves] > lo[ids]) or np.any(node_hi[slot_leaves] < hi[ids]):
-        raise ValueError("tree leaf bounds must enclose their primitives")
+    if (lo.shape != (len(ids), 3) or hi.shape != lo.shape
+            or lo.dtype != np.float32 or hi.dtype != np.float32):
+        raise ValueError("primitive bounds must be float32 arrays of shape (N, 3)")
+    library().validate_bounds(
+        len(count), len(ids), left, right, offset, count, ids, node_lo, node_hi,
+        np.require(lo, requirements=["C", "A"]), np.require(hi, requirements=["C", "A"]),
+    )
     internal = count == 0
-    for child in (left[internal], right[internal]):
-        if np.any(node_lo[internal] > node_lo[child]) or np.any(node_hi[internal] < node_hi[child]):
-            raise ValueError("tree internal bounds must enclose their children")
 
     # Each packed node is 32 bytes. Keep root zero and put siblings at
     # (2, 3), (4, 5), ... . In an odd-sized tree the last pair wraps to

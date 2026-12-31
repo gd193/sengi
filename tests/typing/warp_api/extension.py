@@ -1,7 +1,7 @@
 """Concrete structural and explicit metric bindings retain their type axes."""
 from sengi.util.precision import FP32
 from sengi import bvh
-from typing import assert_type
+from typing import Literal, assert_type
 
 import warp as wp
 
@@ -22,6 +22,7 @@ def closest(query: wp.vec3, item: Item) -> wp.vec3:
 external = ExternalPoints()
 structural: PrimitiveSpec[Host, Device, Item, wp.vec3] = external
 native_provider: NativeHeaderProvider = structural.space
+assert_type(structural.space.sah_measure, Literal["surface_area"])
 assert_type(resolve_native_headers(native_provider), NativeHeaders | None)
 metric_provider: NativeHeaderProvider = Euclidean()
 assert_type(resolve_native_headers(metric_provider), NativeHeaders | None)

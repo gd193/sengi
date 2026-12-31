@@ -73,6 +73,13 @@ Triangle projection lives in `primitives/triangles/native/`, and the binary
 traversal stack lives in `bvh/traversal/native/traversal.h`. SAH and LBVH
 produce the same binary layout, so a bound query can run on either tree.
 
+SAH construction and binary tree validation use a C++23 host compiler.
+The first call compiles a shared library in `$XDG_CACHE_HOME/sengi`
+(default `~/.cache/sengi` when unset, empty or relative).
+Set `CXX` to select a compiler. Otherwise Sengi
+uses the environment's `bin/c++` or the `c++` on PATH. The Conda recipe
+includes the compiler. See [host construction](docs/warp_bvh.md#host-construction).
+
 ## Conda installation
 
 Build and install with conda tooling from the repository root.

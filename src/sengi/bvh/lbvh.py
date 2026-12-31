@@ -12,13 +12,13 @@ from __future__ import annotations
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-import numpy as np
 import jax.numpy as jnp
+import numpy as np
 from jax.typing import ArrayLike
 
+from sengi.bvh.bounds import _embedded_bounds, _validated_bounds
 from sengi.bvh.config import Config
 from sengi.bvh.tree import BVHPayload, _check_depth
-from sengi.bvh.bounds import _validated_bounds
 
 if TYPE_CHECKING:
     from sengi.warp.contracts import SpaceSpec
@@ -258,5 +258,4 @@ def build(lower: ArrayLike, upper: ArrayLike, config: Config | None = None, *,
     """Build an LBVH payload from bounds in the given coordinate space."""
     config = config if config is not None else Config()
     lo, hi = _validated_bounds(lower, upper, dimension=space.dimension)
-    return payload_builder(space)(space.embed_points_np(lo), space.embed_points_np(hi),
-                                  config.leaf_size_threshold)
+    return payload_builder(space)(*_embedded_bounds(space, lo, hi), config.leaf_size_threshold)

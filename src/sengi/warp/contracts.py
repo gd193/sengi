@@ -190,7 +190,7 @@ class PointPair(Protocol):
 
 
 BoxIntersect: TypeAlias = WarpFunction[[Ray, wp.vec3, wp.vec3, float, float], wp.vec2]
-BoxMeasure: TypeAlias = Callable[[np.ndarray, np.ndarray], float]
+SahMeasure: TypeAlias = Literal["perimeter", "surface_area"]
 
 
 SlabsT = TypeVar("SlabsT")
@@ -279,7 +279,8 @@ class SpaceSpec(NativeHeaderProvider, Protocol[PointT]):
     def project_points_np(self, points: np.ndarray) -> np.ndarray:
         """Recover the space coordinates from host BVH coordinates."""
         ...
-    def sah_measure_for(self, lower: np.ndarray, upper: np.ndarray) -> tuple[float, BoxMeasure]: ...
+    @property
+    def sah_measure(self) -> SahMeasure: ...
 
 
 class DevicePrimitiveSpec(NativeHeaderProvider, Protocol[DeviceDataT, ItemT, PointT]):

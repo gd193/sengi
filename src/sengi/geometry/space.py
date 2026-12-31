@@ -5,7 +5,6 @@ from typing import Literal, cast
 import numpy as np
 import warp as wp
 
-from sengi.geometry.surface import sah_measure2, sah_measure3
 from sengi.util import morton
 from sengi.warp.contracts import (
     DirectRayBox, PointPair, PreparedRayBox, Ray, WarpType, as_warp_function, warp_func,
@@ -180,7 +179,7 @@ class Space2:
     # Use the directed score for both Euclidean candidate paths in this space.
     positive_x_ray_overlaps_box = _positive_x_ray(wp.vec2, 2)
     native: NativeHeaders = _SPACE_NATIVE
-    sah_measure_for = staticmethod(sah_measure2)
+    sah_measure: Literal["perimeter"] = "perimeter"
 
     def embed_points_np(self, points: np.ndarray) -> np.ndarray:
         return np.pad(points, ((0, 0), (0, 1)))
@@ -214,7 +213,7 @@ class Space3:
     conservative_box_score = as_warp_function(_conservative_box_score3)
     positive_x_ray_overlaps_box = _positive_x_ray(wp.vec3, 3)
     native: NativeHeaders = _SPACE_NATIVE
-    sah_measure_for = staticmethod(sah_measure3)
+    sah_measure: Literal["surface_area"] = "surface_area"
 
     def embed_points_np(self, points: np.ndarray) -> np.ndarray:
         return points

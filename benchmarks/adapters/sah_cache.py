@@ -2,7 +2,7 @@
 
 import inspect
 import os
-from functools import lru_cache
+from functools import cache
 from pathlib import Path
 from zipfile import BadZipFile
 
@@ -13,7 +13,6 @@ from benchmarks.assets import ASSET_ROOT
 from benchmarks.results import array_digest, atomic_file, digest, file_hash
 from sengi import bvh
 from sengi.bvh import bounds, device_tree, sah, tree
-from sengi.geometry import surface
 
 # Shared between worktrees when SENGI_SAH_CACHE is set.
 CACHE_DIR = Path(os.environ.get("SENGI_SAH_CACHE") or ASSET_ROOT / "sah")
@@ -21,26 +20,26 @@ _TREE_FIELDS = ("node_lower", "node_upper", "node_left", "node_right",
                 "node_leaf_offset", "node_leaf_count", "prim_ids")
 
 
-@lru_cache(maxsize=None)
-def _builder_version(space_type):
+@cache
+def _builder_version(space):
     # The SAH tree is a function of the primitive bounds, the leaf size and the
     # code that turns them into nodes: bounds validation, the build entry point,
     # the space's point embedding and SAH measure, the binned builder and payload
     # validation. The cached node numbering is assigned while packing the built tree.
-    measure = space_type.sah_measure_for
-    modules = (sah, surface, bounds, tree)
-    return digest([file_hash(Path(module.__file__)) for module in modules] + [
+    modules = (sah, bounds, tree)
+    sources = [Path(module.__file__) for module in modules] + list(sah.NATIVE_SOURCES)
+    return digest([file_hash(path) for path in sources] + [
         inspect.getsource(device_tree.build_device_tree),
         inspect.getsource(device_tree.pack_built_tree),
-        inspect.getsource(space_type.embed_points_np),
-        f"{measure.__module__}.{measure.__qualname__}",
+        inspect.getsource(space.embed_points_np),
+        space.sah_measure,
     ])
 
 
 def cached_index(primitive, source, config):
     lower, upper = primitive.bounds(source)
     key = digest((
-        "sah-bounds-v4", _builder_version(type(primitive.space)), primitive.space.dimension,
+        "sah-bounds-v4", _builder_version(primitive.space), primitive.space.dimension,
         config.leaf_size_threshold,
         array_digest({"lower": np.asarray(lower), "upper": np.asarray(upper)}),
     ))

@@ -144,3 +144,25 @@ assert "warp" not in sys.modules
         text=True,
         timeout=90,
     )
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="requires CPU affinity")
+def test_sah_deterministic_across_worker_budgets(monkeypatch):
+    points = np.random.default_rng(42).standard_normal((32768, 3)).astype(np.float32)
+    points[1::3] = points[::3][:len(points[1::3])]
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {5})
+    serial = bvh.build_sah(points, points)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {1, 4, 7})
+    parallel = bvh.build_sah(points, points)
+    for a, b in zip(serial, parallel, strict=True):
+        assert np.asarray(a).tobytes() == np.asarray(b).tobytes()
+
+
+def test_sah_equal_cost_splits_and_retains_stable_order():
+    # The two boxes have half the parent measure each. Splitting costs
+    # 1 + (1+1)/2 == 2, exactly the cost of the leaf.
+    lo = np.array([[1, 0, 0], [0, 0, 0]], np.float32)
+    hi = lo + np.array([1, 0, 0], np.float32)
+    tree = bvh.build_sah(lo, hi, bvh.Config(leaf_size_threshold=1))
+    np.testing.assert_array_equal(tree.prim_ids, [1, 0])
+    np.testing.assert_array_equal(tree.node_leaf_count, [0, 1, 1])
