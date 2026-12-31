@@ -64,7 +64,7 @@ class SilhouetteQuery(BoundQuery, Generic[H, D, ItemT, P, Q, CH, FH, FD, FI]):
     query: object
     schema: object
 
-    def __call__(self, boundary, queries, max_distance=jnp.inf):
+    def __call__(self, boundary, queries, max_distance=jnp.inf, *, order=None):
         tree, geometry = boundary.data
         tree.validate_geometry(geometry, self.primitive)
         meta = boundary.silhouette
@@ -73,7 +73,7 @@ class SilhouetteQuery(BoundQuery, Generic[H, D, ItemT, P, Q, CH, FH, FD, FI]):
         feature_tree = replace(tree, node_leaf_offset=self.schema.offsets(meta),
             node_leaf_count=self.schema.counts(meta), prim_ids=self.schema.references(meta),
             schema=IndexSchema(IndexSpec(self.query.primitive), type(meta)))
-        return self.query(IndexData(feature_tree, meta), queries, max_distance)
+        return self.query(IndexData(feature_tree, meta), queries, max_distance, order=order)
 
 
 def bind(spec, metric=None, *, arithmetic: Arithmetic = FP32, features=None, predicate=None, stack_capacity=STACK_CAPACITY, block_dim=64):

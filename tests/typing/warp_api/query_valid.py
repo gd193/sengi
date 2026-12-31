@@ -26,6 +26,8 @@ from sengi.boundary.indexed import INDEXED_CONE, SilhouetteFeature, VertexFeatur
 from sengi.queries import knn, nearest, radius, silhouette
 from sengi.queries.results import IdPoint, IdPointResult, ResultPolicy
 from sengi.warp.contracts import PointPair, WarpFunction
+from sengi.warp.sort import morton_order
+from sengi.jax.ffi import QueryOrder
 from sengi.metrics.robin import PlanarCurve, RobinGeometryDevicePrimitive, RobinGeometryOps, RobinOps
 from sengi.queries.robin_radius import RobinQuery, bind as bind_robin_radius
 from tests.typing.warp_api.query_extension import make_robin_ops
@@ -69,9 +71,10 @@ robin_from_metric = bind_robin_radius(bvh.IndexSpec(primitive), metric=ExternalR
 def invoke(tree: TreeData, geometry: ExternalArrays, arrays: jax.Array,
            sampling: SamplingData[ExternalArrays], metadata: MetadataArrays) -> None:
     classify(BoundaryData(bvh.IndexData(tree, geometry), metadata, None), arrays)
-    ray(bvh.IndexData(tree, geometry), arrays, arrays)
+    order = assert_type(morton_order(primitive.space, arrays), QueryOrder)
+    ray(bvh.IndexData(tree, geometry), arrays, arrays, order=order)
     stateful_ray(bvh.IndexData(tree, geometry), arrays, arrays, max_hits=4)
-    sampler(sampling, arrays, 1.0, arrays)
+    sampler(sampling, arrays, 1.0, arrays, order=order)
     overlap(bvh.IndexData(tree, geometry), arrays, arrays)
 
 silhouette_query = bind_silhouette(bvh.IndexSpec(primitive), NearestCallbacks(external_evaluate, external_bound), features=external_features)

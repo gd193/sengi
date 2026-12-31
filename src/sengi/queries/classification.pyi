@@ -4,6 +4,7 @@ from sengi.bvh.device_tree import DeviceTree
 from typing import Any, Generic, TypeVar, overload
 import jax
 from jax.typing import ArrayLike
+from sengi.jax.ffi import QueryOrder
 from sengi.boundary.data import BoundaryCoreData, BoundaryData
 from sengi.boundary.classification import ClassificationOps, ClassificationPrimitive, ClassificationDevicePrimitive
 from sengi.warp.launch import ArrayQuery
@@ -20,7 +21,8 @@ HM = TypeVar("HM")
 class ClassifyQuery(ArrayQuery, Generic[H, D, I, P, HM, M]):
     device: WarpFunction[[P, DeviceTree, D, M], tuple[float, int]]
     policy: ClassificationOps[P, D, M]
-    def __call__(self, boundary: BoundaryData[H, HM, Any], points: ArrayLike) -> tuple[jax.Array, jax.Array]: ...
+    def __call__(self, boundary: BoundaryData[H, HM, Any], points: ArrayLike,
+                 *, order: QueryOrder | None = ...) -> tuple[jax.Array, jax.Array]: ...
 
 @overload
 def bind(spec: IndexSpec[ClassificationPrimitive[H, D, I, P, M]], policy: None = ..., *, arithmetic: Arithmetic = FP32,

@@ -68,14 +68,14 @@ def _ball_region(primitive, arithmetic):
 class BoundarySampleQuery(ArrayQuery, Generic[H, D, ItemT, P, Q]):
     region: object
 
-    def __call__(self, metadata, queries, radii, randoms):
+    def __call__(self, metadata, queries, radii, randoms, *, order=None):
         tree, geometry = metadata.data
         queries, caps, shape = prepare_nearest(self.region, queries, radii)
         randoms = jnp.asarray(randoms, jnp.float32)
         if randoms.shape[-1:] != (3,):
             raise ValueError("randoms must have trailing shape (3,)")
         randoms = jnp.broadcast_to(randoms, shape+(3,)).reshape(-1, 3)
-        return self.launch(tree, geometry, shape, queries, caps, randoms,
+        return self.launch(tree, geometry, shape, queries, caps, randoms, order=order,
                            metadata=(metadata,))
 
 

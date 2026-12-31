@@ -17,13 +17,13 @@ HostDataT = TypeVar("HostDataT")
 
 
 class OverlapQuery(ArrayQuery, Generic[HostDataT]):
-    def __call__(self, data, lower, upper):
+    def __call__(self, data, lower, upper, *, order=None):
         tree, geometry = data
         lower, shape = flatten_vector_queries(lower, self.primitive.space.dimension)
         upper, upper_shape = flatten_vector_queries(upper, self.primitive.space.dimension)
         if shape != upper_shape:
             raise ValueError("box lower and upper batch shapes must match")
-        hit, status = self.launch(tree, geometry, shape, lower, upper)
+        hit, status = self.launch(tree, geometry, shape, lower, upper, order=order)
         return hit.astype(bool), status
 
 

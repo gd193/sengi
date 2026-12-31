@@ -3,6 +3,7 @@ from typing import Any, Generic, TypeVar, overload
 
 import jax
 from jax.typing import ArrayLike
+from sengi.jax.ffi import QueryOrder
 
 from sengi.util.precision import Arithmetic, FP32
 from sengi.warp.launch import ArrayQuery
@@ -18,7 +19,7 @@ PointT = TypeVar("PointT")
 class OverlapQuery(ArrayQuery, Generic[HostDataT]):
     device: WarpFunction[..., tuple[int, int]]
     def __call__(self, data: IndexData[HostDataT], lower: ArrayLike,
-                 upper: ArrayLike) -> tuple[jax.Array, jax.Array]: ...
+                 upper: ArrayLike, *, order: QueryOrder | None = ...) -> tuple[jax.Array, jax.Array]: ...
 
 
 @overload

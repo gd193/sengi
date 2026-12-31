@@ -14,7 +14,7 @@ import warp as wp
 from warp.types import is_array, types_equal
 
 from sengi.util.precision import Arithmetic, FP32
-from sengi.jax.ffi import batched_kernel
+from sengi.jax.ffi import QueryOrder, batched_kernel
 from sengi.warp.contracts import DevicePrimitiveSpec, struct_fields
 from sengi.util.headers import NativeHeaderProvider, query_build_options
 from sengi.warp.arrays import array_reader, store_array, validate_device_array
@@ -82,7 +82,8 @@ class ArrayQuery(BoundQuery):
     check_batch: Callable[[int], None] | None = field(default=None, kw_only=True)
     group_types: tuple = field(default=(), kw_only=True)
 
-    def launch(self, tree, geometry, shape, *args, output_shapes=None, metadata=()):
+    def launch(self, tree, geometry, shape, *args, output_shapes=None, metadata=(),
+               order: QueryOrder | None = None):
         """Flatten query and tree payloads for the bound JAX kernel."""
         tree.validate_geometry(geometry, self.primitive)
         tree.validate_array_layout()
@@ -96,8 +97,14 @@ class ArrayQuery(BoundQuery):
                               output_shapes, self.check_batch)
         extra = tuple(a for value, schema in zip(metadata, self.group_types, strict=True)
                       for a in struct_arrays(value, schema))
+        if order is not None:
+            if not isinstance(order, QueryOrder):
+                raise TypeError("order must be a QueryOrder from morton_order")
+            args = order.gather(shape, args)
         values = call(*args, *struct_arrays(tree, self.tree_type),
                       *struct_arrays(geometry, self.primitive.data_type), *extra)
+        if order is not None:
+            values = order.restore(values)
         return tuple(v.reshape(shape+v.shape[1:]) for v in values)
 
 

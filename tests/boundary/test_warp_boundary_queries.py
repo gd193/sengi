@@ -875,3 +875,28 @@ def test_cfp32_surface_robin_near_activation(active):
     else:
         expected = r
     np.testing.assert_allclose(radius, expected, rtol=2e-6)
+
+
+def test_morton_order_preserves_boundary_metadata_and_draws():
+    from sengi.queries import classification, region_classify
+    from sengi.warp.sort import morton_order
+
+    index, boundary = _boundary(2)
+    spec = index.spec
+    points = jnp.array([[3., .25], [-.5, .25], [.5, .25]])
+    caps = jnp.array([2., .1, 1.])
+    draws = jnp.array([[.15, .2, .4], [.25, .6, .9], [.85, .75, .25]])
+    order = morton_order(spec.primitive.space, points)
+    for query, args in [
+        (classification.bind(spec), (boundary, points)),
+        (region_classify.bind(spec), (boundary, points - .1, points + .1)),
+        (bind_silhouette(spec), (boundary, points, caps)),
+        (bind_star_radius(spec), (boundary, points, caps)),
+        (bind_boundary_sample(spec), (prepare_boundary_sample(spec, boundary), points, caps, draws)),
+        (bind_robin_radius(spec), (prepare_robin(boundary, 1.), points, caps)),
+    ]:
+        run = jax.jit(query)
+        expected = run(*args)
+        actual = run(*args, order=order)
+        for out, reference in zip(actual, expected, strict=True):
+            np.testing.assert_array_equal(out, reference)

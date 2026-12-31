@@ -5,6 +5,7 @@ from typing import Any, Generic, TypeVar, overload
 import jax
 import warp as wp
 from jax.typing import ArrayLike
+from sengi.jax.ffi import QueryOrder
 
 from sengi.util.precision import Arithmetic, FP32
 from sengi.util.headers import NativeHeaders
@@ -36,8 +37,8 @@ class BoundarySampleQuery(ArrayQuery, Generic[H, D, ItemT, P, Q]):
     device: WarpFunction[[Q, float, wp.vec3, DeviceTree, D, SamplingMeta], tuple[P, P, float, int, int]]
     region: RegionOps[Q, P]
     def __call__(self, metadata: SamplingData[H],
-                 queries: ArrayLike, radii: ArrayLike, randoms: ArrayLike
-                 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]: ...
+                 queries: ArrayLike, radii: ArrayLike, randoms: ArrayLike,
+                 *, order: QueryOrder | None = ...) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]: ...
 
 
 @overload

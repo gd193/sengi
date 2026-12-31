@@ -40,10 +40,10 @@ FD = TypeVar("FD")
 class RobinQuery(ArrayQuery, Generic[H, D, ItemT, Q, CH, CD, FH, FD]):
     ops: object
 
-    def __call__(self, metadata, queries, cap=jnp.inf):
+    def __call__(self, metadata, queries, cap=jnp.inf, *, order=None):
         tree, geometry = metadata.data
         queries, caps, shape = prepare_nearest(self.ops, queries, cap)
-        return self.launch(tree, geometry, shape, queries, caps,
+        return self.launch(tree, geometry, shape, queries, caps, order=order,
                            metadata=(metadata.core, metadata.silhouette, metadata.coefficients))
 
 

@@ -65,10 +65,10 @@ class RadiusQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, Que
     ops: object
     mode: str
 
-    def __call__(self, data, queries, radius):
+    def __call__(self, data, queries, radius, *, order=None):
         tree, geometry = data
         queries, caps, shape = prepare_nearest(self.ops, queries, radius)
-        value, status = self.launch(tree, geometry, shape, queries, caps)
+        value, status = self.launch(tree, geometry, shape, queries, caps, order=order)
         return value.astype(bool) if self.mode == "any" else value, status
 
 

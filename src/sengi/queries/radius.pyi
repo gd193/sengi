@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from typing import Any, Generic, Literal, TypeVar, overload
 import jax
 from jax.typing import ArrayLike
+from sengi.jax.ffi import QueryOrder
 import warp as wp
 from sengi.util.precision import Arithmetic, FP32
 from sengi.bvh.device_tree import DeviceTree
@@ -39,7 +40,7 @@ class RadiusQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, Que
     ops: MetricOps[QueryT, DeviceDataT, ItemT, Any, PointT]
     mode: str
     def __call__(self, data: IndexData[HostDataT], queries: ArrayLike,
-                 radius: ArrayLike) -> tuple[jax.Array, jax.Array]: ...
+                 radius: ArrayLike, *, order: QueryOrder | None = ...) -> tuple[jax.Array, jax.Array]: ...
 
 class RadiusReduction(BoundQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, QueryT, ResultT]):
     device: WarpFunction[[QueryT, float, DeviceTree, DeviceDataT], tuple[ResultT, int]]

@@ -21,6 +21,10 @@ from sengi.bvh import Config  # noqa: E402
 
 from sengi.metrics.nearest import Angular, Euclidean, Silhouette
 from sengi.primitives.points import Points2, Points3
+from sengi.primitives.discs import Discs2
+from sengi.queries import knn, overlap, radius, region
+from sengi.warp.sort import morton_order
+from tests.primitives.foreign_quad import PlanarQuads, QuadArrays
 from sengi.primitives.segments import Segments2, Segments3
 from sengi.primitives.silhouette_edges import SilhouetteEdges3
 from sengi.primitives.triangles import Triangles3
@@ -754,3 +758,73 @@ def test_callback_native_bound_and_single_fused_batched_launch():
     np.testing.assert_array_equal(status, 1)
     np.testing.assert_allclose(score, .25)
     np.testing.assert_allclose(point, np.broadcast_to([5., 0.], (2, 3, 2)))
+
+
+@pytest.mark.parametrize("primitive,source", [
+    (Segments2(), lambda p: p.data([[0., 0.]], [[0., 1.]])),
+    (Discs2(), lambda p: p.data([[0., 0.]], [.25])),
+    (Triangles3(), lambda p: p.indexed([[0., 0., 0.], [0., 1., 0.], [0., 0., 1.]], [[0, 1, 2]])),
+    (PlanarQuads(), lambda p: QuadArrays(
+        jnp.array([[0., 0., 0.], [0., 1., 0.], [0., 1., 1.], [0., 0., 1.]]),
+        jnp.array([[0, 1, 2, 3]], dtype=jnp.int32))),
+])
+def test_morton_order_reused_across_queries(primitive, source):
+    index = bvh.build(primitive, source(primitive))
+    points = jnp.zeros((2, 3, primitive.space.dimension)).at[..., 0].set(
+        jnp.array([[3., 1., 1.], [2., 5., 0.]]))
+    caps = jnp.array([[4., 0., 2.], [3., -1., 1.]])
+    order = morton_order(primitive.space, points)
+    for query in (bind_nearest(index.spec), knn.bind(index.spec, 2, return_points=True),
+                  radius.bind(index.spec, mode="count")):
+        run = jax.jit(query)
+        expected = run(index.data, points, caps)
+        actual = run(index.data, points, caps, order=order)
+        for out, reference in zip(actual, expected, strict=True):
+            np.testing.assert_array_equal(out, reference)
+
+
+def test_morton_order_query_vmap_and_batch_contract():
+    primitive = Points2()
+    index = bvh.build(primitive, primitive.data([[0., 0.], [3., 0.]]))
+    nearest = bind_nearest(index.spec)
+    points = jnp.array([[[3., 0.], [1., 0.], [0., 0.]], [[0., 0.], [5., 1.], [1., 2.]]])
+
+    def ordered(rows):
+        return nearest(index.data, rows, order=morton_order(primitive.space, rows))
+
+    for call, rows in [(jax.jit(jax.vmap(ordered)), points), (jax.jit(ordered), points[:, :0]),
+                       (jax.jit(ordered), points[0, 0])]:
+        for out, expected in zip(call(rows), nearest(index.data, rows), strict=True):
+            np.testing.assert_array_equal(out, expected)
+    run = jax.jit(nearest)
+    plain = run.lower(index.data, points).as_text()
+    sorted_rows = run.lower(index.data, points, order=morton_order(primitive.space, points)).as_text()
+    assert "stablehlo.gather" not in plain and "stablehlo.scatter" not in plain
+    assert "stablehlo.gather" in sorted_rows and "stablehlo.scatter" in sorted_rows
+    with pytest.raises(TypeError, match="QueryOrder"):
+        nearest(index.data, points, order=jnp.arange(6))
+    with pytest.raises(ValueError, match="batch shape"):
+        nearest(index.data, points, order=morton_order(primitive.space, points.reshape(-1, 2)))
+    local = jax.vmap(lambda rows: morton_order(primitive.space, rows))(points)
+    with pytest.raises(ValueError, match="batch shape"):
+        nearest(index.data, points, order=local)
+
+
+def test_morton_order_rays_and_boxes():
+    primitive = Triangles3()
+    index = bvh.build(primitive, primitive.indexed(
+        [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]], [[0, 1, 2]]))
+    origins = jnp.array([[.2, .2, 2.], [.2, .2, -1.], [.2, .2, .1], [.2, .2, -3.]])
+    directions = jnp.array([[0., 0., -1.], [0., 0., 1.], [0., 0., -1.], [0., 0., 1.]])
+    rays = bind_rays(index.spec, "all", exclude=True)
+    order = morton_order(primitive.space, origins)
+    for query, args, kwargs in [
+        (rays, (origins, directions, jnp.array([4., 2., 1., 2.])),
+         dict(min_t=jnp.array([0., 0., .5, 0.]), exclude_face=jnp.array([-1, 0, -1, -1]), max_hits=2)),
+        (region.bind(index.spec), (origins - .25, origins + .25), {}),
+        (overlap.bind(index.spec), (origins - .25, origins + .25), {}),
+    ]:
+        expected = query(index.data, *args, **kwargs)
+        actual = query(index.data, *args, **kwargs, order=order)
+        for out, reference in zip(actual, expected, strict=True):
+            np.testing.assert_array_equal(out, reference)

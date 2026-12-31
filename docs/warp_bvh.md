@@ -46,6 +46,42 @@ Batch points as `(..., D)`, where `D` is `primitive.space.dimension`. Caps are
 scalar or match the query batch. Dynamic inputs, including the index arrays,
 can cross JIT and vmap boundaries.
 
+## Ordering query batches
+
+Every batched query accepts the keyword `order=`. Omit it to execute in
+input order. For spatially coherent execution, compute a Morton order once
+and reuse it across calls on the same batch.
+
+```python
+from sengi.warp.sort import morton_order
+
+points = jnp.asarray([[1.5, 0., 0.], [0., 0., 0.], [1., 0., 0.]])
+order = morton_order(sah.spec.primitive.space, points)
+point, distance, original_id, status = nearest(sah.data, points, order=order)
+neighbors = queries.knn.bind(sah.spec, 2)
+distances, ids, counts, statuses = neighbors(sah.data, points, order=order)
+```
+
+Use one finite spatial anchor per query, typically the query point, ray
+origin or box center. The anchors have shape `(..., D)`. The returned
+`QueryOrder` is a JAX pytree. Its flat int32 `indices` map execution rows
+to original rows, with equal keys in original order. Its `batch_shape`
+must match the query's leading dimensions exactly. Use `morton_order` to
+produce the permutation. Keys stay inside Warp, so this API works with JAX
+64-bit mode disabled. The key range and sort count limits below apply.
+
+The launch gathers all per-query inputs together after broadcasting,
+including caps, exclusions and random draws. It leaves tree, geometry and
+metadata arrays shared. Each output goes back to its original row, including
+all kNN and ray hits, padding and statuses. Primitive IDs retain their usual
+meaning. The single-query Warp `query.device` interface is unchanged.
+
+Under `jit`, the order can be computed inside the function or passed as
+dynamic data. A single call sorts the entire flattened batch. Calling
+`morton_order` inside `jax.vmap` sorts each mapped slice independently.
+Consume a stack of such orders under the same mapping. To share one order
+across slices, close over it in the mapped function.
+
 ## Morton keys and stable radix sorting
 
 The LBVH builder computes and sorts centroid keys on the active Warp

@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import Generic, TypeVar, overload
 import jax
 from jax.typing import ArrayLike
+from sengi.jax.ffi import QueryOrder
 from sengi.util.precision import Arithmetic, FP32
 from sengi.warp.contracts import DevicePrimitiveSpec, PrimitiveSpec, WarpFunction
 from sengi.warp.launch import BoundQuery
@@ -25,7 +26,7 @@ class StarRadiusQuery(BoundQuery, Generic[H, D, ItemT, P, CH, FH, FD, FI]):
     device: WarpFunction[[P, float, DeviceTree, FD], tuple[float, int]]
     silhouette: SilhouetteQuery[H, D, ItemT, P, P, CH, FH, FD, FI]
     def __call__(self, boundary: BoundaryData[H, CH, FH],
-                 points: ArrayLike, cap: ArrayLike) -> tuple[jax.Array, jax.Array]: ...
+                 points: ArrayLike, cap: ArrayLike, *, order: QueryOrder | None = ...) -> tuple[jax.Array, jax.Array]: ...
 
 
 @overload

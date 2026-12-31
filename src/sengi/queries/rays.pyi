@@ -4,6 +4,7 @@ from sengi.bvh.device_tree import DeviceTree
 from typing import Any, Generic, Literal, TypeVar, overload
 import jax
 from jax.typing import ArrayLike
+from sengi.jax.ffi import QueryOrder
 import warp as wp
 from sengi.queries.domain import RayDevicePrimitive, RayIteratorDevicePrimitive, RayIteratorPrimitive, RayPrimitive, RayIteratorOps, SingleRayOps
 from sengi.warp.launch import ArrayQuery
@@ -36,13 +37,17 @@ class RayQuery(ArrayQuery, Generic[H, D, I, P, Mode]):
     exclusion: bool
     device: _RayDevice
     @overload
-    def __call__(self: RayQuery[H, D, I, P, Literal["first"]], data: IndexData[H], origin: ArrayLike, direction: ArrayLike, max_t: ArrayLike = ..., *, min_t: ArrayLike = ..., exclude_face: ArrayLike | None = ..., max_hits: None = ...) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]: ...
+    def __call__(self: RayQuery[H, D, I, P, Literal["first"]], data: IndexData[H], origin: ArrayLike, direction: ArrayLike, max_t: ArrayLike = ..., *, min_t: ArrayLike = ..., exclude_face: ArrayLike | None = ..., max_hits: None = ...,
+                 order: QueryOrder | None = ...) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]: ...
     @overload
-    def __call__(self: RayQuery[H, D, I, P, Literal["any"]], data: IndexData[H], origin: ArrayLike, direction: ArrayLike, max_t: ArrayLike = ..., *, min_t: ArrayLike = ..., exclude_face: ArrayLike | None = ..., max_hits: None = ...) -> tuple[jax.Array, jax.Array]: ...
+    def __call__(self: RayQuery[H, D, I, P, Literal["any"]], data: IndexData[H], origin: ArrayLike, direction: ArrayLike, max_t: ArrayLike = ..., *, min_t: ArrayLike = ..., exclude_face: ArrayLike | None = ..., max_hits: None = ...,
+                 order: QueryOrder | None = ...) -> tuple[jax.Array, jax.Array]: ...
     @overload
-    def __call__(self: RayQuery[H, D, I, P, Literal["count"]], data: IndexData[H], origin: ArrayLike, direction: ArrayLike, max_t: ArrayLike = ..., *, min_t: ArrayLike = ..., exclude_face: ArrayLike | None = ..., max_hits: None = ...) -> tuple[jax.Array, jax.Array]: ...
+    def __call__(self: RayQuery[H, D, I, P, Literal["count"]], data: IndexData[H], origin: ArrayLike, direction: ArrayLike, max_t: ArrayLike = ..., *, min_t: ArrayLike = ..., exclude_face: ArrayLike | None = ..., max_hits: None = ...,
+                 order: QueryOrder | None = ...) -> tuple[jax.Array, jax.Array]: ...
     @overload
-    def __call__(self: RayQuery[H, D, I, P, Literal["all"]], data: IndexData[H], origin: ArrayLike, direction: ArrayLike, max_t: ArrayLike = ..., *, min_t: ArrayLike = ..., exclude_face: ArrayLike | None = ..., max_hits: int) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]: ...
+    def __call__(self: RayQuery[H, D, I, P, Literal["all"]], data: IndexData[H], origin: ArrayLike, direction: ArrayLike, max_t: ArrayLike = ..., *, min_t: ArrayLike = ..., exclude_face: ArrayLike | None = ..., max_hits: int,
+                 order: QueryOrder | None = ...) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]: ...
 
 @overload
 def bind(spec: IndexSpec[RayPrimitive[H, D, I, P]], mode: Literal["first"] = ..., *, arithmetic: Arithmetic = FP32,

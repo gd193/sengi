@@ -6,6 +6,7 @@ from functools import partial
 import jax
 import warp as wp
 
+from sengi.jax.ffi import QueryOrder, flatten_vector_queries
 from sengi.util import morton
 from sengi.util.headers import resolve_native_headers
 from sengi.warp.arrays import validate_device_array
@@ -18,7 +19,7 @@ wp.set_module_options(_SORT_OPTIONS)
 _BOX_THREADS = 128
 _MAX_SORT_COUNT = 2**30 - 1
 # The FFI callback receives the actual execution device from JAX.
-_JAX_CALL_OPTIONS = dict(vmap_method=None, module_preload_mode=wp.JaxModulePreloadMode.NONE)
+_PRELOAD = wp.JaxModulePreloadMode.NONE
 
 
 @dataclass(frozen=True)
@@ -176,11 +177,11 @@ def sort_permutation_device(keys, *, begin_bit=0, end_bit=64):
     return _sort_permutation(keys, begin_bit, end_bit)
 
 
-def _jax_scratch_callable(func):
+def _jax_scratch_callable(func, *, vmap_method=None):
     # CUDA allocation nodes belong to a top-level graph. Let Warp capture
     # callbacks that allocate scratch and let JAX select the execution target.
     def bind(mode):
-        return wp.jax_callable(func, graph_mode=mode, **_JAX_CALL_OPTIONS)
+        return wp.jax_callable(func, graph_mode=mode, vmap_method=vmap_method, module_preload_mode=_PRELOAD)
 
     cpu = bind(wp.JaxCallableGraphMode.JAX)
     cuda = bind(wp.JaxCallableGraphMode.WARP)
@@ -199,6 +200,7 @@ class _MortonCallables:
     bounds: object
     keys: object
     keys_in_box: object
+    order: object
     build_options: wp.ModuleBuildOptions
 
 
@@ -217,12 +219,27 @@ def _bind_jax_morton(space):
                     output: wp.array[wp.uint64]):
         _keys_into(kernels, points, lower, upper, output)
 
+    def order(points: wp.array[Vec], output: wp.array[wp.int32]):
+        keys = wp.empty(points.size, dtype=wp.uint64, device=points.device)
+        _keys_into(kernels, points, None, None, keys)
+        _jax_sort(keys, 0, space.morton_bits, output)
+
     return _MortonCallables(
-        wp.jax_callable(bounds, num_outputs=2, output_dims=(1,), **_JAX_CALL_OPTIONS),
+        wp.jax_callable(bounds, num_outputs=2, output_dims=(1,), vmap_method=None,
+                        module_preload_mode=_PRELOAD),
         _jax_scratch_callable(keys),
         _jax_scratch_callable(keys_in_box),
+        _jax_scratch_callable(order, vmap_method="sequential"),
         kernels.build_options,
     )
+
+
+def morton_order(space, points):
+    """Build a reusable stable order for (..., D) query anchors, with keys private to Warp."""
+    rows, shape = flatten_vector_queries(points, space.dimension)
+    _validate_sort_count(rows.shape[0])
+    indices, = _bind_jax_morton(space).order(rows, output_dims=rows.shape[0])
+    return QueryOrder(indices, shape)
 
 
 def point_bounds(space, points):

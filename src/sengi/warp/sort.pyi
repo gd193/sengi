@@ -1,8 +1,10 @@
 from typing import Any, TypeVar
 
 import jax
+from jax.typing import ArrayLike
 import warp as wp
 
+from sengi.jax.ffi import QueryOrder
 from sengi.warp.contracts import SpaceSpec
 
 PointT = TypeVar("PointT")
@@ -14,6 +16,7 @@ def morton_keys_device(space: SpaceSpec[PointT], points: wp.array[PointT, int],
                        upper: wp.array[PointT, int] | None = ...) -> wp.array[wp.uint64, int]: ...
 def sort_permutation_device(keys: wp.array[wp.uint64, int], *, begin_bit: int = ...,
                             end_bit: int = ...) -> wp.array[wp.int32, int]: ...
+def morton_order(space: SpaceSpec[Any], points: ArrayLike) -> QueryOrder: ...
 def point_bounds(space: SpaceSpec[Any], points: jax.Array) -> tuple[jax.Array, jax.Array]: ...
 def morton_keys(space: SpaceSpec[Any], points: jax.Array, lower: jax.Array | None = ...,
                 upper: jax.Array | None = ...) -> jax.Array: ...

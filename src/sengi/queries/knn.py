@@ -39,10 +39,10 @@ class KnnQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, QueryT
     k: int
     return_points: bool
 
-    def __call__(self, data, queries, max_distance=jnp.inf):
+    def __call__(self, data, queries, max_distance=jnp.inf, *, order=None):
         tree, geometry = data
         queries, cap, shape = prepare_nearest(self.ops, queries, max_distance)
-        return self.launch(tree, geometry, shape, queries, cap,
+        return self.launch(tree, geometry, shape, queries, cap, order=order,
                            output_shapes=((self.k,), (self.k,), (), ()))
 
 

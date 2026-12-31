@@ -86,7 +86,7 @@ class RayQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, ModeT]
     exclusion: bool
 
     def __call__(self, data, origin, direction, max_t=jnp.inf, *,
-                 min_t=0.0, exclude_face=None, max_hits=None):
+                 min_t=0.0, exclude_face=None, max_hits=None, order=None):
         tree, geometry = data
         if exclude_face is not None and not self.exclusion:
             raise ValueError("construct this ray query with exclude=True")
@@ -102,7 +102,7 @@ class RayQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, ModeT]
             shapes = ((max_hits,), (max_hits,), (), ())
         elif max_hits is not None:
             raise ValueError("max_hits requires an all-hit query")
-        result = self.launch(tree, geometry, shape, *args, output_shapes=shapes)
+        result = self.launch(tree, geometry, shape, *args, order=order, output_shapes=shapes)
         if self.mode == "first":
             return result[0], result[1], result[2].astype(jnp.bool_), result[3]
         if self.mode == "any":

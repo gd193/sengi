@@ -3,6 +3,7 @@ from typing import Any, Generic, TypeVar, overload
 
 import jax
 from jax.typing import ArrayLike
+from sengi.jax.ffi import QueryOrder
 
 from sengi.util.precision import Arithmetic, FP32
 from sengi.boundary.data import BoundaryCoreData, SilhouetteData
@@ -34,8 +35,7 @@ class RobinQuery(ArrayQuery, Generic[H, D, ItemT, Q, CH, CD, FH, FD]):
     device: WarpFunction[[Q, float, DeviceTree, D, CD, FD, CoefficientMeta], tuple[float, int]]
     ops: RobinOps[Q, D, ItemT, CD, FD]
     def __call__(self, metadata: RobinData[H, CH, FH],
-                 queries: ArrayLike, cap: ArrayLike = ...
-                 ) -> tuple[jax.Array, jax.Array]: ...
+                 queries: ArrayLike, cap: ArrayLike = ..., *, order: QueryOrder | None = ...) -> tuple[jax.Array, jax.Array]: ...
 
 
 @overload

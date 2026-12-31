@@ -61,13 +61,13 @@ class RegionPrimitive(PrimitiveSpec[H, D, I, P], RegionDevicePrimitive[D, I, P],
 @dataclass(frozen=True)
 class RegionQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, PointT]):
     mode: str
-    def __call__(self, data, lower, upper):
+    def __call__(self, data, lower, upper, *, order=None):
         tree, geometry = data
         lower, shape = flatten_vector_queries(lower, self.primitive.space.dimension)
         upper, other = flatten_vector_queries(upper, self.primitive.space.dimension)
         if shape != other:
             raise ValueError("box lower and upper batch shapes must match")
-        result, status = self.launch(tree, geometry, shape, lower, upper)
+        result, status = self.launch(tree, geometry, shape, lower, upper, order=order)
         if self.mode == "any":
             result = result.astype(bool)
         return result, status

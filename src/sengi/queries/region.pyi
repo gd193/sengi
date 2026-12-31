@@ -5,6 +5,7 @@ from typing import Any, Generic, Literal, Protocol, TypeVar, overload, runtime_c
 import jax
 import warp as wp
 from jax.typing import ArrayLike
+from sengi.jax.ffi import QueryOrder
 
 from sengi.util.precision import Arithmetic, FP32
 from sengi.util.headers import NativeHeaders
@@ -53,7 +54,7 @@ class RegionQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, PointT]):
     mode: str
     device: WarpFunction[[PointT, PointT, DeviceTree, DeviceDataT], tuple[int, int]]
     def __call__(self, data: IndexData[HostDataT], lower: ArrayLike,
-                 upper: ArrayLike) -> tuple[jax.Array, jax.Array]: ...
+                 upper: ArrayLike, *, order: QueryOrder | None = ...) -> tuple[jax.Array, jax.Array]: ...
 
 
 @overload

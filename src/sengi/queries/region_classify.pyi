@@ -4,6 +4,7 @@ from typing import Any, Generic, Protocol, TypeVar, overload
 
 import jax
 from jax.typing import ArrayLike
+from sengi.jax.ffi import QueryOrder
 
 from sengi.util.precision import Arithmetic, FP32
 from sengi.warp.contracts import DevicePrimitiveSpec, PrimitiveSpec, WarpFunction
@@ -27,7 +28,7 @@ HostMetaT = TypeVar("HostMetaT")
 class RegionClassifyQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, PointT, HostMetaT, MetaT]):
     device: WarpFunction[[PointT, PointT, DeviceTree, DeviceDataT, MetaT], tuple[int, int]]
     def __call__(self, boundary: BoundaryData[HostDataT, HostMetaT, Any],
-                 lower: ArrayLike, upper: ArrayLike) -> tuple[jax.Array, jax.Array]: ...
+                 lower: ArrayLike, upper: ArrayLike, *, order: QueryOrder | None = ...) -> tuple[jax.Array, jax.Array]: ...
 
 
 class RegionClassificationDevicePrimitive(

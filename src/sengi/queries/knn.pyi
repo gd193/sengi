@@ -4,6 +4,7 @@ from sengi.bvh.device_tree import DeviceTree
 from typing import Any, Generic, Literal, TypeVar, overload
 import jax
 from jax.typing import ArrayLike
+from sengi.jax.ffi import QueryOrder
 import warp as wp
 from sengi.warp.launch import ArrayQuery, BoundQuery
 from sengi.metrics.nearest import (
@@ -31,7 +32,7 @@ class KnnQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, QueryT
     return_points: bool
     ops: MetricOps[QueryT, DeviceDataT, ItemT, Any, PointT]
     def __call__(self, data: IndexData[HostDataT], queries: ArrayLike,
-                 max_distance: ArrayLike = ...) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]: ...
+                 max_distance: ArrayLike = ..., *, order: QueryOrder | None = ...) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]: ...
 
 class SelectedKnnQuery(BoundQuery,
                        Generic[HostDataT, DeviceDataT, ItemT, PointT, QueryT, ResultT]):

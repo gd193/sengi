@@ -77,6 +77,7 @@ def payloads(tree: TreeData, array: jax.Array, wrong: OtherData) -> None:
     ray(bvh.IndexData(tree, wrong), array, array)  # expect: reportArgumentType
     overlap = bind_overlap(bvh.IndexSpec(ExternalPoints()))
     overlap(bvh.IndexData(tree, wrong), array, array)  # expect: reportArgumentType
+    overlap(bvh.IndexData(tree, ExternalArrays(array)), array, array, order=array)  # expect: reportArgumentType
 
 
 @warp_func

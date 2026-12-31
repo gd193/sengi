@@ -30,8 +30,8 @@ FI = TypeVar("FI")
 class StarRadiusQuery(BoundQuery, Generic[H, D, ItemT, P, CH, FH, FD, FI]):
     silhouette: object
 
-    def __call__(self, boundary, points, cap):
-        _, distance, _, status = self.silhouette(boundary, points, cap)
+    def __call__(self, boundary, points, cap, *, order=None):
+        _, distance, _, status = self.silhouette(boundary, points, cap, order=order)
         cap = jnp.asarray(cap, jnp.float32)
         valid = (status >= 0) & (cap >= 0.0) & ~jnp.isnan(cap)
         return (jnp.where(valid, jnp.minimum(cap, distance), jnp.nan),

@@ -33,12 +33,12 @@ class ClassifyQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, ItemT, PointT, H
     policy: object
     metadata_host_type: type | None
 
-    def __call__(self, boundary, points):
+    def __call__(self, boundary, points, *, order=None):
         if self.metadata_host_type is not None and not isinstance(boundary.core, self.metadata_host_type):
             raise TypeError(f"boundary core must be an instance of {self.metadata_host_type.__name__}")
         tree, geometry = boundary.data
         queries, shape = flatten_vector_queries(points, self.primitive.space.dimension)
-        return self.launch(tree, geometry, shape, queries, metadata=(boundary.core,))
+        return self.launch(tree, geometry, shape, queries, order=order, metadata=(boundary.core,))
 
 
 def bind(spec, policy=None, *, arithmetic: Arithmetic = FP32, metadata_host_type=None, stack_capacity=STACK_CAPACITY, block_dim=128):

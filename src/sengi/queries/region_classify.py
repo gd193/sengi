@@ -46,7 +46,7 @@ class RegionClassificationPrimitive(
 class RegionClassifyQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, PointT, HostMetaT, MetaT]):
     metadata_host_type: type | None
 
-    def __call__(self, boundary, lower, upper):
+    def __call__(self, boundary, lower, upper, *, order=None):
         if self.metadata_host_type is not None and not isinstance(boundary.core, self.metadata_host_type):
             raise TypeError(f"boundary core must be an instance of {self.metadata_host_type.__name__}")
         tree, geometry = boundary.data
@@ -54,7 +54,7 @@ class RegionClassifyQuery(ArrayQuery, Generic[HostDataT, DeviceDataT, PointT, Ho
         upper, other = flatten_vector_queries(upper, self.primitive.space.dimension)
         if shape != other:
             raise ValueError("box lower and upper batch shapes must match")
-        return self.launch(tree, geometry, shape, lower, upper,
+        return self.launch(tree, geometry, shape, lower, upper, order=order,
                            metadata=(boundary.core,))
 
 

@@ -250,3 +250,22 @@ def test_invalid_arguments(space, device):
     points = wp.empty(0, dtype=space.point_type, device=device)
     with pytest.raises(ValueError, match="both lower and upper"):
         sort.morton_keys_device(space, points, lower=points)
+
+
+def test_morton_order_stable_flattened_and_vmapped(space):
+    points = np.zeros((2, 3, space.dimension), np.float32)
+    points[..., 0] = [[3, 1, 1], [2, 5, 0]]
+    make_order = partial(sort.morton_order, space)
+    with jax.enable_x64(False):
+        order = jax.jit(make_order)(points)
+        assert order.batch_shape == (2, 3)
+        assert order.indices.dtype == np.int32
+        np.testing.assert_array_equal(order.indices, [5, 1, 2, 3, 0, 4])
+        local = jax.jit(jax.vmap(make_order))(points)
+        np.testing.assert_array_equal(local.indices, [[1, 2, 0], [2, 0, 1]])
+        assert make_order(points[:0]).indices.shape == (0,)
+        assert make_order(points[0, 0]).batch_shape == ()
+    with pytest.raises(ValueError, match="expected query shape"):
+        make_order(points[..., :1])
+    with pytest.raises(ValueError, match="at most"):
+        jax.eval_shape(make_order, jax.ShapeDtypeStruct((2**20, 2**10, space.dimension), np.float32))

@@ -1,11 +1,36 @@
 """JAX FFI; vmap batches queries while sharing BVH arrays."""
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from functools import lru_cache
 
 import jax
 import jax.numpy as jnp
 from jax.typing import ArrayLike
+
+
+@jax.tree_util.register_dataclass
+@dataclass(frozen=True)
+class QueryOrder:
+    """A permutation of flattened query rows, produced by morton_order.
+
+    indices maps execution rows to original rows. Keep the logical batch
+    shape static so a stack of vmapped orders cannot act as one global sort.
+    """
+
+    indices: jax.Array
+    batch_shape: tuple[int, ...] = field(metadata={"static": True})
+
+    def gather(self, shape, args):
+        if self.batch_shape != shape or self.indices.shape != (args[0].shape[0],):
+            raise ValueError("order must match the query batch shape")
+        if self.indices.dtype != jnp.int32:
+            raise TypeError("order indices must be int32")
+        return tuple(jnp.take(arg, self.indices, axis=0, mode="clip") for arg in args)
+
+    def restore(self, outputs):
+        return tuple(jnp.empty_like(out).at[self.indices].set(out, unique_indices=True)
+                     for out in outputs)
 
 
 def flatten_vector_queries(x: ArrayLike, dimension: int) -> tuple[jax.Array, tuple[int, ...]]:
