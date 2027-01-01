@@ -85,7 +85,7 @@ struct NativeGraphResources {
 
 template <class Query>
 KernelTiming timeResidentQuery(
-    const Fixture &fixture, bool sparseWrites, fcpw::GPUContext &context,
+    const Fixture &fixture, const NativeCase &item, bool sparseWrites, fcpw::GPUContext &context,
     const fcpw::ComputeShader &shader, const Query &query,
     const std::function<void(const fcpw::ComputeShader &, const fcpw::ShaderCursor &)> &bindBvh,
     uint32_t groups, std::vector<fcpw::GPUInteraction> &result) {
@@ -170,7 +170,16 @@ KernelTiming timeResidentQuery(
                 order.input(ptr(query.randNums), sizeof(fcpw::float3));
             if constexpr (requires { query.flipNormalOrientation; })
                 order.input(ptr(query.flipNormalOrientation), 4);
-            order.output(ptr(query.interactions), sizeof(GPUInteraction));
+            auto hits = ptr(query.interactions);
+            if (item.mode == "closest_point") {
+                constexpr int stride = sizeof(GPUInteraction) / sizeof(unsigned);
+                order.closestPoint(hits + offsetof(GPUInteraction, p) / sizeof(unsigned),
+                                   hits + offsetof(GPUInteraction, d) / sizeof(unsigned),
+                                   hits + offsetof(GPUInteraction, index) / sizeof(unsigned),
+                                   stride, stride);
+            } else {
+                order.output(hits, sizeof(GPUInteraction));
+            }
             timing.samples_ms = order.measure(stream, fixture, [&] {
                 if (sparseWrites)
                     initializeInteractions(ptr(query.interactions), query.nQueries, stream);
@@ -181,6 +190,8 @@ KernelTiming timeResidentQuery(
                     params.sharedMemBytes, stream, params.kernelParams, params.extra),
                     "launch captured FCPW kernel");
             });
+            if (item.mode == "closest_point")
+                order.saveStatus(item.prefix);
         } else {
             cudaCheck(driver().cuGraphCreate_fn(&native_graph.kernels, 0), "create kernel-only graph");
             CUgraphNode previous = nullptr;

@@ -57,7 +57,7 @@ def bind_kernel(kernel, parameters, inputs, size, device, block_dim, shapes=None
     return Launch(kernel, resident, outputs, size, device, block_dim)
 
 
-def measure(launch, options, *, order="original", input_names=(), estimate_launches=False, record_clocks=False):
+def measure(launch, options, *, order="original", input_rows=None, estimate_launches=False, record_clocks=False):
     device = launch.device
     if not device.is_cuda:
         raise ValueError("resident query timing requires a CUDA GPU")
@@ -65,7 +65,7 @@ def measure(launch, options, *, order="original", input_names=(), estimate_launc
     with wp.ScopedDevice(device):
         if order != "original":
             from benchmarks.morton_order import ordered_launch
-            launch = ordered_launch(launch, input_names, order)
+            launch = ordered_launch(launch, input_rows, order)
         if options.repeats == 0:
             launch()
             if order == "presorted":

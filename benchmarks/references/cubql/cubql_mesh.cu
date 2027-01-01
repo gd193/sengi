@@ -156,15 +156,16 @@ void bench(const Fixture &fixture, const std::string &path, Inputs in, Outputs o
         batch.input(in.excluded);
         if constexpr (mode != first_hit && mode != closest_point && mode != knn)
             batch.output(out.value);
-        if constexpr (mode == first_hit || mode == closest_point || mode == knn ||
-                      mode == all_hits) {
+        if constexpr (mode == first_hit || mode == knn || mode == all_hits) {
             int width = 4 * (mode == knn ? 4 : mode == all_hits ? in.max_hits : 1);
             batch.output(out.ids, width);
             batch.output(out.dist, width);
         }
         if constexpr (mode == closest_point)
-            batch.output(out.points);
+            batch.closestPoint(out.points, out.dist, out.ids, 3, 1);
         writeSamples(path, batch.measure(stream, fixture, launch));
+        if constexpr (mode == closest_point)
+            batch.saveStatus(path);
     } else {
         measure(launch, fixture, stream, path);
     }

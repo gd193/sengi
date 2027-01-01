@@ -94,3 +94,10 @@ writes `.bin` interaction records with float32 point (three), normal (three),
 UV (two) and distance (one), followed by an int32 primitive ID. Each file has
 one row per case query. The adapter checks the expected output shape before
 publishing the normalized arrays.
+
+For Morton closest point, cuBQL and FCPW also write a required int32
+`.status` column. The timed GPU restoration writes that column and the
+point, distance and ID, including zero point and infinite distance on misses.
+Only those three interaction fields are restored in FCPW's `.bin` for this
+query. Its unused normal and UV fields have no defined row order. Rebuild
+the mesh binaries after changes to the shared Morton code.

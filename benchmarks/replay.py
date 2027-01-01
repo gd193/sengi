@@ -65,9 +65,11 @@ def packed_outputs(case, saved):
     return selected, status
 
 
-def compare_launch(case, launch, saved):
+def compare_launch(job, launch, saved):
+    case = job.case
     n = case.batch_size
-    ordered = ordered_launch(launch, CATALOG[case.query].inputs, "morton")
+    rows = {name: job.inputs[name] for name in CATALOG[case.query].inputs}
+    ordered = ordered_launch(launch, rows, "morton")
     # Restoration writes separate buffers. Run original last because the
     # sorted query uses the original output buffers as scratch.
     ordered()
@@ -152,9 +154,7 @@ def select(root, sweep, queries):
 
 def check_case(root, job, launch, anchor):
     saved = load_arrays(root, anchor["output_sha256"])
-    order_count, changed, order_example, example = compare_launch(
-        job.case, launch, saved
-    )
+    order_count, changed, order_example, example = compare_launch(job, launch, saved)
     if order_count:
         return (
             "failed",

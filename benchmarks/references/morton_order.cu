@@ -67,6 +67,52 @@ __global__ void reorder(const unsigned *a, unsigned *b, int width, int n, const 
             b[dst * width + k] = a[src * width + k];
     }
 }
+// Inspect the resident input once before graph capture. Integer comparison
+// distinguishes signed zeros and preserves NaN payloads.
+__global__ void detectVariation(const unsigned *data, int width, int n, int *varying) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    bool different = false;
+    if (i < n)
+        for (int k = 0; k < width; ++k)
+            different |= data[i * width + k] != data[k];
+    if (__syncthreads_or(different) && !threadIdx.x)
+        atomicExch(varying, 1);
+}
+
+struct Closest {
+    unsigned *points, *distance, *ids;
+    int pointStride, scalarStride;
+    int *status;
+    uint4 *packed;
+};
+
+__global__ void scatterClosest(Closest c, int n, const int *ix) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n)
+        return;
+    int j = ix[i];
+    auto p = c.points + i * c.pointStride;
+    unsigned id = c.ids[i * c.scalarStride];
+    bool found = int(id) >= 0;
+    c.packed[2 * j] = found ? make_uint4(p[0], p[1], p[2], c.distance[i * c.scalarStride])
+                            : make_uint4(0, 0, 0, __float_as_uint(INFINITY));
+    c.packed[2 * j + 1] = make_uint4(id, found, 0, 0);
+}
+
+__global__ void unpackClosest(Closest c, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n)
+        return;
+    uint4 point = c.packed[2 * i], hit = c.packed[2 * i + 1];
+    auto p = c.points + i * c.pointStride;
+    p[0] = point.x;
+    p[1] = point.y;
+    p[2] = point.z;
+    c.distance[i * c.scalarStride] = point.w;
+    c.ids[i * c.scalarStride] = hit.x;
+    c.status[i] = hit.y;
+}
+
 struct Field {
     unsigned *bound, *workspace;
     int width;
@@ -79,6 +125,7 @@ struct MortonBatch::Storage {
     size_t scratchBytes = 0;
     void *scratch = nullptr;
     std::vector<Field> inputs, outputs;
+    Closest closest{};
 };
 template <class T> static void allocate(T *&pointer, size_t count) {
     check(cudaMalloc(&pointer, count * sizeof(T)));
@@ -104,21 +151,48 @@ void MortonBatch::addField(void *pointer, int bytes, bool output) {
     if (bytes <= 0 || bytes % sizeof(unsigned))
         throw std::invalid_argument("expected whole words per query row");
     Field field{static_cast<unsigned *>(pointer), nullptr, bytes / int(sizeof(unsigned))};
-    allocate(field.workspace, size_t(s.count) * field.width);
+    if (output)
+        allocate(field.workspace, size_t(s.count) * field.width);
     (output ? s.outputs : s.inputs).push_back(field);
+}
+
+void MortonBatch::closestPoint(void *points, void *distance, void *ids, int pointStride,
+                               int scalarStride) {
+    auto &s = *storage;
+    s.closest = {static_cast<unsigned *>(points), static_cast<unsigned *>(distance),
+                 static_cast<unsigned *>(ids), pointStride, scalarStride, nullptr, nullptr};
+    allocate(s.closest.status, s.count);
+    allocate(s.closest.packed, size_t(s.count) * 2);
+}
+
+void MortonBatch::saveStatus(const std::string &prefix) const {
+    save(prefix + ".status", storage->closest.status, storage->count);
 }
 
 std::vector<double> MortonBatch::measure(cudaStream_t stream, const Fixture &fixture,
                                           const std::function<void()> &query, Timing timing) {
     auto &s = *storage;
-    for (auto f : s.inputs)
-        check(cudaMemcpyAsync(f.workspace, f.bound, size_t(s.count) * f.width * sizeof(unsigned),
-                              cudaMemcpyDeviceToDevice, stream));
-    auto first = s.inputs.at(0);
-    auto lower = reinterpret_cast<const float *>(first.workspace);
-    auto upper =
-        useBoxCenters ? reinterpret_cast<const float *>(s.inputs.at(1).workspace) : nullptr;
     const int blocks = (s.count + 255) / 256;
+    // The sort hasn't started yet, so its permutation buffer is available.
+    for (auto &f : s.inputs) {
+        int varying;
+        check(cudaMemsetAsync(s.permutation, 0, sizeof(int), stream));
+        detectVariation<<<blocks, 256, 0, stream>>>(f.bound, f.width, s.count, s.permutation);
+        check(cudaMemcpyAsync(&varying, s.permutation, sizeof(int), cudaMemcpyDeviceToHost, stream));
+        check(cudaStreamSynchronize(stream));
+        if (!varying)
+            continue;
+        size_t words = size_t(s.count) * f.width;
+        allocate(f.workspace, words);
+        check(cudaMemcpyAsync(f.workspace, f.bound, words * sizeof(unsigned),
+                              cudaMemcpyDeviceToDevice, stream));
+    }
+    auto first = s.inputs.at(0);
+    auto anchor = [](Field f) {
+        return reinterpret_cast<const float *>(f.workspace ? f.workspace : f.bound);
+    };
+    auto lower = anchor(first);
+    auto upper = useBoxCenters ? anchor(s.inputs.at(1)) : nullptr;
     auto pipeline = [&] {
         bounds<<<s.blocks, 256, 0, stream>>>(lower, upper, first.width, s.count, s.boxes);
         makeScale<<<1, 256, 0, stream>>>(s.boxes, s.blocks, s.normalization);
@@ -126,10 +200,17 @@ std::vector<double> MortonBatch::measure(cudaStream_t stream, const Fixture &fix
                                            s.keys, s.sequence);
         check(cub::DeviceRadixSort::SortPairs(s.scratch, s.scratchBytes, s.keys, s.sortedKeys,
                                            s.sequence, s.permutation, s.count, 0, 63, stream));
-        for (auto f : s.inputs)
+        for (auto f : s.inputs) {
+            if (!f.workspace)
+                continue;
             reorder<false>
                 <<<blocks, 256, 0, stream>>>(f.workspace, f.bound, f.width, s.count, s.permutation);
+        }
         query();
+        if (s.closest.packed) {
+            scatterClosest<<<blocks, 256, 0, stream>>>(s.closest, s.count, s.permutation);
+            unpackClosest<<<blocks, 256, 0, stream>>>(s.closest, s.count);
+        }
         for (auto f : s.outputs)
             reorder<true>
                 <<<blocks, 256, 0, stream>>>(f.bound, f.workspace, f.width, s.count, s.permutation);
@@ -146,6 +227,8 @@ std::vector<double> MortonBatch::measure(cudaStream_t stream, const Fixture &fix
 
 MortonBatch::~MortonBatch() {
     auto &s = *storage;
+    cudaFree(s.closest.status);
+    cudaFree(s.closest.packed);
     for (auto f : s.inputs)
         cudaFree(f.workspace);
     for (auto f : s.outputs)

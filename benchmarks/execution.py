@@ -22,7 +22,7 @@ class Job:
 
 TIMING_SCOPES = {
     "original": "resident kernel",
-    "morton": "resident Morton sort, gather, query and scatter",
+    "morton": "resident Morton sort, varying input gather, query and output restoration",
     "presorted": "resident kernel on Morton-ordered inputs",
 }
 

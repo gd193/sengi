@@ -316,7 +316,7 @@ timing interval. Use separate output directories for different orders.
 
 | Order | Timed GPU work | Role |
 | --- | --- | --- |
-| `morton` | Bounds, keys, stable radix sort, input gather, query and output scatter | Primary for `mesh` and `boundary` mesh sweeps |
+| `morton` | Bounds, keys, stable radix sort, varying input gather, query and output restoration | Primary for `mesh` and `boundary` mesh sweeps |
 | `original` | Query on the supplied input rows | Regression check and default for other suites except `baseline` |
 | `presorted` | Query on a batch sorted once before timing | Sengi and Warp diagnostic only |
 
@@ -325,6 +325,20 @@ results in original row order. BVH construction, host transfers and fixture
 preparation are outside the timing interval. The BVH builder is independent
 of query ordering. The benchmark supports Morton order on Euclidean triangle
 mesh workloads. Raw samples are stored in the run's result records.
+
+During preparation each adapter checks which resident input arrays have
+bitwise identical rows. Those arrays keep their original bindings. A mixed
+array always follows the permutation, including caps that differ in just
+one row. Packed native inputs such as FCPW bounding spheres move as a unit.
+
+Morton closest-point timing includes point, distance, original primitive ID
+and status in caller order for Sengi, Warp, cuBQL and FCPW. The GPU scatters
+each complete result into one aligned 32-byte row, then unpacks adjacent
+rows into the output buffers. Both kernels are timed. Native adapters also
+produce status and normalize misses on the GPU during restoration. Earlier
+Morton timings used a different scope and require fresh measurements for
+comparisons. Original-order timings and Sengi replay snapshots retain their
+existing semantics.
 
 The presorted diagnostic uses Sengi's public `morton_order` on GPU and
 restores rows after the timed launches. For end-to-end measurement, the

@@ -298,10 +298,9 @@ def _decode(name, geometry, job, prefix):
             ],
         )
         ids = hit["id"]
-        found = ids >= 0
         distance = hit["distance"]
         if mode == "any_hit":
-            value = found.astype(np.int32)
+            value = (ids >= 0).astype(np.int32)
             return {"value": value, "status": value}
         if mode == "star_radius":
             return {"distance": distance, "status": one}
@@ -311,13 +310,21 @@ def _decode(name, geometry, job, prefix):
                 "normal": hit["normal"][:, :dimension],
                 "pdf": distance,
                 "id": ids,
-                "status": found.astype(np.int32),
+                "status": (ids >= 0).astype(np.int32),
             }
     if mode in ("closest_point", "closest_silhouette", "first_hit"):
         if name != "fcpw":
             ids = load(".ids", "<i4")
-            found = ids >= 0
             distance = load(".dist")
+        if mode == "closest_point" and job.case.order == "morton":
+            # Both mesh adapters materialize the complete answer on device.
+            return {
+                "point": hit["point"] if name == "fcpw" else load(".points", width=3),
+                "distance": distance,
+                "id": ids,
+                "status": load(".status", "<i4"),
+            }
+        found = ids >= 0
         result = {
             "id": ids,
             "distance": np.where(

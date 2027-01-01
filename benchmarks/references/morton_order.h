@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <string>
 #include <vector>
 
 struct CUstream_st;
@@ -23,6 +24,10 @@ class MortonBatch {
         if (pointer)
             addField(pointer, rowBytes, true);
     }
+    // Strides are in 32-bit words. Both columnar and interleaved results
+    // receive normalized misses and an explicit, timed status column.
+    void closestPoint(void *points, void *distance, void *ids, int pointStride, int scalarStride);
+    void saveStatus(const std::string &prefix) const;
     enum class Timing { Graph, Stream };
     std::vector<double> measure(CUstream_st *stream, const Fixture &fixture,
                                 const std::function<void()> &query, Timing timing = Timing::Graph);

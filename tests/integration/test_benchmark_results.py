@@ -381,6 +381,63 @@ def test_order_selection_and_diagnostic_coverage(capsys):
         assert exc.value.code == 2
 
 
+@pytest.mark.parametrize("widths", [(3, 1, 1, 1), (2, 1), (4, 4, 1, 1)])
+def test_morton_moves_only_varying_inputs_and_restores_raw_words(widths):
+    from benchmarks.morton_order import ordered_launch
+    from benchmarks.timing import Launch
+
+    # Exercise row transport only, without computing any benchmark answers.
+    rows = {
+        "origins": np.arange(9, dtype=np.float32).reshape(3, 3),
+        "directions": np.ones((3, 3), dtype=np.float32),
+        "min_t": np.array([0., -0., 0.], dtype=np.float32),
+        "max_t": np.full(3, np.inf, dtype=np.float32),
+        "excluded": np.full(3, -1, dtype=np.int32),
+    }
+    inputs = [wp.array(a, device="cpu") for a in rows.values()]
+    payloads = [
+        np.arange(3 * w, dtype=np.uint32).reshape(3, w) + np.uint32(0xffc00001 + k)
+        for k, w in enumerate(widths)
+    ]
+    outputs = [wp.array(a, device="cpu") for a in payloads]
+    query = Launch(None, inputs, outputs, 3, wp.get_device("cpu"), 64)
+    ordered = ordered_launch(query, rows, "morton")
+    assert len(ordered.inputs) == 2
+    for k in (1, 3, 4):
+        assert ordered.query.inputs[k] is inputs[k]
+    permutation = np.array([2, 0, 1], dtype=np.int32)
+    ids = wp.array(permutation, device="cpu")
+    ordered.gather(ids)
+    ordered.restore(ids)
+    for source, target in zip(rows.values(), ordered.query.inputs, strict=True):
+        np.testing.assert_array_equal(target.numpy().view(np.uint32), source[permutation].view(np.uint32))
+    for source, target in zip(payloads, ordered.outputs, strict=True):
+        np.testing.assert_array_equal(target.numpy()[permutation], source)
+
+
+@pytest.mark.parametrize("adapter", ["cubql", "fcpw"])
+def test_morton_closest_requires_device_status(tmp_path, adapter):
+    from benchmarks.adapters.native import _decode
+    from benchmarks.assets import Geometry
+    from benchmarks.cases import Case
+    from benchmarks.execution import Job
+
+    geometry = Geometry("sphere", "small", "triangles", {})
+    job = Job(Case("closest_point", "sphere", "small", batch_size=1, order="morton"), {}, "mesh")
+    prefix = tmp_path / "mesh"
+    if adapter == "fcpw":
+        np.zeros(10, np.uint32).tofile(prefix.with_suffix(".bin"))
+    else:
+        for suffix, size in ((".ids", 1), (".dist", 1), (".points", 3)):
+            np.zeros(size, np.uint32).tofile(prefix.with_suffix(suffix))
+    with pytest.raises(FileNotFoundError):
+        _decode(adapter, geometry, job, prefix)
+    # Keep even an inconsistent status visible to the validator.
+    np.array([-1], np.int32).tofile(prefix.with_suffix(".status"))
+    result = _decode(adapter, geometry, job, prefix)
+    assert result["id"][0] == 0 and result["status"][0] == -1
+
+
 def test_native_fixture_uses_one_order_per_group(tmp_path):
     from dataclasses import replace
 

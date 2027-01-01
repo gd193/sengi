@@ -517,7 +517,8 @@ def execute(geometry, jobs, options, *, launches=None, record_clocks=False, case
         count = options.launches if launches is None else launches.get(job.key)
         arrays, samples, timing = measure(
             launch, replace(options, launches=count or options.launches),
-            order=case.order, input_names=CATALOG[case.query].inputs,
+            order=case.order,
+            input_rows={name: job.inputs[name] for name in CATALOG[case.query].inputs},
             estimate_launches=count is None, record_clocks=record_clocks,
         )
         outputs = decode_outputs(case, arrays)

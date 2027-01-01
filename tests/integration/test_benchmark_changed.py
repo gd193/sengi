@@ -457,6 +457,9 @@ def test_changed_requires_matched_query_timing_scopes():
     }
     with pytest.raises(ValueError, match="timing scope"):
         sample_record([1.0], metadata, "original", 1)
+    legacy = dict(metadata, timing_scope="resident Morton sort, gather, query and scatter")
+    with pytest.raises(ValueError, match="timing scope"):
+        sample_record([1.0], legacy, "morton", 1)
     valid = sample_record([1.0], metadata, "morton", 1)
     run = dict(valid, checks={"warp": {"status": "pass"}}, validation="identical")
     base = dict(
