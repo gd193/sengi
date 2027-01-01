@@ -19,8 +19,8 @@ _active = ContextVar("benchmark_budget", default=None)
 
 
 def default_output(suite):
-    if suite == "correctness":
-        return work_root() / "snapshots" / "fp32"
+    if suite == "replay":
+        return work_root() / "snapshots" / "sengi"
     return (
         work_root() / "runs" / suite / datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
     )

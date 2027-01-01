@@ -86,7 +86,7 @@ def _check(
     failure[i] = code
 
 
-def _knn_score_kernel(query):
+def triangle_score_kernel(query):
     """Use one configured kernel for all chunks of a disputed batch."""
     from sengi.warp.device import configure_query_kernel
 
@@ -104,8 +104,8 @@ def _knn_score_kernel(query):
     return configure_query_kernel(evaluate, query)
 
 
-def _knn_scores(evaluate, primitive, geometry, points, ids, device):
-    """Re-evaluate disputed FP32 triangle slots in the query's score domain."""
+def triangle_scores(evaluate, primitive, geometry, points, ids, device):
+    """Re-evaluate selected triangle slots in the query's score domain."""
     import jax
 
     from sengi.warp.contracts import struct_fields
@@ -138,12 +138,12 @@ def check_knn_order(case, geometry, inputs, out, ok, ordered, details):
     if not device.is_cuda:
         raise ValueError("kNN score checks require CUDA")
     primitive = PRIMITIVES[geometry.primitive]
-    evaluate = _knn_score_kernel(bound_query(case, bvh.IndexSpec(primitive)))
+    evaluate = triangle_score_kernel(bound_query(case, bvh.IndexSpec(primitive)))
     for start in range(0, len(rows), 4096):
         group = rows[start:start + 4096]
         row, col = np.nonzero(ids[group] >= 0)
         slots = group[row], col
-        score, replay = _knn_scores(
+        score, replay = triangle_scores(
             evaluate, primitive, geometry, inputs["points"][slots[0]], ids[slots], device
         )
         scores = np.full((len(group), ids.shape[1]), np.inf, np.float32)

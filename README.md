@@ -87,12 +87,16 @@ Build and install with conda tooling from the repository root.
 ```sh
 mamba create -n spatial-build -c conda-forge rattler-build
 mamba run -n spatial-build rattler-build build --recipe recipe/recipe.yaml -c conda-forge --output-dir "$PWD/output"
-mamba create -n spatial-dev -c "file://$PWD/output" -c conda-forge python=3.14 sengi=0.5.1 jax=0.10.2 warp-lang=1.18.0 pytest scipy trimesh
+mamba create -n spatial-dev -c "file://$PWD/output" -c conda-forge python=3.14 sengi=0.5.1 jax=0.10.2 warp-lang=1.18.0 pytest scipy trimesh cgal-cpp libboost-headers gmp mpfr
 mamba run -n spatial-dev python -m pytest tests
 ```
 
 For source development, set `PYTHONPATH="$PWD/src"` when running tests in that
 environment. Omit it to exercise the installed package and bundled native
 headers.
+
+The [geometry tests](docs/correctness.md) check both FP32 and CFP32 against
+CGAL and analytic references. Run `python -m tests.correctness --contacts-only`
+for the two reduced precision cases. CGAL is a test dependency.
 
 The [query comparison suite](docs/benchmark_suite.md) measures Sengi and independent GPU references on common mesh, point and segment fixtures. The [mesh catalog](asset/README.md) includes four closed meshes at six matched sizes up to 1,310,720 triangles.

@@ -175,7 +175,7 @@ SUITES["baseline"] = tuple(
     for block in SUITES[name]
 )
 
-CORRECTNESS_SWEEPS = {
+REPLAY_SWEEPS = {
     "fast": {"geometry": ("bunny", "armadillo"), "size": ("medium",)},
     "slow": {
         "geometry": TRIANGLE_BASELINE,
@@ -183,8 +183,8 @@ CORRECTNESS_SWEEPS = {
     },
 }
 # The fast replay is a subset of the same original-order GPU recording.
-SUITES["correctness"] = tuple(
-    dict(block, **CORRECTNESS_SWEEPS["slow"], batch_size=(8192,))
+SUITES["replay"] = tuple(
+    dict(block, **REPLAY_SWEEPS["slow"], batch_size=(8192,))
     for block in SUITES["mesh"]
 )
 

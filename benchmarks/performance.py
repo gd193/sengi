@@ -1,4 +1,4 @@
-"""Publish resumable performance runs and original-order correctness snapshots."""
+"""Publish resumable performance runs and original-order replay snapshots."""
 
 from __future__ import annotations
 
@@ -224,12 +224,9 @@ def execute_group(
             if old is None:
                 pending[cid] = item
             elif cid not in anchor and old["status"] == "unchecked":
-                if snapshot:
-                    answers = load_arrays(root, old["output_sha256"])
-                else:
-                    answers = runner.reproduce(
-                        name, geometry, batches[cid][0], options, old
-                    )
+                answers = runner.reproduce(
+                    name, geometry, batches[cid][0], options, old
+                )
                 anchor[cid] = (name, answers)
         if not pending:
             continue
@@ -272,8 +269,6 @@ def execute_group(
 
 
 def run(args, jobs, hardware):
-    if selected_suite(args) == "correctness" and args.arithmetic != "fp32":
-        raise ValueError("correctness snapshots require fp32")
     root = args.output.resolve()
     root.mkdir(parents=True, exist_ok=True)
     options = Timing(
@@ -289,23 +284,23 @@ def run(args, jobs, hardware):
         args.arithmetic,
     )
     options.report(row[0] for row in jobs.values())
-    snapshot = selected_suite(args) == "correctness"
+    snapshot = selected_suite(args) == "replay"
     limit = SNAPSHOT_LIMIT if snapshot else BASELINE_LIMIT
     if snapshot and (
         args.count and args.count != [8192] or args.seed or args.params or args.workload
     ):
         raise ValueError(
-            "correctness snapshots require the canonical 8192-query workload"
+            "replay snapshots require the canonical 8192-query workload"
         )
     if snapshot:
         from benchmarks.planner import canonical_plan
 
-        canonical = canonical_plan("correctness")
+        canonical = canonical_plan("replay")
         if any(
             cid not in canonical or row[:3] != canonical[cid][:3]
             for cid, row in jobs.items()
         ):
-            raise ValueError("the selection is outside the canonical FP32 snapshot")
+            raise ValueError("the selection is outside the canonical Sengi snapshot")
     hw = hardware | {"host": platform.node(), "protocol": discovery.protocol_identity()}
     preflight(
         root,

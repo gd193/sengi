@@ -48,20 +48,20 @@ def plan(args):
     assets_by_name = assets.discover_assets(args.assets)
     preset = selected_suite(args)
     requested = args.order
-    if preset == "correctness" and requested not in (None, "original"):
-        raise ValueError("correctness snapshots require original order and fp32")
+    if preset == "replay" and requested not in (None, "original"):
+        raise ValueError("replay snapshots require original order")
     if requested == "presorted" and set(args.adapter or ()) - {"sengi", "warp"}:
         raise ValueError("presorted diagnostics support only Sengi and Warp")
     defaults = ADAPTERS
-    if preset == "correctness":
-        defaults = ("sengi", "warp", "cubql", "fcpw")
+    if preset == "replay":
+        defaults = ("sengi",)
     elif requested == "presorted":
         defaults = ("sengi", "warp")
     elif preset == "mesh" and not set(args.mesh or ()).intersection(workloads.BUILTINS):
         defaults = ("sengi", "warp", "cubql", "fcpw", "optix")
     selected = args.adapter or defaults
-    if preset == "correctness" and "sengi" not in selected:
-        raise ValueError("correctness snapshots require the Sengi adapter")
+    if preset == "replay" and tuple(selected) != ("sengi",):
+        raise ValueError("replay snapshots require only the Sengi adapter")
     if unknown := set(selected).difference(ADAPTERS):
         raise ValueError(f"unknown adapter(s): {sorted(unknown)}")
     if args.query and (unknown := set(args.query).difference(cases.CATALOG)):
@@ -133,15 +133,6 @@ def plan(args):
                         name: support(name, case, primitive, closed)
                         for name in selected
                     }
-                    if preset == "correctness":
-                        for name in adapters:
-                            if name not in defaults or (
-                                name == "warp"
-                                and warp.internal_precision(case) != "fp32"
-                            ):
-                                adapters[name] = (
-                                    "correctness snapshots require audited FP32 arithmetic"
-                                )
                     for order in query_orders(
                         preset, requested, geometry, primitive, metric
                     ):

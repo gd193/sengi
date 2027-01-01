@@ -16,7 +16,7 @@ The default run measures the four-mesh triangle sweep at 10k, 30k, 100k, 300k, 1
 
 **Historical mesh numbers at 131,072 and 1,048,576 queries.** The [FP32 baseline CSV](../benchmarks/baselines/mesh-fp32.csv) contains all 4,560 backend/workload pairs from Cougar GPU 0 (RTX 3090), including 2,544 measured pairs and the unsupported cells. The 2026-12-09 run used Sengi revision `59427576960cc538f45dc567205ab5e0bc746c29`, SAH, leaf size 4, and seed 404. Compare `raw_ms` for original-order queries and `e2e_ms` for Morton-ordered queries with restoration. Use `ordered_ms` only for query execution on an already sorted batch. Times are medians of five GPU samples in one process. `output_check` compares each restored output with the same backend's original output. `original_reference_check` preserves the independent cross-library comparison, including the 234 mismatches. The lab archive at `/system/user/publicwork/volkmann/sengi-assets/perf-distance/morton-e2e-dec09/` contains the raw samples, timing methodology and reproduction archive. The sibling `mesh-throughput-ZCKp3FKv/` contains the unsorted run manifest and measurement records for the two-run report command.
 
-The explicit `full` suite checks merge coverage with a 20-minute budget on a lab RTX 3090. Its smaller triangle batches serve that time limit. The Linux CLI sends SIGTERM at 19m 50s and allows ten seconds for cleanup and a partial report. Use a fresh directory on local storage for wall measurements. Each captured query graph gets one untimed replay before sampling. The mesh, baseline and boundary timing runs warm the GPU with the worker controls. The merge and correctness suites skip these controls. Comparisons require matching warm-up settings.
+The explicit `full` suite checks merge coverage with a 20-minute budget on a lab RTX 3090. Its smaller triangle batches serve that time limit. The Linux CLI sends SIGTERM at 19m 50s and allows ten seconds for cleanup and a partial report. Use a fresh directory on local storage for wall measurements. Each captured query graph gets one untimed replay before sampling. The mesh, baseline and boundary timing runs warm the GPU with the worker controls. The merge and replay suites skip these controls. Comparisons require matching warm-up settings.
 
 The smoke run samples queries near a sphere and checks nearest neighbors on points. It can use Sengi on its own. Build the independent libraries before timing them. A full run includes reasons for skipped adapter/query pairs. A missing explicitly selected adapter, an execution failure, a pending execution, an unexpected mismatch, or an unexpected pass of a listed comparison produces a nonzero exit code. A report can be generated for a partial run. Reports require the GPU-only run format because older records could certify results using host-computed answers. [Building and selecting the reference libraries](../benchmarks/references/README.md)
 
@@ -26,7 +26,7 @@ Check assignments and live usage first. On shared machines, restrict
 `CUDA_VISIBLE_DEVICES` to the eligible allocation before launching. The CLI
 can check local activity and locks. It cannot see external assignments.
 
-`run`, `check`, `changed`, `ops` and `sort` select the first idle, unlocked
+`run`, `replay`, `changed`, `ops` and `sort` select the first idle, unlocked
 device in CUDA visibility order. Use `--gpu` with a physical `nvidia-smi`
 index or full GPU UUID to pin a device. A hidden, busy or locked selection
 fails immediately. Each command holds a lock under
@@ -51,50 +51,40 @@ interrupted recording or acceptance pass. `run --resume` reads the saved UUID
 when no GPU is specified. A two-run report checks the timing protocol and labels different GPU UUIDs
 exploratory and omits the candidate-to-baseline ratio.
 
-## Fast and slow FP32 correctness sweeps
+## Sengi output replay
 
-Both sweeps replay the same saved GPU answers in original and Morton order.
-The default recording uses 8,192 queries per case across 19 triangle query families.
+Use the [standalone geometry tests](correctness.md) to check FP32 and
+CFP32 against CGAL and analytic references. This GPU workflow checks
+reproducibility only. It never uses another library to accept an output
+change.
 
-| Sweep | Mesh coverage | Cases | When to use |
-|---|---|---:|---|
-| `fast` (default) | Bunny and Armadillo at 5,120 triangles | 38 | During iteration |
-| `slow` | Bunny, Armadillo, sphere and torus at all six resolutions through 1,310,720 triangles | 456 | Before merging |
-
-Record one original-order snapshot from a known-good revision with the
-rebuilt GPU references. The default destination is
-`$SENGI_WORK_ROOT/snapshots/fp32`. To select another directory, use
-`run --output DIR` and `check --snapshot DIR`.
+Record Sengi alone in original order. Use separate directories for each
+arithmetic mode and revision. The default destination is
+`$SENGI_WORK_ROOT/snapshots/sengi`. The replay reads the arithmetic and
+builder from its snapshot. The performance runner still records samples
+when creating the snapshot. Replay itself is untimed.
 
 ```sh
-python -m benchmarks run --suite correctness --repeats 1 --binaries /work/bin
-python -m benchmarks check
-python -m benchmarks check --query closest_point
-python -m benchmarks check --slow
+python -m benchmarks run --suite replay --arithmetic fp32 --repeats 1 --output output/replay-fp32
+python -m benchmarks replay --snapshot output/replay-fp32
+python -m benchmarks replay --snapshot output/replay-fp32 --query closest_point
+python -m benchmarks replay --snapshot output/replay-fp32 --slow
 ```
 
-The warm replay targets are 15 seconds for fast and two minutes for slow.
-These targets require verification on the lab GPU. Both sweeps accept a
-comma-separated query filter. Each selected case must match the canonical
-8,192-row specification, including mesh tier, workload, parameters, seed and
-original order. A filtered recording can only serve checks it fully covers.
+Fast replay selects 38 cases on Bunny and Armadillo at 5,120 triangles.
+Slow replay selects 456 cases on all four meshes at all six resolutions.
+Both use 8,192 rows per case. A filtered recording must cover every
+requested mesh, size and query. The loader checks fixture source hashes,
+asset definitions, canonical cases, arithmetic, record checksums and
+array contents. Historical multi-library snapshots remain archival evidence.
+Record a new Sengi snapshot for this workflow.
 
-The snapshot stores geometry, inputs and GPU answers by content hash. It excludes
-references with unknown arithmetic or FP64 predicates. Check the recording report
-for missing adapters and disagreements. Replay reads only the selected case
-records. It verifies integrity, validation sources and fixture identities, then
-compares original, restored Morton and saved results on the GPU. Each comparison
-returns two mismatch counts and two example indices. Any restoration difference
-fails. Only a changed case downloads Sengi answers for semantic comparison.
-An unchanged, disputed result stays visible. An unchecked result stays unchecked.
-Changes without sufficient independent evidence fail. Disputed closest points,
-ray and kNN IDs are checked against the original geometry on CUDA. For
-closest points the witness checks the distance to the named primitive,
-membership of the returned point and its distance to the query. A failed
-witness blocks recording. If these checks pass but the independent projection
-differs beyond the point tolerance, the comparison remains a `point` mismatch
-with its own disagreement signature. Silhouette feature numbering is local
-to the implementation.
+Each selected kernel runs in original and Morton order. The GPU compares
+the restored result and saved result with the original output bit for bit.
+Any difference exits nonzero. A changed output requires investigation,
+including checking its geometric validity independently.
+
+## Timing comparison diagnostics
 
 Sengi kNN ranks candidates by metric score. When FP32 triangle distances
 decrease after conversion, the validator re-evaluates the reported IDs on
@@ -164,7 +154,7 @@ records its source baseline. Recording refreshes measurements with missing
 provenance and validates every new Sengi output against the suite contracts
 and available GPU references before admitting its digest. A cross-library
 disagreement retains a signature over the failing rows and values and up to
-16 examples. Both replay and acceptance carry a disagreement forward when
+16 examples. Performance acceptance carries a disagreement forward when
 its reference, status and complete disagreement signature still match. Changes
 to other rows still undergo validation.
 The CSV separates disputed ratios from verified ratios. New mismatches and
@@ -279,7 +269,7 @@ BVH and query inputs for a fixed case.
 
 | Preset | Coverage |
 | --- | --- |
-| `correctness` | Original-order FP32 snapshot shared by fast (38 cases) and slow (456 cases) replay |
+| `replay` | Original-order Sengi snapshot shared by fast (38 cases) and slow (456 cases) replay |
 | `smoke` | Small triangle and point cases for checking the setup |
 | `mesh` | All 19 cataloged triangle modes across the sphere, torus, bunny and armadillo at six matched sizes from 320 to 1,310,720 triangles |
 | `boundary` | Near-surface silhouette, star radius, boundary sampling and Robin radius across the same 24 meshes |
@@ -304,7 +294,7 @@ Sengi stores validated SAH triangle and point-cloud trees in `asset/sah/` on the
 
 ## Reading results
 
-- `run.json` contains the planned matrix, machine and device, timing settings, package versions, source fingerprints and binary hashes. Each finished execution has an atomically published result under `results/`. Only correctness snapshots keep content-addressed NPZ files under `arrays/`. Performance runs store SHA-256 digests and bounded diagnostics. Run the same command with `--resume` to finish a partial run with matching settings and provenance. If a previously missing adapter can become the comparison anchor, the runner repeats the dependent measurements against the recovered anchor at the applicable launch tier.
+- `run.json` contains the planned matrix, machine and device, timing settings, package versions, source fingerprints and binary hashes. Each finished execution has an atomically published result under `results/`. Only replay snapshots keep content-addressed NPZ files under `arrays/`. Performance runs store SHA-256 digests and bounded diagnostics. Run the same command with `--resume` to finish a partial run with matching settings and provenance. If a previously missing adapter can become the comparison anchor, the runner repeats the dependent measurements against the recovered anchor at the applicable launch tier.
 - `summary.csv` reports median batch milliseconds, median absolute deviation (MAD) and queries per second. The individual record contains every raw repeat, the timing method, build or preparation times where measured, and validation details. GPU measurements cover warmed resident queries. Only CUDA devices are accepted. The build scope column describes the work included by each library. For cached Sengi SAH indexes, `sah_cache` records a hit or miss. A miss reports `build_ms` including the cache write and any first-use host compilation. A hit reports `index_load_ms` including geometry preparation and device transfers. Its boundary time covers joint preparation for the requested boundary queries. Automatic within-run ratios require matching device, instrumentation, launch tier, warmups, repeats and timing scope. Original-order OptiX records CUPTI kernel durations while graph events include gaps between kernels. `sengi_over_reference` above one means the reference completed the batch sooner.
 - Run reports include unsupported, missing, failed, mismatched and unchecked cells. The first adapter with a valid result anchors each case, with Sengi preferred. The compared_to column identifies the peer. A query without a GPU reference is timed and marked unchecked. Host-side validation checks returned fields and compares GPU outputs. `verified` includes a Sengi row validated through its paired reference. The agreeing_adapters and disagreeing_adapters columns name the visible peers on both sides of each comparison. A disagreement marks the case disputed. Each agreeing pair retains its verification and eligible timing ratio. Builder, leaf-size and precision differences are flagged alongside those ratios. Sampling stays unchecked when either adapter accepts fewer than 16 draws or the comparison tolerance (six paired standard errors plus the absolute tolerance) exceeds 10% of the smaller area estimate. A statistically significant disagreement still counts as a mismatch. Two-run reports pair the same case and adapter, identify changed settings, and show speed ratios for verified matches with the same fixture hashes and execution settings.
 - A comparison against Sengi is `xfail` when its exact case and adapter reproduce the reviewed mismatch in the listed output fields, query rows, and returned values within the usual comparison tolerance. Output contract violations and changed disagreements remain `mismatch`. The console counts `xfail` separately and the CSV gives the reason. A run can exit zero with any number of expected failures. Their raw timings remain available under the disputed case, with no verified ratio for the disagreeing pair. A listed comparison that now validates produces a strict `xpass`. The console identifies the case and adapter to remove from the list, and the run exits nonzero. [Reviewed expected mismatches](../benchmarks/expected_mismatches.py)
@@ -317,7 +307,7 @@ Sengi stores validated SAH triangle and point-cloud trees in `asset/sah/` on the
 
 **A query** needs a catalog entry specifying the primitive requirements, parameters, named inputs and outputs. Add its workload fields and validation rule, bind it in the Sengi adapter and add an implementation to each applicable reference. Include a small fixture with a known answer. Select the mode by name immediately or add it to a preset. The weighted radius case exercises this path through an application-provided accumulation policy. [Catalog](../benchmarks/cases.py) · [Workloads and presets](../benchmarks/workloads.py) · [Answer validation](../benchmarks/queries/validation.py) · [Adapters](../benchmarks/adapters/)
 
-**A native reference** declares its supported cases, build command, named fixture inputs and output decoder. Keep library-specific kernels and shaders with that library under `benchmarks/references/`. The shared harness handles timing and fixture exchange. All adapters emit the same case answer fields so reporting and correctness rules stay independent of library choice.
+**A native reference** declares its supported cases, build command, named fixture inputs and output decoder. Keep library-specific kernels and shaders with that library under `benchmarks/references/`. The shared harness handles timing and fixture exchange. All adapters emit the same case answer fields so reporting and comparability rules stay independent of library choice.
 
 ## Morton-ordered mesh queries
 

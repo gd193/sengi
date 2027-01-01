@@ -245,7 +245,7 @@ def test_control_samples_resolve_the_drift_threshold():
 def test_changed_rejects_external_scope():
     from benchmarks import cli
 
-    for command in (["changed", "--acceptance"], ["check"]):
+    for command in (["changed", "--acceptance"], ["replay"]):
         with pytest.raises(SystemExit):
             cli.main([*command, "--scope-from", "untrusted.json"])
 

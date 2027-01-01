@@ -92,7 +92,7 @@ def _check_winners(case, geometry, inputs, out, ok):
             ok[found] &= _close(distance, reported)
 
 
-def _check_lists(case, geometry, inputs, out, ok, details, sengi_arithmetic):
+def _check_lists(case, geometry, inputs, out, ok, details, sengi_arithmetic, score_evidence):
     ids, distance, count = (out[key] for key in ("id", "distance", "count"))
     slots = np.arange(ids.shape[1])[None, :] < count[:, None]
     valid = (ids >= 0) & (ids < _primitive_count(geometry)) & np.isfinite(distance)
@@ -114,7 +114,12 @@ def _check_lists(case, geometry, inputs, out, ok, details, sengi_arithmetic):
         ordered = (distance[:, :-1] <= distance[:, 1:]).all(axis=1)
         # Fast FP32 square root can reverse adjacent rounded distances.
         # Require exact replay of the distances and nondecreasing raw scores.
-        if (sengi_arithmetic == "fp32" and geometry.primitive == "triangles"
+        if score_evidence is not None:
+            scores, replay = score_evidence
+            ordered = (scores[:, :-1] <= scores[:, 1:]).all(axis=1)
+            ok &= np.where(slots, np.isfinite(scores) & (scores >= 0) & (replay == distance),
+                           np.isposinf(scores)).all(axis=1)
+        elif (sengi_arithmetic == "fp32" and geometry.primitive == "triangles"
                 and case.metric == "euclidean" and not ordered.all()):
             from benchmarks.queries.witness import check_knn_order
 
@@ -225,7 +230,7 @@ def matches_expected_mismatch(case, details, expectation):
     return True
 
 
-def validate(case, geometry, inputs, actual, expected=None, *, sengi_arithmetic=None):
+def validate(case, geometry, inputs, actual, expected=None, *, sengi_arithmetic=None, score_evidence=None):
     """Return validation status and reproducible mismatch details."""
     mode, n = case.query, case.batch_size
     details = {"seed": case.seed}
@@ -296,7 +301,7 @@ def validate(case, geometry, inputs, actual, expected=None, *, sengi_arithmetic=
         _check_winners(case, geometry, inputs, actual, ok)
         details["hit_rate"] = float((actual["status"] == 1).mean())
     elif mode in {"knn", "all_hits"}:
-        _check_lists(case, geometry, inputs, actual, ok, details, sengi_arithmetic)
+        _check_lists(case, geometry, inputs, actual, ok, details, sengi_arithmetic, score_evidence)
         details["hit_rate"] = float((actual["count"] > 0).mean())
     elif mode in {"star_radius", "robin_radius"}:
         distance = actual["distance"]

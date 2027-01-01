@@ -272,7 +272,8 @@ harnesses. Choose the stage requested by the user.
 
 | Stage | What it establishes |
 | --- | --- |
-| Correctness | `check` replays saved FP32 GPU answers in original and restored Morton order. Use a query filter during iteration and `--slow` for full replay when requested. |
+| Correctness | Run [standalone geometry checks](docs/correctness.md) with `python -m tests.correctness --query NAME`. |
+| Output replay | `replay` checks saved Sengi GPU answers in original and restored Morton order. Use a query filter during iteration and `--slow` for full replay when requested. |
 | Inspection | State the hypothesis, case and decision rule. Use `changed --inspect` at actual launch settings. Check registers, stack and local memory. Support instruction claims with before and after SASS. |
 | Experiment | Use `changed --experiment` for a single directional timing within five minutes. Skip it when code, workload, layout and launch are unchanged. Explain what two inconclusive variants ruled out and end that investigation. |
 | Acceptance | Run unscoped `changed --acceptance` for each affected mode against matching main evidence. Discover all affected cases. Gate both mesh orders at 10k, 300k and 10M, plus non-mesh cases and uncached builds. |

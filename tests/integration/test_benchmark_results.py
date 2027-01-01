@@ -461,8 +461,8 @@ def test_morton_modes_restore_gpu_results(tmp_path):
                 assert row["output_sha256"] == original[key]
 
 
-def test_correctness_plan_limits_precision_and_size(capsys):
-    selection = ["list", "--coverage", "--suite", "correctness"]
+def test_replay_plan_limits_adapters_and_size(capsys):
+    selection = ["list", "--coverage", "--suite", "replay"]
     assert main(selection) == 0
     rows = capsys.readouterr().out.splitlines()
     assert len(rows) == 4 * 6 * 19
@@ -472,20 +472,22 @@ def test_correctness_plan_limits_precision_and_size(capsys):
     assert main([*selection, "--mesh", "bunny,armadillo", "--size", "medium"]) == 0
     fast = capsys.readouterr().out.splitlines()
     assert len(fast) == 2 * 19 and set(fast) <= set(rows)
-    assert all(
-        "warp (unsupported: correctness" in row for row in rows if " first_hit " in row
-    )
+    assert all(row.endswith("original sengi") for row in rows)
+    with pytest.raises(SystemExit):
+        main([*selection, "--adapter", "sengi,warp"])
     with pytest.raises(SystemExit):
         main([*selection, "--order", "morton"])
 
 
-def test_check_reuses_gpu_snapshot_and_rejects_unexplained_changes(
+def test_replay_reuses_gpu_snapshot_and_rejects_unexplained_changes(
     tmp_path, monkeypatch, capsys
 ):
     from types import SimpleNamespace
 
-    from benchmarks import correctness, runner
+    from benchmarks import replay as replay_module
+    from benchmarks import runner
     from benchmarks.adapters import sengi, warp
+    from benchmarks.storage import save_record
 
     monkeypatch.setattr("benchmarks.gpu.selected_device", lambda selector: nullcontext({}))
     # Exercise all 24 fixture selections without materializing the large meshes.
@@ -509,15 +511,15 @@ def test_check_reuses_gpu_snapshot_and_rejects_unexplained_changes(
             )
 
     monkeypatch.setattr(sengi, "execute", measurements)
-    monkeypatch.setattr(warp, "execute", measurements)
+    monkeypatch.setattr(warp, "execute", lambda *args: pytest.fail("reference run"))
     args = [
         "run",
         "--suite",
-        "correctness",
+        "replay",
         "--query",
         "aabb_overlap",
         "--adapter",
-        "sengi,warp",
+        "sengi",
         "--repeats",
         "1",
     ]
@@ -525,15 +527,8 @@ def test_check_reuses_gpu_snapshot_and_rejects_unexplained_changes(
         main([*args, "--count", "2", "--output", str(tmp_path)])
     assert main([*args, "--output", str(tmp_path)]) == 0
     rows = list(load_rows(tmp_path))
-    _, ref = [
-        row for row in rows
-        if row["case"]["geometry"] == "bunny" and row["case"]["size"] == "medium"
-    ]
-    assert ref["status"] == "pass"
+    assert len(rows) == 24 and {r["adapter"] for r in rows} == {"sengi"}
     capsys.readouterr()
-    monkeypatch.setattr(
-        warp, "execute", lambda *args: pytest.fail("reference rerun")
-    )
     monkeypatch.setattr(
         runner, "load_fixture", lambda *args, **kwargs: pytest.fail("regenerated mesh")
     )
@@ -547,8 +542,8 @@ def test_check_reuses_gpu_snapshot_and_rejects_unexplained_changes(
         lambda geom, jobs, opts: [(job, launch, {}) for job in jobs],
     )
     result = [0, 0, 0, 0]
-    monkeypatch.setattr(correctness, "compare_launch", lambda *args: result)
-    replay = ["check", "--snapshot", str(tmp_path)]
+    monkeypatch.setattr(replay_module, "compare_launch", lambda *args: result)
+    replay = ["replay", "--snapshot", str(tmp_path)]
     check = [*replay, "--query", "aabb_overlap"]
     assert main([*check, "--slow"]) == 0
     assert "'identical': 24" in capsys.readouterr().out
@@ -567,87 +562,39 @@ def test_check_reuses_gpu_snapshot_and_rejects_unexplained_changes(
     assert main(check) == 1
     assert "Morton restoration" in capsys.readouterr().out
     result[:] = [0, 1, 0, 1]
-    launch.outputs = [SimpleNamespace(numpy=lambda: np.ones(8192, np.int32))] * 2
     assert main(check) == 1
-    assert "warp mismatch" in capsys.readouterr().out
-    path = tmp_path / "results" / (ref["id"] + ".json")
-    record = json.loads(path.read_text())
-    from benchmarks.storage import save_record
-    record.pop("record_sha256")
-    save_record(path, record | {"status": "unchecked", "compared_to": "sengi"})
+    assert "'changed': 2" in capsys.readouterr().out
     result[:] = [0, 0, 0, 0]
-    assert main(check) == 0
-    assert "'unchecked': 1" in capsys.readouterr().out
-    path.write_text(json.dumps(record | {"input_sha256": "wrong"}))
-    with pytest.raises(SystemExit):
-        main(check)
     with pytest.raises(SystemExit):
         main([*replay, "--query", "knn"])
-    save_record(path, record)
     with pytest.raises(SystemExit):
         main([*check, "--gpu", "cpu"])
     manifest = tmp_path / "run.json"
     snapshot = json.loads(manifest.read_text())
-    snapshot["provenance"]["sources"]["benchmarks/queries/validation.py"] = "stale"
+    snapshot["settings"]["arithmetic"] = "cfp32"
     snapshot.pop("record_sha256")
     save_record(manifest, snapshot)
     with pytest.raises(SystemExit):
         main(check)
-    assert "snapshot validation changed" in capsys.readouterr().err
-
-
-def test_check_fp32_noise_and_contract_failure(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
-    from benchmarks import correctness
-    from benchmarks.assets import Geometry
-    from benchmarks.cases import Case
-    from benchmarks.execution import Job
-    from benchmarks.results import store_arrays
-
-    case = Case("star_radius", "bunny", "medium", batch_size=1)
-    job = Job(case, {"radii": np.ones(1, np.float32)}, "case")
-    geometry = Geometry("bunny", "medium", "triangles", {})
-    saved = {"distance": np.array([0.5], np.float32), "status": np.ones(1, np.int32)}
-    anchor = {"output_sha256": store_arrays(tmp_path, saved)}
-    ref = dict(anchor, status="pass", validation={})
-    actual = np.array([0.50000006], np.float32)
-    launch = SimpleNamespace(
-        outputs=[
-            SimpleNamespace(numpy=lambda: actual),
-            SimpleNamespace(numpy=lambda: saved["status"]),
-        ]
-    )
-    monkeypatch.setattr(correctness, "compare_launch", lambda *args: [0, 1, 0, 0])
-
-    def check():
-        return correctness.check_case(
-            tmp_path, geometry, job, launch, anchor, {"fcpw": ref}
-        )[0]
-
-    assert check() == "reference validated"
-    actual[0] = 0.6
-    assert check() == "failed"
-    from benchmarks.runner import check_answers
-
-    status, detail, _ = check_answers(
-        job, geometry, saved, dict(saved, distance=actual), "fcpw", "sengi"
-    )
-    ref.update(status=status, validation=detail)
-    assert check() == "carried dispute"
-    actual[0] = 0.7
-    assert check() == "failed"
-    actual[0] = -1
-    assert check() == "failed"
+    assert "arithmetic differs" in capsys.readouterr().err
+    snapshot["settings"]["arithmetic"] = "fp32"
+    snapshot["provenance"]["sources"]["benchmarks/workloads.py"] = "stale"
+    save_record(manifest, snapshot)
+    with pytest.raises(SystemExit):
+        main(check)
+    assert "snapshot fixture changed" in capsys.readouterr().err
 
 
 @pytest.mark.skipif(not wp.is_cuda_available(), reason="requires a CUDA GPU")
-def test_check_replays_original_and_morton_on_gpu(tmp_path, capsys):
+@pytest.mark.parametrize("arithmetic", ["fp32", "cfp32"])
+def test_replay_original_and_morton_on_gpu(tmp_path, capsys, arithmetic):
     queries = "closest_point,nearest_selected,all_hits"
     args = [
         "run",
         "--suite",
-        "correctness",
+        "replay",
+        "--arithmetic",
+        arithmetic,
         "--mesh",
         "bunny,armadillo",
         "--size",
@@ -660,13 +607,13 @@ def test_check_replays_original_and_morton_on_gpu(tmp_path, capsys):
         "1",
     ]
     assert main([*args, "--output", str(tmp_path)]) == 0
+    assert main([*args, "--output", str(tmp_path), "--resume"]) == 0
     capsys.readouterr()
-    assert main(["check", "--snapshot", str(tmp_path), "--query", queries]) == 0
-    assert "'unchecked': 6" in capsys.readouterr().out
+    assert main(["replay", "--snapshot", str(tmp_path), "--query", queries]) == 0
+    assert "'identical': 6" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("snapshot", [False, True])
-def test_resume_recovers_sengi_anchor_before_reusing_references(tmp_path, monkeypatch, snapshot):
+def test_resume_recovers_sengi_anchor_before_reusing_references(tmp_path, monkeypatch):
     from benchmarks import performance
     from benchmarks.assets import Geometry
     from benchmarks.cases import Case
@@ -687,7 +634,7 @@ def test_resume_recovers_sengi_anchor_before_reusing_references(tmp_path, monkey
             raise KeyboardInterrupt
         for job in jobs:
             values = np.array([1, int(name == "sengi")], np.int32)
-            launches = 32 if name == "sengi" and not snapshot else options.launches
+            launches = 32 if name == "sengi" else options.launches
             if options.repeats:
                 calls.append((name, launches))
             yield job, {"value": values, "status": values}, [1.0], {
@@ -698,7 +645,7 @@ def test_resume_recovers_sengi_anchor_before_reusing_references(tmp_path, monkey
 
     def run_group():
         performance.execute_group(tmp_path, group, geometry, Timing(repeats=1),
-                                  phase > 0, snapshot=snapshot, calibrate=not snapshot)
+                                  phase > 0, calibrate=True)
 
     def result(name):
         return read_record(tmp_path / "results" / (name + ".json"))
@@ -714,7 +661,7 @@ def test_resume_recovers_sengi_anchor_before_reusing_references(tmp_path, monkey
     assert result("fcpw")["status"] == "pending"
     phase = 2
     run_group()
-    assert calls == [(name, 1 if snapshot else 32) for name in ("sengi", "cubql", "fcpw")]
+    assert calls == [(name, 32) for name in ("sengi", "cubql", "fcpw")]
     for name in ("cubql", "fcpw"):
         assert result(name)["compared_to"] == "sengi"
         assert result(name)["status"] == "mismatch"

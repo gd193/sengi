@@ -87,12 +87,12 @@ def main(argv=None, *, started=None):
         cmd.add_argument(
             "--param", type=parameter, action="append", default=[], metavar="NAME=VALUE"
         )
-    check = commands.add_parser(
-        "check", help="replay a saved FP32 correctness suite on CUDA"
+    replay = commands.add_parser(
+        "replay", help="compare Sengi with saved Sengi outputs and restored Morton order"
     )
-    check.add_argument("--snapshot", type=Path)
-    check.add_argument("--slow", action="store_true")
-    check.add_argument("--query", type=words, help="comma-separated query names")
+    replay.add_argument("--snapshot", type=Path)
+    replay.add_argument("--slow", action="store_true")
+    replay.add_argument("--query", type=words, help="comma-separated query names")
     report = commands.add_parser(
         "report", help="write one run summary or compare a baseline and candidate"
     )
@@ -153,7 +153,7 @@ def main(argv=None, *, started=None):
     sort.add_argument("--repeats", type=positive, default=9)
     sort.add_argument("--warmups", type=positive, default=Timing.warmups)
     commands.add_parser("ledger", help="look up work recorded for the current tree")
-    for cmd in (run, check, changed, ops, sort):
+    for cmd in (run, replay, changed, ops, sort):
         cmd.add_argument(
             "--gpu",
             metavar="INDEX_OR_UUID",
@@ -233,10 +233,10 @@ def main(argv=None, *, started=None):
                 from benchmarks.sort import run as run_sort
 
                 return run_sort(args, hardware)
-            if args.command == "check":
-                from benchmarks.correctness import run as check_snapshot
+            if args.command == "replay":
+                from benchmarks.replay import run as replay_snapshot
 
-                return check_snapshot(args)
+                return replay_snapshot(args)
             return _queries(args, parser, hardware)
     except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as exc:
         parser.exit(2, f"{parser.prog}: {exc}\n")
