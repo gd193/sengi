@@ -56,34 +56,45 @@ template<int K> __device__ void sort_entries(uint64_t (&entry)[K]) {
 }
 
 template<class Launch>
-std::vector<double> graphSamples(Launch launch, cudaStream_t stream, const Fixture &fixture) {
+std::vector<double> eventSamples(Launch launch, cudaStream_t stream, const Fixture &fixture,
+                                 bool capture) {
     const int launches = fixture.launches, repeats = fixture.repeats;
-    // Warm ordinary launches before capturing the resident query workload.
+    // Warm the resident query workload before timing.
     for (int i = 0; i < fixture.warmups; ++i)
         launch();
     check(cudaGetLastError());
     check(cudaStreamSynchronize(stream));
 
-    cudaGraph_t g;
-    cudaGraphExec_t x;
-    check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal));
-    for (int i = 0; i < launches; ++i)
-        launch();
-    check(cudaStreamEndCapture(stream, &g));
-    check(cudaGraphInstantiate(&x, g, nullptr, nullptr, 0));
+    auto batch = [&] {
+        for (int i = 0; i < launches; ++i)
+            launch();
+    };
+    cudaGraph_t g{};
+    cudaGraphExec_t x{};
+    if (capture) {
+        check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal));
+        batch();
+        check(cudaStreamEndCapture(stream, &g));
+        check(cudaGraphInstantiate(&x, g, nullptr, nullptr, 0));
+    }
+    auto submit = [&] {
+        if (capture)
+            check(cudaGraphLaunch(x, stream));
+        else
+            batch();
+    };
     warmGraph(fixture, [&] {
-        check(cudaGraphLaunch(x, stream));
+        submit();
         check(cudaStreamSynchronize(stream));
     });
 
-    // Only graph execution lies between the timing events.
     cudaEvent_t a, b;
     check(cudaEventCreate(&a));
     check(cudaEventCreate(&b));
     std::vector<double> samples;
     for (int i = 0; i < repeats; ++i) {
         check(cudaEventRecord(a, stream));
-        check(cudaGraphLaunch(x, stream));
+        submit();
         check(cudaEventRecord(b, stream));
         check(cudaEventSynchronize(b));
         float ms;
@@ -92,15 +103,17 @@ std::vector<double> graphSamples(Launch launch, cudaStream_t stream, const Fixtu
     }
     check(cudaEventDestroy(a));
     check(cudaEventDestroy(b));
-    check(cudaGraphExecDestroy(x));
-    check(cudaGraphDestroy(g));
+    if (capture) {
+        check(cudaGraphExecDestroy(x));
+        check(cudaGraphDestroy(g));
+    }
     return samples;
 }
 
 template<class Launch>
 void measure(Launch launch, const Fixture &fixture, cudaStream_t stream,
              const std::string& prefix) {
-    writeSamples(prefix, graphSamples(launch, stream, fixture));
+    writeSamples(prefix, eventSamples(launch, stream, fixture, true));
 }
 
 template<class Run>

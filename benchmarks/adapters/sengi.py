@@ -455,10 +455,21 @@ def resident_launches(geometry, jobs, options, *, cases=None, prepared=None):
             )
             if prepared is not None:
                 prepared["sengi"] = index, source, preparation
-        start = perf_counter()
         modes = cases.values() if cases is not None else [job.case for job in jobs]
-        boundary, sampling, robins = boundary_data(index, source, modes)
-        boundary_ms = (perf_counter() - start) * 1000 if boundary is not None else None
+        # A large draw needs multiple execution groups. Prepare the union of
+        # supported boundary operations once, when one is first requested.
+        boundary = sampling = boundary_ms = None
+        robins = {}
+        if any(case.query in BOUNDARY_MODES for case in modes):
+            if prepared is not None and "sengi_boundary" in prepared:
+                boundary, sampling, robins, boundary_ms = prepared["sengi_boundary"]
+            else:
+                scope = prepared["sengi_cases"] if prepared is not None else modes
+                start = perf_counter()
+                boundary, sampling, robins = boundary_data(index, source, scope)
+                boundary_ms = (perf_counter() - start) * 1000
+                if prepared is not None:
+                    prepared["sengi_boundary"] = boundary, sampling, robins, boundary_ms
         if cases is not None:
             fingerprints = prepared_digests(index, boundary, sampling, robins, cases)
         for job in jobs:

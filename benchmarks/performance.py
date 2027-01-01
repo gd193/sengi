@@ -117,7 +117,7 @@ def save_measurement(
     output_key = store_arrays(root, outputs) if snapshot else array_digest(outputs)
     peer, expected = comparison_peer(anchor, job.key, name)
     status, detail, reason = runner.check_answers(
-        job, geometry, outputs, expected, name, peer
+        job, geometry, outputs, expected, name, peer, arithmetic=options.arithmetic
     )
     publish(
         root,
@@ -288,6 +288,7 @@ def run(args, jobs, hardware):
         args.reference_leaf_size,
         args.arithmetic,
     )
+    options.report(row[0] for row in jobs.values())
     snapshot = selected_suite(args) == "correctness"
     limit = SNAPSHOT_LIMIT if snapshot else BASELINE_LIMIT
     if snapshot and (
@@ -416,8 +417,15 @@ def run(args, jobs, hardware):
                     else array_digest(geom.arrays)
                 )
                 draws = workloads.mesh_batches(geom)
-                prepared = {}
-                for cases in execution_groups({cid: jobs[cid][0] for cid in active}):
+                fixture_cases = {cid: jobs[cid][0] for cid in active}
+                prepared = {
+                    "sengi_cases": tuple(
+                        fixture_cases[cid]
+                        for cid, entries in active.items()
+                        if any(item["adapter"] == "sengi" for item in entries)
+                    )
+                }
+                for cases in execution_groups(fixture_cases):
                     execute_group(
                         root,
                         [

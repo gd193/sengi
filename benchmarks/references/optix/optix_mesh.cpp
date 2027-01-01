@@ -206,7 +206,8 @@ int main(int argc, char **argv) try {
                 order.output(batch.face, 4 * batch.max_hits);
                 order.output(batch.dist, 4 * batch.max_hits);
             }
-            writeSamples(path, order.measure(stream, fixture, launch));
+            // OptiX launch bindings cannot be safely replayed by a captured graph.
+            writeSamples(path, order.measure(stream, fixture, launch, MortonBatch::Timing::Stream));
         } else if (!fixture.repeats) {
             launch();
             check(cudaStreamSynchronize(stream));

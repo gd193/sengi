@@ -498,12 +498,12 @@ def test_changed_answer_replays_only_when_needed(monkeypatch):
     monkeypatch.setattr(
         worker.runner,
         "check_answers",
-        lambda *args: ("pass" if args[-1] == "sengi" else "unchecked", {}, ""),
+        lambda *args, **kwargs: ("pass" if args[-1] == "sengi" else "unchecked", {}, ""),
     )
 
     def validate(**changes):
         return worker.validate_outputs(
-            config, None, job, {}, row | changes, refs, None
+            config, None, job, {}, row | changes, refs, SimpleNamespace(arithmetic="fp32")
         )["validation"]
 
     assert validate() == "identical"
@@ -739,7 +739,7 @@ def test_new_morton_experiment_checks_current_original(monkeypatch):
         lambda name, geom, job, *args: checked.append(job.case.order),
     )
     monkeypatch.setattr(
-        worker.runner, "check_answers", lambda *args: ("unchecked", {}, "")
+        worker.runner, "check_answers", lambda *args, **kwargs: ("unchecked", {}, "")
     )
     row = worker.measure_case(
         config,

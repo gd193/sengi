@@ -109,7 +109,7 @@ void MortonBatch::addField(void *pointer, int bytes, bool output) {
 }
 
 std::vector<double> MortonBatch::measure(cudaStream_t stream, const Fixture &fixture,
-                                          const std::function<void()> &query) {
+                                          const std::function<void()> &query, Timing timing) {
     auto &s = *storage;
     for (auto f : s.inputs)
         check(cudaMemcpyAsync(f.workspace, f.bound, size_t(s.count) * f.width * sizeof(unsigned),
@@ -134,7 +134,7 @@ std::vector<double> MortonBatch::measure(cudaStream_t stream, const Fixture &fix
             reorder<true>
                 <<<blocks, 256, 0, stream>>>(f.bound, f.workspace, f.width, s.count, s.permutation);
     };
-    auto times = graphSamples(pipeline, stream, fixture);
+    auto times = eventSamples(pipeline, stream, fixture, timing == Timing::Graph);
     // Native export code reads the bound buffers. Copy the already restored
     // results there once, outside measurement, for validation and serialization.
     for (auto f : s.outputs)

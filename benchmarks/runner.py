@@ -27,10 +27,11 @@ def hardware(device):
     }
 
 
-def check_answers(job, geometry, outputs, expected, adapter, peer):
+def check_answers(job, geometry, outputs, expected, adapter, peer, *, arithmetic="fp32"):
     try:
         status, detail = validation.validate(
-            job.case, geometry, job.inputs, outputs, expected
+            job.case, geometry, job.inputs, outputs, expected,
+            sengi_arithmetic=arithmetic if adapter == "sengi" else None,
         )
         if "id" in detail.get("mismatched_fields", {}):
             return "failed", detail, "invalid GPU primitive witness"

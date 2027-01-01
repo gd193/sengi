@@ -359,7 +359,7 @@ def validate_outputs(
         checks[name] = compare(job, geometry, name, answers, outputs)
         del answers
     status, detail, _ = runner.check_answers(
-        job, geometry, outputs, None, "sengi", None
+        job, geometry, outputs, None, "sengi", None, arithmetic=options.arithmetic
     )
     statuses = {check["status"] for check in checks.values()}
     if status in INVALID_OUTPUTS or "failed" in statuses:
@@ -408,6 +408,7 @@ def main():
             if case_id not in jobs or jobs[case_id][3]["sengi"]:
                 raise ValueError(f"unknown or unsupported suite case {case_id}")
             jobs = {case_id: jobs[case_id]}
+        options.report(row[0] for row in jobs.values() if not row[3]["sengi"])
         result = fingerprints(jobs, options, report_cubin=case_id is not None)
         if case_id is None:
             preload(options.device)
@@ -442,6 +443,7 @@ def main():
     elif mode == "controls":
         result = {"runs": [controls_run(options) for _ in range(config["runs"])]}
     else:
+        options.report(Case(**entry["case"]) for entry in config["cases"].values())
         with budget(Path(config["budget_root"]), BASELINE_LIMIT):
             result = execute(config, options)
     write_json(Path(raw_output), result)

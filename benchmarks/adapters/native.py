@@ -422,7 +422,10 @@ def execute(name, geometry, jobs, options):
         ),
     }
     if jobs[0].case.order == "morton":
-        metadata.update(instrumentation="CUDA graph events", warmups=max(1, options.warmups))
+        metadata.update(
+            instrumentation="CUDA stream events" if name == "optix" else "CUDA graph events",
+            warmups=max(1, options.warmups),
+        )
     if name == "optix":
         shader_hashes = {shader.name: ptx_record["sha256"]}
     if shader_hashes:

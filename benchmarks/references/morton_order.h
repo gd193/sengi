@@ -23,8 +23,9 @@ class MortonBatch {
         if (pointer)
             addField(pointer, rowBytes, true);
     }
+    enum class Timing { Graph, Stream };
     std::vector<double> measure(CUstream_st *stream, const Fixture &fixture,
-                                const std::function<void()> &query);
+                                const std::function<void()> &query, Timing timing = Timing::Graph);
 
   private:
     struct Storage;

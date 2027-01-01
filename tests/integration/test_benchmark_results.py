@@ -408,6 +408,38 @@ def test_native_fixture_uses_one_order_per_group(tmp_path):
 
 
 @pytest.mark.skipif(not wp.is_cuda_available(), reason="requires a CUDA GPU")
+def test_boundary_preparation_shared_across_groups_and_orders(tmp_path, monkeypatch):
+    from benchmarks import storage
+    from benchmarks.adapters import sengi
+
+    calls = []
+    prepare = sengi.boundary_data
+
+    def track(index, source, cases):
+        calls.append({case.query for case in cases})
+        return prepare(index, source, cases)
+
+    monkeypatch.setattr(sengi, "boundary_data", track)
+    monkeypatch.setattr(storage, "GROUP_BYTES", 1)
+    args = [
+        "run", "--suite", "baseline", "--mesh", "sphere", "--size", "small",
+        "--query", "sample_boundary,robin_radius", "--adapter", "sengi",
+        "--count", "257", "--output", str(tmp_path),
+    ]
+    assert main(args) == 0
+    rows = list(load_rows(tmp_path))
+    assert calls == [{"sample_boundary", "robin_radius"}]
+    assert len({row["metadata"]["boundary_ms"] for row in rows}) == 1
+    assert len(rows) == 6
+    for row in rows:
+        case = row["case"]
+        pair = [r for r in rows if r["case"]["query"] == case["query"]
+                and r["case"]["workload"] == case["workload"]]
+        assert {row["case"]["order"] for row in pair} == {"original", "morton"}
+        assert len({row["output_sha256"] for row in pair}) == 1
+
+
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="requires a CUDA GPU")
 def test_morton_modes_restore_gpu_results(tmp_path):
     from benchmarks.execution import TIMING_SCOPES
 

@@ -59,7 +59,7 @@ def test_point_knn_run_persists_failures(tmp_path, monkeypatch, failure_stage):
 
     if failure_stage == "validate":
 
-        def fail_validation(*args):
+        def fail_validation(*args, **kwargs):
             raise RuntimeError("deliberate validate failure")
 
         monkeypatch.setattr(validation, "validate", fail_validation)

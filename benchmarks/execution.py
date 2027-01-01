@@ -57,6 +57,16 @@ class Timing:
 
             object.__setattr__(self, "device", str(wp.get_device(self.device)))
 
+    def report(self, cases):
+        sizes = sorted({case.batch_size for case in cases})
+        print(
+            f"Timing arithmetic={self.arithmetic} builder={self.builder} "
+            f"leaf_size={self.leaf_size} reference_leaf_size={self.reference_leaf_size} "
+            f"warmups={self.warmups} repeats={self.repeats} "
+            f"graph_warmup_ms={self.graph_warmup_ms} batches={sizes}",
+            flush=True,
+        )
+
 
 def launches_for(median_ms):
     if median_ms >= 1:

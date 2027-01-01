@@ -88,8 +88,21 @@ returns two mismatch counts and two example indices. Any restoration difference
 fails. Only a changed case downloads Sengi answers for semantic comparison.
 An unchanged, disputed result stays visible. An unchecked result stays unchecked.
 Changes without sufficient independent evidence fail. Disputed closest points,
-ray and kNN IDs are checked against the original geometry on CUDA. Silhouette
-feature numbering is local to the implementation.
+ray and kNN IDs are checked against the original geometry on CUDA. For
+closest points the witness checks the distance to the named primitive,
+membership of the returned point and its distance to the query. A failed
+witness blocks recording. If these checks pass but the independent projection
+differs beyond the point tolerance, the comparison remains a `point` mismatch
+with its own disagreement signature. Silhouette feature numbering is local
+to the implementation.
+
+Sengi kNN ranks candidates by metric score. When FP32 triangle distances
+decrease after conversion, the validator re-evaluates the reported IDs on
+CUDA using the bound Euclidean metric. It requires finite, nonnegative,
+nondecreasing scores and exact reproduction of every reported distance.
+The record includes up to 16 examples of these scores. This check provides
+no independent reference result. Point kNN returns squared scores directly
+and still requires nondecreasing output.
 
 ## Timing a changed kernel
 
@@ -184,8 +197,8 @@ select a launch tier with a single-launch probe. The tiers are one launch per
 sample at 1 ms or above, four at 0.25 ms or above, and 32 below that. The
 baseline stores the tier. Each comparable GPU reference and subsequent
 candidate uses the same launch count, graph warm-up, sample count and event
-timing scope for the case. Original-order OptiX uses CUPTI and has no graph
-timing ratio.
+timing scope for the case. OptiX uses CUPTI for original order and CUDA stream
+events for Morton order. Neither has a graph timing ratio.
 Three run medians over the baseline by more than the larger of 3% and twice
 the baseline MAD confirm a regression. The JSON includes GPU SM clocks
 around the samples.
@@ -218,8 +231,9 @@ has a 1 GiB evidence budget including checkpoints. Shared caches and native
 binaries are separate. The runner estimates memory and scratch needs before
 timing and keeps large batches intact. Completed cases are recorded atomically.
 Both the general runner and regression workers schedule one geometry at a time.
-They reuse the Sengi and Warp indexes and the current seeded mesh draw across
-queries and orders. Each query retains its own parameters, output digest,
+They reuse the Sengi and Warp indexes, Sengi boundary data for the selected
+queries, and the current seeded mesh draw across queries and orders.
+Each query retains its own parameters, output digest,
 validation and checkpoint. Compatible reference cases share an invocation
 only within one adapter, geometry, order and launch count. Small cases are
 grouped up to an estimated 64 MiB of batch data. A larger case runs alone,
@@ -328,8 +342,10 @@ Sengi and Warp adapters capture the underlying Warp key and permutation
 operations on the same stream as the query. These timings cover resident
 Warp execution, excluding JAX dispatch. Native mesh adapters use the shared
 Morton encoding and CUB radix sort. FCPW includes clearing interaction
-records for shaders that write hits only. All end-to-end adapters use CUDA
-graph events. Rebuild the native binaries and record a new per-commit
+records for shaders that write hits only. OptiX submits the entire pipeline directly on the
+timed stream because graph replay failed with its launch bindings. These
+CUDA stream events include submission gaps. Other end-to-end adapters
+time graph replays. Rebuild the native binaries and record a new per-commit
 baseline before comparing changes. The archived FP32 sweep used stream
 events for native Morton batches and remains historical evidence.
 

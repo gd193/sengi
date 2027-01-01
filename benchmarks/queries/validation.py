@@ -92,7 +92,7 @@ def _check_winners(case, geometry, inputs, out, ok):
             ok[found] &= _close(distance, reported)
 
 
-def _check_lists(case, geometry, inputs, out, ok):
+def _check_lists(case, geometry, inputs, out, ok, details, sengi_arithmetic):
     ids, distance, count = (out[key] for key in ("id", "distance", "count"))
     slots = np.arange(ids.shape[1])[None, :] < count[:, None]
     valid = (ids >= 0) & (ids < _primitive_count(geometry)) & np.isfinite(distance)
@@ -111,7 +111,15 @@ def _check_lists(case, geometry, inputs, out, ok):
         )
     else:
         ok &= ~overflow & ((out["status"] == 1) == (count > 0))
-        ok &= (distance[:, :-1] <= distance[:, 1:]).all(axis=1)
+        ordered = (distance[:, :-1] <= distance[:, 1:]).all(axis=1)
+        # Fast FP32 square root can reverse adjacent rounded distances.
+        # Require exact replay of the distances and nondecreasing raw scores.
+        if (sengi_arithmetic == "fp32" and geometry.primitive == "triangles"
+                and case.metric == "euclidean" and not ordered.all()):
+            from benchmarks.queries.witness import check_knn_order
+
+            check_knn_order(case, geometry, inputs, out, ok, ordered, details)
+        ok &= ordered
         in_range = (distance >= 0) & (distance <= inputs["radii"][:, None] + FLOAT_TOL)
     ok &= (~slots | in_range).all(axis=1)
 
@@ -217,7 +225,7 @@ def matches_expected_mismatch(case, details, expectation):
     return True
 
 
-def validate(case, geometry, inputs, actual, expected=None):
+def validate(case, geometry, inputs, actual, expected=None, *, sengi_arithmetic=None):
     """Return validation status and reproducible mismatch details."""
     mode, n = case.query, case.batch_size
     details = {"seed": case.seed}
@@ -288,7 +296,7 @@ def validate(case, geometry, inputs, actual, expected=None):
         _check_winners(case, geometry, inputs, actual, ok)
         details["hit_rate"] = float((actual["status"] == 1).mean())
     elif mode in {"knn", "all_hits"}:
-        _check_lists(case, geometry, inputs, actual, ok)
+        _check_lists(case, geometry, inputs, actual, ok, details, sengi_arithmetic)
         details["hit_rate"] = float((actual["count"] > 0).mean())
     elif mode in {"star_radius", "robin_radius"}:
         distance = actual["distance"]
@@ -321,16 +329,17 @@ def validate(case, geometry, inputs, actual, expected=None):
             in {"first_hit", "closest_point", "nearest_selected", "knn", "all_hits"}
             and ok.all()
         ):
-            from benchmarks.queries.witness import invalid_rows
+            from benchmarks.queries.witness import witness_failures
 
             if np.any(expected["id"] >= _primitive_count(geometry)):
                 return "mismatch", dict(details, invalid_peer_ids=True)
-            bad_ids = np.union1d(
-                invalid_rows(case, geometry, inputs, actual, expected, FLOAT_TOL),
-                invalid_rows(case, geometry, inputs, expected, actual, FLOAT_TOL),
-            )
-            if len(bad_ids):
-                failures["id"] = bad_ids
+            for answer, peer in ((actual, expected), (expected, actual)):
+                for field, rows in witness_failures(
+                    case, geometry, inputs, answer, peer, FLOAT_TOL
+                ).items():
+                    failures[field] = (
+                        np.union1d(failures[field], rows) if field in failures else rows
+                    )
         if failures:
             details["mismatched_fields"] = {
                 field: indices[:16].tolist() for field, indices in failures.items()

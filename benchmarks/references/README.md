@@ -11,9 +11,11 @@ checkouts and selected with `python -m benchmarks run --adapter ...`.
 | `optix` | Hardware triangle ray crossings, first hit, occlusion and point parity. |
 | `cudakdtree_fixed`, `cudakdtree_heap`, `cudakdtree_fixed_stack`, `cudakdtree_heap_stack` | 2D/3D point KNN with CCT or stack traversal. |
 
-The default mesh sweep captures the full Morton pipeline in a CUDA graph
-and times replays with CUDA events. Original-order OptiX uses CUPTI activity
-timing. Native references replay each captured graph once before sampling.
+The mesh sweep times the full Morton pipeline with CUDA events. cuBQL and
+FCPW replay a captured graph. OptiX submits the pipeline directly on the
+timed stream because its launch bindings failed during graph replay.
+Original-order OptiX uses CUPTI activity timing. The event timers run one
+untimed batch before sampling.
 The 300 ms warm-up applies to the worker controls. Independent cases with the
 same geometry, order and launch count can share a native process and index. The harness uses zero repeats internally to regenerate
 a reference answer without measuring it.

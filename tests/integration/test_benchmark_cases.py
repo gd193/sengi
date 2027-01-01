@@ -100,6 +100,115 @@ def test_nearest_compares_distance_and_allows_tied_winners():
     assert validate(case, geometry, inputs, wrong, expected)[0] == "mismatch"
 
 
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="independent CUDA ID checks")
+def test_projection_dispute_is_distinct_from_invalid_face():
+    from benchmarks.execution import Job
+    from benchmarks.runner import check_answers
+
+    case = Case("closest_point", "fixture", "tiny", batch_size=1)
+    inputs = {"points": np.array([[0.25, 0.25, 2.0]]), "radii": np.array([4.0])}
+    job = Job(case, inputs, "projection")
+    answer = {"point": np.array([[0.25, 0.25, 0.0]]), "distance": np.array([2.0]),
+                  "id": np.array([0]), "status": np.array([1])}
+    for point, field, status in (
+        ([0.2501, 0.25, 0.0], "point", "mismatch"),
+        ([0.25, 0.25, 4.0], "id", "failed"),
+    ):
+        peer = dict(answer, point=np.array([point]))
+        for lhs, rhs in ((answer, peer), (peer, answer)):
+            verdict, detail, _ = check_answers(job, triangle(), lhs, rhs, "warp", "sengi")
+            assert verdict == status
+            assert detail["mismatched_fields"] == {field: [0]}
+            assert detail["dispute_sha256"]
+
+
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="independent CUDA ID checks")
+def test_knn_triangle_order_uses_scores_before_fast_float_conversion():
+    from benchmarks.execution import Job
+    from benchmarks.runner import check_answers
+
+    # Torus 82k, Gaussian seed 404, 10M queries, row 426063. Remap its
+    # returned faces 76351, 76352, 76607, 76606 into a compact fixture.
+    mesh = Geometry("fixture", "tiny", "triangles", {
+        "vertices": np.array([
+            [0.6357002, -0.29306182, 0.3],
+            [0.6223321, -0.28689903, 0.29963863],
+            [0.6548181, -0.28642333, 0.29963863],
+            [0.64133155, -0.2805242, 0.3],
+            [0.66031545, -0.27351162, 0.29963863],
+            [0.6467157, -0.2678784, 0.3],
+        ], np.float32),
+        "faces": np.array([[0, 2, 3], [0, 3, 1], [3, 4, 5], [2, 4, 3]], np.int32),
+    })
+    case = Case("knn", "fixture", "tiny", batch_size=1)
+    job = Job(case, {"points": np.array([[0.68075866, -0.29958114, 4.9902115]], np.float32),
+                     "radii": np.array([np.inf], np.float32)}, "torus")
+    answer = {"id": np.array([[0, 1, 2, 3]], np.int32),
+              "distance": np.array([[4.690416, 4.690416, 4.6904154, 4.6904154]], np.float32),
+              "count": np.array([4]), "status": np.array([1])}
+    verdict, details, _ = check_answers(job, mesh, answer, None, "sengi", None)
+    assert verdict == "unchecked"
+    scores = details["knn_score_witness"][0]["scores"]
+    assert scores == sorted(scores) and scores[1] < scores[2]
+    for changed in (
+        dict(answer, id=np.array([[2, 1, 0, 3]])),
+        dict(answer, distance=answer["distance"] + np.float32(0.01)),
+    ):
+        assert check_answers(job, mesh, changed, None, "sengi", None)[0] == "mismatch"
+    assert check_answers(job, mesh, answer, None, "cubql", "sengi")[0] == "mismatch"
+    assert check_answers(
+        job, mesh, answer, None, "sengi", None, arithmetic="cfp32"
+    )[0] == "mismatch"
+
+    # One invalid replay in the second chunk must retain its global row ID.
+    n = 4097
+    inputs = {k: np.repeat(v, n, axis=0) for k, v in job.inputs.items()}
+    batch = {k: np.repeat(v, n, axis=0) for k, v in answer.items()}
+    batch["distance"][-1] += np.float32(0.01)
+    large = Job(Case("knn", "fixture", "tiny", batch_size=n), inputs, "torus")
+    verdict, details, _ = check_answers(large, mesh, batch, None, "sengi", None)
+    assert verdict == "mismatch"
+    assert details["query_indices"] == [n - 1]
+
+
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="independent CUDA ID checks")
+def test_segment_witness_uses_edge_for_repeated_endpoint():
+    from benchmarks import workloads
+
+    # Original GPU answers on the star fixture, seed 404, row 1113.
+    case = Case("closest_point", "star", "1024", workload="builtin", batch_size=8192)
+    geometry = workloads.builtin_geometry("star", "1024")
+    inputs = {k: v[1113:1114] for k, v in workloads.make_inputs(case, geometry).items()}
+    left = {"point": np.array([[0.8517728, -0.77190375]], np.float32),
+            "distance": np.array([0.4470001], np.float32), "id": np.array([904]),
+            "status": np.array([1])}
+    right = dict(left, point=np.array([[0.85183024, -0.77205396]], np.float32),
+                 id=np.array([903]))
+    single = Case("closest_point", "star", "1024", workload="builtin", batch_size=1)
+    assert validate(single, geometry, inputs, left, right)[0] == "pass"
+
+
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="independent CUDA ID checks")
+def test_bunny_shared_edge_witness_avoids_rounded_distance_tie():
+    # Bunny large, Gaussian seed 404, row 568. The query projects just
+    # inside the edge shared by triangles 5078 and 6014.
+    geometry = Geometry("fixture", "tiny", "triangles", {
+        "vertices": np.array([
+            [0.5850963, -0.03420277, 0.49322799],
+            [0.61970305, -0.04459773, 0.4649407],
+            [0.59661025, -0.0097541, 0.46772525],
+            [0.61406684, -0.0020424535, 0.44160166],
+        ], np.float32),
+        "faces": np.array([[0, 1, 2], [1, 3, 2]], np.int32),
+    })
+    inputs = {"points": np.array([[2.2459307, 0.95271027, 2.1006124]], np.float32),
+              "radii": np.array([4.0])}
+    answer = {"point": np.array([[0.5966738, -0.009849955, 0.4677176]], np.float32),
+                  "distance": np.array([2.5125515], np.float32), "id": np.array([1]), "status": np.array([1])}
+    case = Case("closest_point", "fixture", "tiny", batch_size=1)
+    assert validate(case, geometry, inputs, answer, dict(answer, id=np.array([0])))[0] == "pass"
+
+
 def test_sample_support_flags_systematic_pdf_error():
     n = 32
     case = Case("sample_boundary", "fixture", "tiny", batch_size=n)
