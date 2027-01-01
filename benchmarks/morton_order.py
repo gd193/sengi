@@ -9,7 +9,7 @@ import warp as wp
 
 from sengi.geometry.space import Space3
 from sengi.warp.launch import array_kernel
-from sengi.warp.sort import morton_keys_device, morton_order, sort_permutation_device
+from sengi.warp.sort import morton_order, morton_order_device
 
 
 @wp.kernel
@@ -20,16 +20,20 @@ def _centers(
     points[i] = 0.5 * (lower[i] + upper[i])
 
 
-@wp.kernel
-def _gather(
-    source: wp.array[wp.uint32],
-    target: wp.array[wp.uint32],
-    order: wp.array[int],
-    width: int,
-):
-    i = wp.tid()
-    for k in range(width):
-        target[i * width + k] = source[order[i] * width + k]
+@cache
+def _gather_kernel(width):
+    @wp.kernel(module="unique", enable_backward=False)
+    def gather_rows(
+        source: wp.array[wp.uint32],
+        target: wp.array[wp.uint32],
+        order: wp.array[int],
+    ):
+        i = wp.tid()
+        j = order[i]
+        for k in range(wp.static(width)):
+            target[i * wp.static(width) + k] = source[j * wp.static(width) + k]
+
+    return gather_rows
 
 
 @cache
@@ -65,9 +69,13 @@ def _restore_kernels(widths):
         slot = offset // 4
         group = words[offset : offset + 4]
         values = ", ".join(group + ["wp.uint32(0)"] * (4 - len(group)))
-        scatter.append(f"rows[j * 2 + {slot}] = wp.vec4ui({values})")
+        scatter.append(f"v{slot} = wp.vec4ui({values})")
         unpack.append(f"v{slot} = rows[i * 2 + {slot}]")
         unpack.extend(f"{word} = v{slot}[{k}]" for k, word in enumerate(group))
+    # Finish loading the row before writing either half of its scattered sector.
+    scatter.extend(
+        f"rows[j * 2 + {slot}] = v{slot}" for slot in range((len(words) + 3) // 4)
+    )
     return (
         array_kernel(
             "scatter_rows",
@@ -157,9 +165,9 @@ class _OrderedLaunch:
     def gather(self, ids):
         for field in self.inputs:
             wp.launch(
-                _gather,
+                _gather_kernel(field.width),
                 self.query.size,
-                [field.source, field.target, ids, field.width],
+                [field.source, field.target, ids],
                 device=self.device,
             )
 
@@ -195,8 +203,7 @@ class _OrderedLaunch:
             return
         # Capture Warp operations directly on the query stream. JAX dispatch
         # has its own stream and cannot participate in this Warp capture.
-        keys = morton_keys_device(self.space, self.anchors())
-        ids = sort_permutation_device(keys, end_bit=self.space.morton_bits)
+        ids = morton_order_device(self.space, self.anchors())
         self.gather(ids)
         self.query()
         self.restore(ids)

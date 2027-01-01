@@ -342,8 +342,9 @@ existing semantics.
 
 The presorted diagnostic uses Sengi's public `morton_order` on GPU and
 restores rows after the timed launches. For end-to-end measurement, the
-Sengi and Warp adapters capture the underlying Warp key and permutation
-operations on the same stream as the query. These timings cover resident
+Sengi and Warp adapters capture `morton_order_device` on the query stream.
+The encoder writes keys and original row indices directly into radix-sort
+storage. The gather reads one index per row of each varying input. These timings cover resident
 Warp execution, excluding JAX dispatch. Native mesh adapters use the shared
 Morton encoding and CUB radix sort. FCPW includes clearing interaction
 records for shaders that write hits only. OptiX submits the entire pipeline directly on the

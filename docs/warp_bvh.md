@@ -116,6 +116,11 @@ The corresponding `point_bounds_device`, `morton_keys_device`, and
 `sort_permutation_device` entries use Warp arrays on CPU or CUDA and apply
 the same sort count limit. Points are one-dimensional arrays with the
 space's Warp vector dtype. Bounds use the same dtype in arrays of length one.
+Use `morton_order_device(space, points)` for a stable permutation of resident
+Warp points. It returns a one-dimensional array of original `int32` indices
+on the input device. Both this function and JAX `morton_order` encode keys
+and indices directly into radix-sort storage. Use the separate key and
+permutation functions when you also need the unsorted keys or a custom box.
 
 Morton quantization uses float32 with fast math on CUDA. Centroid sums,
 scene spans, and scales must be finite in float32. Outside that domain,

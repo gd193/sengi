@@ -27,6 +27,7 @@ class _MortonKernels:
     bounds: wp.Kernel
     scale: wp.Kernel
     keys: wp.Kernel
+    pairs: wp.Kernel
     build_options: wp.ModuleBuildOptions
 
 
@@ -69,13 +70,18 @@ def _bind_morton(space):
     """)
     def key_index(index: int) -> int: ...
 
-    @wp.kernel(module="unique", module_options=options)
-    def encode_morton_keys(points: wp.array[Vec], lower: wp.array[Vec], scale: wp.array[Vec],
-                           keys: wp.array[wp.uint64]):
-        index = key_index(wp.tid())
-        keys[index] = code(points[index], lower[0], scale[0])
+    def encoder(with_indices):
+        @wp.kernel(module="unique", module_options=options)
+        def encode_morton_keys(points: wp.array[Vec], lower: wp.array[Vec], scale: wp.array[Vec],
+                               keys: wp.array[wp.uint64], indices: wp.array[wp.int32]):
+            index = key_index(wp.tid())
+            keys[index] = code(points[index], lower[0], scale[0])
+            if wp.static(with_indices):
+                indices[index] = index
 
-    return _MortonKernels(reduce_bounds, morton_scale, encode_morton_keys, build)
+        return encode_morton_keys
+
+    return _MortonKernels(reduce_bounds, morton_scale, encoder(False), encoder(True), build)
 
 
 def _vector_array(array, name, dtype, *, size=None, device=None):
@@ -98,7 +104,7 @@ def _bounds_into(kernels, points, lower, upper):
                     block_dim=block_dim, device=points.device)
 
 
-def _keys_into(kernels, points, lower, upper, keys):
+def _keys_into(kernels, points, lower, upper, keys, indices=None):
     if not points.size:
         return
     if lower is None:
@@ -107,7 +113,8 @@ def _keys_into(kernels, points, lower, upper, keys):
         _bounds_into(kernels, points, lower, upper)
     scale = wp.empty_like(lower)
     wp.launch(kernels.scale, 1, inputs=[lower, upper], outputs=[scale], device=points.device)
-    wp.launch(kernels.keys, points.size, inputs=[points, lower, scale], outputs=[keys],
+    encoder = kernels.keys if indices is None else kernels.pairs
+    wp.launch(encoder, points.size, inputs=[points, lower, scale], outputs=[keys, indices],
               device=points.device)
 
 
@@ -151,17 +158,31 @@ def _validate_bit_range(begin_bit, end_bit):
         raise ValueError("expected integer bit bounds with 0 <= begin_bit <= end_bit <= 64")
 
 
-def _sort_permutation(keys, begin_bit, end_bit):
-    count = keys.size
-    index_buffer = wp.empty(2 * count, dtype=wp.int32, device=keys.device)
+def _radix_order(count, device, begin_bit, end_bit, fill_pairs):
+    index_buffer = wp.empty(2 * count, dtype=wp.int32, device=device)
     if not count:
         return index_buffer
-    key_buffer = wp.empty(2 * count, dtype=wp.uint64, device=keys.device)
-    wp.launch(_stage_radix_pairs, count, inputs=[keys], outputs=[key_buffer, index_buffer],
-              device=keys.device)
-    with wp.ScopedDevice(keys.device):
+    key_buffer = wp.empty(2 * count, dtype=wp.uint64, device=device)
+    fill_pairs(key_buffer, index_buffer)
+    with wp.ScopedDevice(device):
         wp.utils.radix_sort_pairs(key_buffer, index_buffer, count, begin_bit, end_bit)
     return index_buffer[:count]
+
+
+def _sort_permutation(keys, begin_bit, end_bit):
+    # Caller-owned keys must survive the destructive sort.
+    def stage(key_buffer, index_buffer):
+        wp.launch(_stage_radix_pairs, keys.size, inputs=[keys], outputs=[key_buffer, index_buffer],
+                  device=keys.device)
+
+    return _radix_order(keys.size, keys.device, begin_bit, end_bit, stage)
+
+
+def _morton_indices(kernels, points, bits):
+    def encode(key_buffer, index_buffer):
+        _keys_into(kernels, points, None, None, key_buffer, index_buffer)
+
+    return _radix_order(points.size, points.device, 0, bits, encode)
 
 
 def _validate_sort_count(count):
@@ -175,6 +196,14 @@ def sort_permutation_device(keys, *, begin_bit=0, end_bit=64):
     _validate_bit_range(begin_bit, end_bit)
     _validate_sort_count(keys.size)
     return _sort_permutation(keys, begin_bit, end_bit)
+
+
+def morton_order_device(space, points):
+    """Return stable Warp indices, encoding directly into the radix-sort buffers."""
+    _vector_array(points, "points", space.point_type)
+    _validate_bit_range(0, space.morton_bits)
+    _validate_sort_count(points.size)
+    return _morton_indices(_bind_morton(space), points, space.morton_bits)
 
 
 def _jax_scratch_callable(func, *, vmap_method=None):
@@ -220,9 +249,8 @@ def _bind_jax_morton(space):
         _keys_into(kernels, points, lower, upper, output)
 
     def order(points: wp.array[Vec], output: wp.array[wp.int32]):
-        keys = wp.empty(points.size, dtype=wp.uint64, device=points.device)
-        _keys_into(kernels, points, None, None, keys)
-        _jax_sort(keys, 0, space.morton_bits, output)
+        if points.size:
+            wp.copy(output, _morton_indices(kernels, points, space.morton_bits), count=points.size)
 
     return _MortonCallables(
         wp.jax_callable(bounds, num_outputs=2, output_dims=(1,), vmap_method=None,

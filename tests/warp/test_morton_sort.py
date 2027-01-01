@@ -161,6 +161,9 @@ def test_jit_matches_device(space, count, device_name, platform):
     lower, upper = sort.point_bounds_device(space, resident)
     raw_keys = sort.morton_keys_device(space, resident)
     order = sort.sort_permutation_device(raw_keys, end_bit=space.morton_bits)
+    fused = sort.morton_order_device(space, resident)
+    assert fused.device == device and fused.dtype == wp.int32
+    np.testing.assert_array_equal(fused.numpy(), order.numpy())
     with jax.enable_x64(), jax.default_device(platform):
         jax_points = jax.numpy.asarray(points)
 
@@ -172,6 +175,8 @@ def test_jit_matches_device(space, count, device_name, platform):
             return lo, hi, keys, boxed, sort.sort_permutation(keys, end_bit=space.morton_bits)
 
         lo, hi, keys, boxed, permutation = all_entries(jax_points)
+        np.testing.assert_array_equal(jax.jit(partial(sort.morton_order, space))(jax_points).indices,
+                                      fused.numpy())
         np.testing.assert_array_equal(lo, lower.numpy()[0])
         np.testing.assert_array_equal(hi, upper.numpy()[0])
         np.testing.assert_array_equal(keys, raw_keys.numpy())
@@ -228,6 +233,7 @@ def test_sort_rejects_count_before_allocation_or_dispatch(monkeypatch):
     # Only the shape is used. Backing storage is deliberately one element.
     storage = np.empty(1, dtype=np.uint64)
     warp_keys = wp.array(ptr=storage.ctypes.data, shape=(count,), dtype=wp.uint64, device="cpu")
+    points = wp.array(ptr=storage.ctypes.data, shape=(count,), dtype=wp.vec2, device="cpu")
     jax_keys = jax.ShapeDtypeStruct((count,), np.uint64)
 
     def unexpected_call(*args, **kwargs):
@@ -237,6 +243,8 @@ def test_sort_rejects_count_before_allocation_or_dispatch(monkeypatch):
     monkeypatch.setattr(wp, "jax_callable", unexpected_call)
     with pytest.raises(ValueError, match="at most 1073741823 keys"):
         sort.sort_permutation_device(warp_keys)
+    with pytest.raises(ValueError, match="at most 1073741823 keys"):
+        sort.morton_order_device(Space2(), points)
     with jax.enable_x64(), pytest.raises(ValueError, match="at most 1073741823 keys"):
         jax.eval_shape(sort.sort_permutation, jax_keys)
 
